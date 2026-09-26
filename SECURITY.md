@@ -33,7 +33,7 @@ key. Signaling and media routing remain within that room. Tenants (like Odoo dat
 distinct room identities and signing keys and authorize participants before
 issuing their tokens.
 
-The server-wide `AUTH_KEY` grants trusted backends authority across rooms and
+The server-wide `OSFU_AUTH_KEY` grants trusted backends authority across rooms and
 must remain secret. Room segregation relies on those backends and the SFU
 operator.
 
@@ -44,8 +44,8 @@ and operator tokens. These containers redact their contents from debug output
 and zeroize them when dropped, reducing accidental disclosure and secret
 data left in memory.
 
-`AUTH_KEY_FILE` and `DIAGNOSTICS_AUTH_TOKEN_FILE` load credentials from mounted
-secrets. Leave `AUTH_KEY` and `DIAGNOSTICS_AUTH_TOKEN` unset when using their
+`OSFU_AUTH_KEY_FILE` and `OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE` load credentials from mounted
+secrets. Leave `OSFU_AUTH_KEY` and `OSFU_DIAGNOSTICS_AUTH_TOKEN` unset when using their
 file alternatives. See [Deployment](doc/deployment.md) for configuration.
 
 ### Admission & Resource Limits
@@ -115,6 +115,6 @@ Operators hosting `o-sfu` control their deployment environment and should ensure
 
 - **Log Retention**: Configure appropriate log rotation and retention limits on host or container logging systems to manage IP and identifier storage.
 - **Transport Security**: Deploy `o-sfu` behind a trusted reverse proxy with TLS/WSS enabled for signaling traffic.
-- **Proxy Trust**: With `PROXY=true`, only TCP peers in `TRUSTED_PROXIES` may supply forwarded metadata. Trusted proxies must strip or overwrite client-supplied forwarding headers.
+- **Proxy Trust**: With `OSFU_PROXY=true`, only TCP peers in `OSFU_TRUSTED_PROXIES` may supply forwarded metadata. Trusted proxies must strip or overwrite client-supplied forwarding headers.
 - **Access Control**: Keep observation routes private and securely manage their bearer token plus shared authentication keys.
 - **Observation Transport**: Send the observation bearer token only over same-host loopback, an isolated same-host container network, TLS or an authenticated encrypted transport. Only trusted telemetry services may join the container network. The `o-sfu` HTTP listener does not terminate TLS.

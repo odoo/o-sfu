@@ -17,8 +17,8 @@ pub struct DiagnosticsConfig {
 impl DiagnosticsConfig {
     pub(super) fn from_env(env: &Env<'_>) -> Result<Self> {
         let auth_token = env
-            .var("DIAGNOSTICS_AUTH_TOKEN")
-            .exclusive_file("DIAGNOSTICS_AUTH_TOKEN_FILE")
+            .var("OSFU_DIAGNOSTICS_AUTH_TOKEN")
+            .exclusive_file("OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE")
             .check(|key, value: SecretString| {
                 let token = value.expose_secret().trim();
                 validate_token(key, token)?;
@@ -40,7 +40,7 @@ impl DiagnosticsConfig {
     /// or fewer than 32 bytes after trimming whitespace. Error text excludes the token.
     pub(crate) fn validate(&self) -> Result<()> {
         if let Some(token) = &self.auth_token {
-            validate_token("DIAGNOSTICS_AUTH_TOKEN", token.expose_secret().trim())?;
+            validate_token("OSFU_DIAGNOSTICS_AUTH_TOKEN", token.expose_secret().trim())?;
         }
         Ok(())
     }
