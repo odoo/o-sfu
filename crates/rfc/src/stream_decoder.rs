@@ -64,6 +64,11 @@ impl<C: FrameCodec> StreamDecoder<C> {
             .truncate(slice_start + result.as_ref().map_or(0, |&count| count));
         result
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
 }
 
 impl<C: FrameCodec> Iterator for StreamDecoder<C> {

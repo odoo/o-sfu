@@ -51,6 +51,7 @@ mod tcp_acceptor;
 #[cfg(any(test, feature = "testing-transport", feature = "internal-benchmarks"))]
 #[path = "TESTS/test_support/mod.rs"]
 pub mod test_support;
+mod turn_allocation;
 mod worker;
 
 pub(super) use codec::RtpProfile;

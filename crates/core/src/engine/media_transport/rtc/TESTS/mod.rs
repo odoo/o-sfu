@@ -18,3 +18,7 @@ mod relay_registry_tests;
 mod route_control_state_tests;
 #[path = "tcp.rs"]
 mod tcp;
+#[path = "turn_allocation.rs"]
+mod turn_allocation;
+#[path = "turn_probe.rs"]
+mod turn_probe;

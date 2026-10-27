@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TURN probe</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 14px/1.5 system-ui, sans-serif; color: #d4d4d4; background: #181818; margin: 0 auto; padding: 24px 16px; max-width: 880px; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; color: #9a9a9a; margin: 20px 0 6px; }
+  form { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 600px) { form { grid-template-columns: 1fr; } }
+  section { background: #232323; border: 1px solid #3a3a3a; border-radius: 6px; padding: 12px 16px; }
+  section h2 { margin-top: 0; }
+  label { display: grid; grid-template-columns: 90px 1fr; align-items: center; margin: 6px 0; }
+  input, select { font: inherit; width: 100%; min-width: 0; box-sizing: border-box; padding: 3px 6px; color: inherit; background: #1e1e1e; border: 1px solid #4a4a4a; border-radius: 4px; }
+  .hint { color: #8a8a8a; font-size: 13px; margin: 6px 0 0; }
+  button { grid-column: 1 / -1; justify-self: start; font: inherit; padding: 6px 20px; border: 0; border-radius: 4px; background: #2563eb; color: #fff; cursor: pointer; }
+  #verdict { font-weight: 600; padding: 10px 14px; margin: 16px 0; border-radius: 6px; background: #2d2d2d; }
+  #verdict.pass { background: #14351f; color: #86efac; }
+  #verdict.fail { background: #3f1a1a; color: #fca5a5; }
+  #verdict.wait { background: #3a3317; color: #fde68a; }
+  pre { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; background: #111; color: #d4d4d4; border-radius: 6px; padding: 10px 14px; overflow: auto; margin: 0; }
+  #log { max-height: 60vh; white-space: normal; }
+  /* Inline columns with a hanging indent: wrapped text stays aligned, and a copied line stays one line. */
+  .line { white-space: pre-wrap; word-break: break-word; padding-left: 17ch; text-indent: -17ch; }
+  .line > span:not(.msg) { display: inline-block; text-indent: 0; }
+  .time { width: 8ch; color: #6e6e6e; }
+  [class^="src-"] { width: 7ch; }
+  .src-A { color: #4fc1ff; }
+  .src-B { color: #c586c0; }
+  .src-check { color: #6a9955; }
+  .src-page { color: #808080; }
+  .line.error .msg { color: #f48771; }
+  .line.check .msg { color: #6a9955; }
+</style>
+</head>
+<body>
+<h1>TURN probe</h1>
+
+<form id="form">
+  <section>
+    <h2>Server</h2>
+    <label>Host <input name="host" value="127.0.0.1"></label>
+    <label>Port <input name="port" value="3479"></label>
+    <label>Transport
+      <select name="transport">
+        <option value="tcp" selected>TCP</option>
+        <option value="udp">UDP</option>
+      </select>
+    </label>
+    <label>User <input name="user" value="u"></label>
+    <label>Password <input name="pass" value="p"></label>
+  </section>
+  <section>
+    <h2>Test</h2>
+    <label>Scenario
+      <select name="scenario">
+        <option value="allocate" selected>Allocate</option>
+        <option value="connect">Connect</option>
+      </select>
+    </label>
+    <label>Peer A
+      <select name="peerA">
+        <option value="relay" selected>TURN</option>
+        <option value="host">Direct</option>
+      </select>
+    </label>
+    <label>Peer B
+      <select name="peerB">
+        <option value="relay">TURN</option>
+        <option value="host" selected>Direct</option>
+      </select>
+    </label>
+    <label>Timeout (s) <input name="secs" value="10"></label>
+    <p id="scenario-hint" class="hint"></p>
+  </section>
+  <button>Run</button>
+</form>
+
+<div id="verdict" class="wait">Idle</div>
+
+<h2>Checklist</h2>
+<pre id="checklist">-</pre>
+<h2>Candidates</h2>
+<pre id="candidates">-</pre>
+<h2>Timeline</h2>
+<pre id="log"></pre>
+
+<script>
+// What each "peer A / peer B" choice means for the RTCPeerConnection.
+const CANDIDATE_POLICIES = {
+  relay: { useTurn: true, iceTransportPolicy: 'relay' },
+  host: { useTurn: false, iceTransportPolicy: 'all' },
+};
+
+const form = document.getElementById('form');
+const verdictEl = document.getElementById('verdict');
+const checklistEl = document.getElementById('checklist');
+const candidatesEl = document.getElementById('candidates');
+const logEl = document.getElementById('log');
+
+let t0 = 0;
+const elapsed = () => Math.round(performance.now() - t0);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---- Output ------------------------------------------------------------------------------
+
+function span(className, text) {
+  const el = document.createElement('span');
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+
+/** Appends a timeline line: time, source, message. `kind` is 'error' or 'check' to highlight it. */
+function log(source, msg, kind = '') {
+  const time = `${elapsed()}ms`;
+  const line = document.createElement('div');
+  line.className = `line ${kind}`;
+  // The spaces between columns are only there for copy and paste.
+  line.append(span('time', time), ' ', span(`src-${source}`, source), ' ', span('msg', msg));
+  logEl.append(line);
+  logEl.scrollTop = logEl.scrollHeight;
+  console.log(`${time} [${source}] ${msg}`);
+}
+
+function verdict(kind, text) {
+  verdictEl.className = kind;
+  verdictEl.textContent = text;
+}
+
+/** Ordered stages of a scenario, ticked as they are reached. */
+class Checklist {
+  constructor(names) {
+    this.stages = names.map((name) => ({ name, at: null }));
+    this.render();
+  }
+
+  reach(name) {
+    const stage = this.stages.find((s) => s.name === name);
+    if (!stage || stage.at !== null) return;
+    stage.at = elapsed();
+    log('check', name, 'check');
+    this.render();
+  }
+
+  get complete() {
+    return this.stages.every((s) => s.at !== null);
+  }
+
+  get firstMissing() {
+    return this.stages.find((s) => s.at === null)?.name;
+  }
+
+  render() {
+    checklistEl.textContent = this.stages
+      .map((s) => (s.at === null ? `[ ] ${s.name}` : `[x] ${s.name}  (+${s.at}ms)`))
+      .join('\n');
+  }
+}
+
+/** Candidates of every peer, as one table. */
+class CandidateTable {
+  constructor() {
+    this.rows = [];
+    candidatesEl.textContent = '-';
+  }
+
+  add(peer, c) {
+    this.rows.push(`${peer}  ${c.typ.padEnd(5)}  ${c.protocol}  ${c.address}:${c.port}  raddr ${c.raddr}:${c.rport}`);
+    candidatesEl.textContent = this.rows.join('\n');
+  }
+}
+
+// ---- WebRTC helpers ----------------------------------------------------------------------
+
+function readConfig() {
+  const values = Object.fromEntries(new FormData(form));
+  return {
+    turn: {
+      urls: `turn:${values.host}:${values.port}?transport=${values.transport}`,
+      username: values.user,
+      credential: values.pass,
+    },
+    scenario: values.scenario,
+    peers: { A: values.peerA, B: values.peerB },
+    deadline: performance.now() + (Number(values.secs) || 10) * 1000,
+  };
+}
+
+// "candidate:897848832 1 udp 16785407 192.0.2.1 50001 typ relay raddr ..." -> fields.
+function parseCandidate(line) {
+  const p = line.replace(/^candidate:/, '').split(' ');
+  const out = { foundation: p[0], protocol: p[2], priority: p[3], address: p[4], port: p[5] };
+  for (let i = 6; i < p.length; i += 2) out[p[i]] = p[i + 1];
+  return out;
+}
+
+/** Resolves true once `predicate` holds, false if the deadline passes first. */
+async function waitFor(predicate, deadline) {
+  while (!predicate()) {
+    if (performance.now() > deadline) return false;
+    await sleep(100);
+  }
+  return true;
+}
+
+/**
+ * Peer connection with every event logged under `name`. `errors` collects ICE errors,
+ * `onRelay` is called for each relay candidate, `onGatheringState` and `onIceState` for each
+ * state change.
+ */
+function createPeer(name, policy, turn, {
+  table, errors, onRelay = () => {}, onGatheringState = () => {}, onIceState = () => {},
+}) {
+  const { useTurn, iceTransportPolicy } = CANDIDATE_POLICIES[policy];
+  const pc = new RTCPeerConnection({ iceTransportPolicy, iceServers: useTurn ? [turn] : [] });
+  log(name, `iceTransportPolicy=${iceTransportPolicy} iceServers=${useTurn ? `${turn.urls} user=${turn.username}` : 'none'}`);
+
+  pc.onicegatheringstatechange = () => {
+    log(name, `iceGatheringState -> ${pc.iceGatheringState}`);
+    onGatheringState(pc.iceGatheringState);
+  };
+  pc.onsignalingstatechange = () => log(name, `signalingState -> ${pc.signalingState}`);
+  pc.onconnectionstatechange = () => log(name, `connectionState -> ${pc.connectionState}`);
+  pc.oniceconnectionstatechange = () => {
+    log(name, `iceConnectionState -> ${pc.iceConnectionState}`);
+    onIceState(pc.iceConnectionState);
+  };
+  pc.onicecandidate = ({ candidate }) => {
+    if (!candidate) return log(name, 'end of candidates');
+    const c = parseCandidate(candidate.candidate);
+    log(name, `candidate: ${c.typ} ${c.protocol} ${c.address}:${c.port} (priority ${c.priority})`);
+    if (c.address.endsWith('.local')) {
+      log(name, 'host address hidden behind mDNS, see the README if the other peer cannot reach it', 'error');
+    }
+    table.add(name, c);
+    if (c.typ === 'relay') onRelay(c);
+  };
+  // 701 = server unreachable, 401/438 = authentication problem.
+  pc.onicecandidateerror = (e) => {
+    errors.push(e);
+    log(name, `ICE ERROR code=${e.errorCode} text="${e.errorText}" url=${e.url}`, 'error');
+  };
+  return pc;
+}
+
+/** Logs what the browser retained about candidates and candidate pairs. */
+async function logStats(name, pc) {
+  const stats = await pc.getStats();
+  stats.forEach((s) => {
+    if (s.type === 'local-candidate') {
+      log(name, `stats local ${s.candidateType} ${s.protocol} ${s.address}:${s.port} relayProtocol=${s.relayProtocol ?? '-'}`);
+    } else if (s.type === 'candidate-pair') {
+      const local = stats.get(s.localCandidateId);
+      const remote = stats.get(s.remoteCandidateId);
+      log(name, `stats pair ${local?.candidateType} ${local?.address}:${local?.port} -> ${remote?.candidateType} ${remote?.address}:${remote?.port}`
+        + ` state=${s.state} requests=${s.requestsSent} responses=${s.responsesReceived}`);
+    }
+  });
+}
+
+/** Sets the local description and waits for gathering, so the SDP holds every candidate. */
+async function describeLocal(pc, deadline) {
+  await pc.setLocalDescription();
+  await waitFor(() => pc.iceGatheringState === 'complete', deadline);
+  return pc.localDescription;
+}
+
+// ---- Scenarios ---------------------------------------------------------------------------
+// Each one returns the peer connections it opened, so `run` can dump their stats and close them.
+
+/** Checklist steps, in plain words. The WebRTC term is in the comment. */
+const STEPS = {
+  relay: 'Server gave peer A a relay address', // relay candidate
+  addressesDone: 'Peer A listed all its addresses', // ICE gathering complete
+  exchanged: 'A and B swapped their addresses', // offer/answer
+  checking: 'A started trying to reach B', // ICE checking
+  connected: 'A reached B', // ICE connected
+  channelOpen: 'Chat channel open', // data channel
+  pong: 'A got "pong" back from B',
+};
+
+const SCENARIOS = {
+  /** Peer A alone: gathering needs something to negotiate, hence the data channel. */
+  async allocate(config, ctx) {
+    const checklist = new Checklist([STEPS.relay, STEPS.addressesDone]);
+    ctx.checklist = checklist;
+    const a = createPeer('A', config.peers.A, config.turn, {
+      ...ctx,
+      onRelay: () => checklist.reach(STEPS.relay),
+      onGatheringState: (state) => {
+        if (state === 'complete') checklist.reach(STEPS.addressesDone);
+      },
+    });
+    a.createDataChannel('probe');
+    await a.setLocalDescription();
+    await waitFor(() => checklist.complete, config.deadline);
+    return [a];
+  },
+
+  /**
+   * Peer A offers a data channel to peer B, both in this page. Descriptions are exchanged
+   * once gathering is complete, so no candidate trickling is needed. B echoes what A sends.
+   */
+  async connect(config, ctx) {
+    const checklist = new Checklist([
+      STEPS.relay,
+      STEPS.exchanged,
+      STEPS.checking,
+      STEPS.connected,
+      STEPS.channelOpen,
+      STEPS.pong,
+    ]);
+    ctx.checklist = checklist;
+    const a = createPeer('A', config.peers.A, config.turn, {
+      ...ctx,
+      onRelay: () => checklist.reach(STEPS.relay),
+      onIceState: (state) => {
+        if (state === 'checking') checklist.reach(STEPS.checking);
+        if (state === 'connected' || state === 'completed') checklist.reach(STEPS.connected);
+      },
+    });
+    const b = createPeer('B', config.peers.B, config.turn, ctx);
+
+    const channel = a.createDataChannel('probe');
+    channel.onopen = () => {
+      checklist.reach(STEPS.channelOpen);
+      channel.send('ping');
+      log('A', 'sent "ping"');
+    };
+    channel.onmessage = ({ data }) => {
+      log('A', `received "${data}"`);
+      checklist.reach(STEPS.pong);
+    };
+    b.ondatachannel = ({ channel: echo }) => {
+      echo.onmessage = ({ data }) => {
+        log('B', `received "${data}", echoing`);
+        echo.send('pong');
+      };
+    };
+
+    await b.setRemoteDescription(await describeLocal(a, config.deadline));
+    await a.setRemoteDescription(await describeLocal(b, config.deadline));
+    checklist.reach(STEPS.exchanged);
+    await waitFor(() => checklist.complete, config.deadline);
+    return [a, b];
+  },
+};
+
+// ---- Run ---------------------------------------------------------------------------------
+
+async function run() {
+  const config = readConfig();
+  t0 = performance.now();
+  logEl.textContent = '';
+  verdict('wait', 'Running...');
+  log('page', `browser: ${navigator.userAgent}`);
+
+  const ctx = { table: new CandidateTable(), errors: [], checklist: null };
+  const peers = await SCENARIOS[config.scenario](config, ctx);
+  for (const [i, pc] of peers.entries()) {
+    await logStats('AB'[i], pc);
+    pc.close();
+  }
+
+  const { checklist, errors } = ctx;
+  if (checklist.complete) {
+    verdict('pass', 'PASS');
+  } else {
+    const cause = errors.length ? `ICE error ${errors[0].errorCode} ${errors[0].errorText}` : 'see the listener log';
+    verdict('fail', `FAIL: stuck at "${checklist.firstMissing}" (${cause})`);
+  }
+}
+
+const SCENARIO_HINTS = {
+  allocate: 'Peer A asks the server for a relay address.',
+  connect: 'Peer A sends "ping" to peer B, B replies "pong". Both live in this page.',
+};
+
+/** Shows what the selected scenario does. Peer B only takes part in "connect". */
+function syncFields() {
+  const scenario = form.elements.scenario.value;
+  document.getElementById('scenario-hint').textContent = SCENARIO_HINTS[scenario];
+  form.elements.peerB.disabled = scenario !== 'connect';
+}
+
+const params = new URLSearchParams(location.search);
+for (const el of form.elements) {
+  if (el.name && params.has(el.name)) el.value = params.get(el.name);
+}
+syncFields();
+form.elements.scenario.addEventListener('change', syncFields);
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  run();
+});
+if (params.has('auto')) run();
+</script>
+</body>
+</html>

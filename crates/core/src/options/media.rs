@@ -72,6 +72,19 @@ pub struct RtcTcpConfig {
     pub max_conn: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtcTurnConfig {
+    pub bind_addr: SocketAddr,
+    pub announced_host: SocketAddr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtcTurnConfig {
+    pub bind_addr: SocketAddr,
+    pub announced_url: Url,
+    pub max_conn: usize,
+}
+
 /// Inclusive UDP port range assigned across RTC workers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RtcPortRange {

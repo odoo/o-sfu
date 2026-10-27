@@ -17,7 +17,9 @@ worker-benchmarks = ["internal-benchmarks"]
 [dependencies]
 bitflags = "2.6"
 futures-util.workspace = true
+is = { version = "0.11.1", default-features = false }
 itertools = "0.15"
+md-5 = "0.11.0"
 o-sfu-rfc.workspace = true
 o-sfu-model.workspace = true
 o-sfu-router.workspace = true
