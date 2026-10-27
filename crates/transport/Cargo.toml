@@ -19,7 +19,9 @@ test-support = ["dep:serde_json", "dep:tracing-subscriber"]
 [dependencies]
 bitflags = "2.6"
 futures-util.workspace = true
+is = { version = "0.12.1", default-features = false }
 itertools = "0.15"
+md-5 = "0.11.0"
 o-sfu-model.workspace = true
 o-sfu-rfc.workspace = true
 o-sfu-router.workspace = true

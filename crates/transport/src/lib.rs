@@ -90,6 +90,7 @@ mod teardown;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "TESTS/test_support/mod.rs"]
 pub mod test_support;
+mod turn_allocation;
 mod types;
 mod worker;
 mod workers;
