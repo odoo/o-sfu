@@ -76,6 +76,6 @@ mod test_support;
 ```
 
 **Rationale:** Separate files keep production modules focused and keep
-verification scaffolding out of runtime code. This also allows easy exclusion
-of tests when grepping files. Production builds enable no support feature,
+verification scaffolding out of runtime code. They also make tests easy to
+exclude when grepping files. Production builds enable no support feature,
 `cfg(test)` or `cfg(fuzzing)`, so a file's path tells whether it ships.
