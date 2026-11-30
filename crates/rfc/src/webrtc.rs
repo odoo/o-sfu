@@ -367,19 +367,6 @@ pub mod sdp {
     /// Reference: <https://www.rfc-editor.org/rfc/rfc8866.html#section-5.14>
     pub const MEDIA: &str = "m=";
 
-    /// Media description grammar tokens.
-    pub mod media {
-        /// Separator between an SDP media port and port count.
-        ///
-        /// Reference: <https://www.rfc-editor.org/rfc/rfc8866.html#section-5.14>
-        pub const PORT_SEP: char = '/';
-
-        /// Port value that rejects a media description in offer/answer.
-        ///
-        /// Reference: <https://www.rfc-editor.org/rfc/rfc3264.html#section-6>
-        pub const ZERO_PORT: &str = "0";
-    }
-
     /// `a=extmap` grammar tokens.
     pub mod extmap {
         /// Separator between an extension ID and direction.
