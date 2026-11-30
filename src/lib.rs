@@ -67,10 +67,10 @@
 //!                      UDP OUT      UDP OUT       UDP OUT
 //! ```
 //!
-//! A [`Room`](core::server::room::Room) manages who is present and which media
-//! they publish or receive. The [`Router`](o_sfu_router::Router) keeps
-//! track of the connections needed to deliver that media. Its decisions do not
-//! perform network I/O, so routing behavior can be tested without sockets.
+//! A [`Room`](core::server::room::Room) manages membership and the media
+//! members publish or receive. The [`Router`](o_sfu_router::Router) assigns
+//! connections to media workers. Its decisions do not perform network I/O, so
+//! placement tests need no sockets.
 //!
 //! [`MediaTransport`](core::server::transport::MediaTransport) runs the worker
 //! threads and uses `str0m` for WebRTC. Room policy selects media using
@@ -143,7 +143,7 @@
 //! | Configuration and server lifecycle | [`config`], [`Runtime`] and [`run`] |
 //! | Authentication and signaling messages | [`auth`], [`http`] and [`websocket`] |
 //! | Room behavior and media transport | [`o_sfu_core`] |
-//! | Connections and media routing | [`o_sfu_router`] |
+//! | Session placement and RTP negotiation | [`o_sfu_router`] |
 //! | Client signaling and Odoo bundle compatibility | [`o_sfu_protocol`] |
 //! | Metrics, diagnostics and tracing | [`o_sfu_telemetry`] |
 //! | Shared call identifiers | `o-sfu-model`, including [`o_sfu_protocol::wire::UserId`] |

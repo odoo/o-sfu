@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use o_sfu_model::UserId;
-use o_sfu_router::{ConsumerId, MediaKind, rtp, topology::RoutedProducerId};
+use o_sfu_router::{MediaKind, rtp};
 
 use crate::engine::{
     media_transport::{
@@ -65,7 +65,6 @@ pub(in crate::engine) struct PublishedSource {
     pub descriptor: PublishedSourceDescriptor,
     pub transport: TransportSourceKey,
     pub rtp: rtp::MediaStream,
-    pub routed: RoutedProducerId,
     pub active: bool,
     pub activity_revision: SourceActivityRevision,
 }

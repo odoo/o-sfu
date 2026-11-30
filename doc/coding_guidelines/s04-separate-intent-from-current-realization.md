@@ -47,7 +47,7 @@ enum ConsumerRealization {
     Committed(
         TransportConsumerRoute,
         String,
-        RoutedConsumerId,
+        TransportMediaId,
         Option<RouteRelay>,
     ),
 }

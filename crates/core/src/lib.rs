@@ -23,9 +23,9 @@
 //! the previous connection, so closing an obsolete session cannot remove its replacement.
 //!
 //! Room state records publications and subscriptions, while the pure [`o_sfu_router`] state
-//! machine maintains routing topology. Director selects active routes and video encodings per
-//! receiver from layout preferences, observed speakers and bandwidth estimates. Codec-specific
-//! packet inspection and rewriting belong to media transport.
+//! machine places each connection on a media worker. Director selects active routes and video
+//! encodings per receiver from layout preferences, observed speakers and bandwidth estimates.
+//! Codec-specific packet inspection and rewriting belong to media transport.
 //!
 //! [`MediaTransport`](server::transport::MediaTransport) applies room and Director decisions to
 //! RTC workers. Workers run on separate threads with `str0m` connections and UDP sockets.

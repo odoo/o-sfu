@@ -5,7 +5,7 @@ use o_sfu_router::{MediaKind as RouterMediaKind, negotiation::negotiate_consumer
 
 use super::{
     super::state::{ActiveUser, RoomState},
-    ConsumerId, ConsumerRouteTarget, SubscriptionKey,
+    ConsumerRouteTarget, SubscriptionKey,
     consumer_setup::{ConsumerSetupTarget, PendingConsumerSetup},
 };
 use crate::{
@@ -255,9 +255,8 @@ impl RoomState {
         }
         let selection = self.setup_selection(&target, source.active);
         let rtp = negotiate_consumer_rtp_parameters(&source.rtp, client_caps).ok()?;
-        let consumer = ConsumerId::allocate(&mut self.next_consumer_id);
         self.topology
-            .reserve_consumer_setup(target, consumer, selection, sender, rtp)
+            .reserve_consumer_setup(target, selection, sender, rtp)
     }
 
     pub(super) fn setup_selection(

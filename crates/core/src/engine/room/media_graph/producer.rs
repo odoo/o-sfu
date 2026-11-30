@@ -1,10 +1,7 @@
 use itertools::Itertools;
 use o_sfu_model::{UserId, UserInfo};
 use o_sfu_rfc::rtp::{Mid, Rid, Ssrc};
-use o_sfu_router::{
-    RouterError,
-    rtp::{MediaFormat, MediaStream as RouterRtpParameters},
-};
+use o_sfu_router::rtp::{MediaFormat, MediaStream as RouterRtpParameters};
 use tracing::{error, warn};
 
 use super::{
@@ -64,14 +61,6 @@ pub struct ProducerActivityCommit {
 pub enum ProducerActivityRejection {
     MissingPublication,
     StalePublication,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(in crate::engine::room) enum PublicationCommitError {
-    #[error(transparent)]
-    Source(#[from] SourceModelError),
-    #[error(transparent)]
-    Router(#[from] RouterError),
 }
 
 impl RoomState {

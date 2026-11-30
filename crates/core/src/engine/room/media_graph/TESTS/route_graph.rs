@@ -4,10 +4,7 @@
 )]
 
 use o_sfu_model::{UserId, VideoLayoutIntent};
-use o_sfu_router::{
-    ConsumerId, MediaKind, ProducerId, RouterId,
-    topology::{RoutedConsumerId, RoutedProducerId},
-};
+use o_sfu_router::MediaKind;
 
 use super::{
     ConsumerSourceSelection, SubscriptionKey,
@@ -39,21 +36,19 @@ fn key(receiver: i64) -> SubscriptionKey {
 }
 
 fn target(receiver: i64, connection: u64, source_id: PublishedSourceId) -> ConsumerSetupTarget {
-    let source_connection = ConnectionId::from_raw(10);
     ConsumerSetupTarget {
         session: session_key(
             UserId::Integer(receiver),
             ConnectionId::from_raw(connection),
         ),
         source: TransportSourceKey::new(
-            session_key(UserId::Integer(1), source_connection),
+            session_key(UserId::Integer(1), ConnectionId::from_raw(10)),
             TransportMediaId::new(50),
         ),
         source_id,
         stream: UserStreamId::from("camera"),
         kind: MediaKind::Video,
         sync: SourceSyncPolicy::Independent,
-        routed: RoutedProducerId::for_test(RouterId(1), source_connection, ProducerId(10)),
     }
 }
 
@@ -68,14 +63,6 @@ fn session_key(user: UserId, connection: ConnectionId) -> TransportSessionKey {
 
 fn route(target: &ConsumerSetupTarget, media: u64) -> TransportConsumerRoute {
     target.transport_consumer_route(TransportMediaId::new(media))
-}
-
-fn routed_consumer(target: &ConsumerSetupTarget, consumer: u64) -> RoutedConsumerId {
-    RoutedConsumerId::for_test(
-        target.routed.router_id(),
-        target.session.connection_id(),
-        ConsumerId(consumer),
-    )
 }
 
 fn reserve(
@@ -99,9 +86,7 @@ fn commit_route(
 ) -> TransportConsumerRoute {
     let route = route(target, media);
     assert!(
-        graph.commit(reservation, route.clone(), selection, || {
-            Some(routed_consumer(target, media))
-        }),
+        graph.commit(reservation, route.clone(), selection),
         "current reservation should commit"
     );
     route
@@ -170,17 +155,11 @@ fn receiver_reset_rejects_stale_reservation_for_same_publication() {
         SOURCE_ONE,
         ConsumerSourceSelection::open(false),
     );
-    let mut accepted = false;
     assert!(!graph.commit(
         stale,
         route(&target, 100),
         ConsumerSourceSelection::open(true),
-        || {
-            accepted = true;
-            Some(routed_consumer(&target, 100))
-        },
     ));
-    assert!(!accepted);
     commit_route(
         &mut graph,
         fresh,
@@ -302,17 +281,11 @@ fn stale_source_or_route_cannot_commit_after_reattach() {
         SOURCE_TWO,
         ConsumerSourceSelection::open(true),
     );
-    let mut router_called = false;
     assert!(!graph.commit(
         stale,
         route(&old_target, 100),
         ConsumerSourceSelection::open(true),
-        || {
-            router_called = true;
-            Some(routed_consumer(&old_target, 100))
-        },
     ));
-    assert!(!router_called);
 
     let current_route = commit_route(
         &mut graph,
@@ -372,28 +345,4 @@ fn policy_pause_stamps_the_selection_and_keeps_intent() {
         Some(PolicyPauseReason::ReceiverDeafened)
     );
     assert!(!selection.delivery_active());
-}
-
-#[test]
-fn rejected_route_preserves_selection() {
-    let mut graph = RouteGraph::new(4);
-    let active_target = target(3, 30, SOURCE_ONE);
-    let active_key = key(3);
-    let active = reserve(
-        &mut graph,
-        &active_key,
-        SOURCE_ONE,
-        ConsumerSourceSelection::open(true),
-    );
-    assert!(!graph.commit(
-        active,
-        route(&active_target, 101),
-        ConsumerSourceSelection::open(true),
-        || None,
-    ));
-    assert_eq!(
-        graph.selection(&active_key, SOURCE_ONE),
-        Some(ConsumerSourceSelection::open(true))
-    );
-    assert_eq!(graph.subscription_count(), 0);
 }

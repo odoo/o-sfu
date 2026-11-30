@@ -7,17 +7,17 @@ use std::{
 
 use o_sfu_model::UserId;
 use o_sfu_router::{
-    MediaKind, ProducerId, Router, RouterError,
+    MediaKind, Router, RouterError,
     rtp::{MediaCapabilities, MediaStream as RouterRtpParameters},
 };
-use tracing::{error, warn};
+use tracing::error;
 
 use super::{
-    CommittedConsumerSetup, ConsumerId, ConsumerRouteView, ConsumerSetupTarget,
-    DeclaredConsumerSetup, PendingConsumerRouteView, PendingConsumerSetup, PublishedSource,
-    ReceiverRouteActivity, SubscriptionKey, ValidatedPublish,
-    producer::{PublicationCommitError, allocate_source_descriptor},
-    route_graph::{CurrentPublication, PendingUpgrade, RemovedRoutes, RouteGraph},
+    CommittedConsumerSetup, ConsumerRouteView, ConsumerSetupTarget, DeclaredConsumerSetup,
+    PendingConsumerRouteView, PendingConsumerSetup, PublishedSource, ReceiverRouteActivity,
+    SubscriptionKey, ValidatedPublish,
+    producer::allocate_source_descriptor,
+    route_graph::{CurrentPublication, PendingUpgrade, RouteGraph},
     source_index::PublishedSources,
 };
 use crate::{
@@ -33,7 +33,8 @@ use crate::{
         },
         source_model::{
             ActiveSpeakerSourceRole, ConsumerSourceSelection, PolicyPauseReason,
-            PublishedSourceDescriptor, PublishedSourceId, SourceSubscriptionIntent, UserStreamId,
+            PublishedSourceDescriptor, PublishedSourceId, SourceModelError,
+            SourceSubscriptionIntent, UserStreamId,
         },
     },
 };
@@ -53,7 +54,6 @@ pub struct RoomTopology {
     sources: PublishedSources,
     route_graph: RouteGraph,
     router: Router,
-    next_producer_id: u64,
     // Revision of committed video allocation inputs across transport awaits.
     video_allocation_revision: u64,
 }
@@ -101,7 +101,6 @@ impl RoomTopology {
             sources: PublishedSources::default(),
             route_graph: RouteGraph::new(pending_target_limit),
             router,
-            next_producer_id: 1,
             video_allocation_revision: 0,
         }
     }
@@ -312,17 +311,12 @@ impl RoomTopology {
         session: &TransportSessionKey,
         declined: &[TransportMediaId],
     ) -> (Vec<TransportTeardown>, bool) {
-        let RemovedRoutes { routes, consumers } = self
+        let routes = self
             .route_graph
             .detach_declined_consumers(session, declined);
         let detached = !routes.is_empty();
         if detached {
             self.invalidate_video_allocation();
-        }
-        for consumer in consumers {
-            if let Some(error) = self.router.remove_consumer(consumer).err() {
-                error!(?consumer, ?error, "failed to remove declined room consumer");
-            }
         }
         let teardown = Self::media_teardowns([], routes).collect();
         (teardown, detached)
@@ -507,9 +501,9 @@ impl RoomTopology {
     fn detach_user_sources(
         &mut self,
         user_id: &UserId,
-    ) -> (Vec<TransportSourceKey>, RemovedRoutes) {
+    ) -> (Vec<TransportSourceKey>, Vec<TransportConsumerRoute>) {
         let mut sources = Vec::new();
-        let mut removed = RemovedRoutes::default();
+        let mut removed = Vec::new();
         let source_ids = self.sources.ids_for_owner(user_id).collect::<Vec<_>>();
         for source_id in source_ids {
             if let Some((source, routes)) = self.remove_source(source_id) {
@@ -523,7 +517,7 @@ impl RoomTopology {
     fn remove_source(
         &mut self,
         source_id: PublishedSourceId,
-    ) -> Option<(PublishedSource, RemovedRoutes)> {
+    ) -> Option<(PublishedSource, Vec<TransportConsumerRoute>)> {
         let source = self.sources.remove(source_id)?;
         let routes = self.route_graph.detach_source(source_id);
         self.invalidate_video_allocation();
@@ -546,31 +540,22 @@ impl RoomTopology {
         })
     }
 
-    /// Commits a negotiated source only after its router producer succeeds.
-    ///
     /// # Errors
     ///
-    /// Returns [`PublicationCommitError::Source`] when descriptor allocation or
-    /// validation fails. Returns [`PublicationCommitError::Router`] when the
-    /// router rejects the producer dependency.
+    /// Returns [`SourceModelError`] when descriptor allocation or validation fails.
     pub(in crate::engine::room) fn commit_publication(
         &mut self,
         publish: ValidatedPublish,
         rtp: RouterRtpParameters,
         encodings: &[SessionUploadEncoding],
         media: TransportMediaId,
-    ) -> Result<PublishedSourceId, PublicationCommitError> {
+    ) -> Result<PublishedSourceId, SourceModelError> {
         let descriptor = allocate_source_descriptor(&mut self.sources, &publish, &rtp, encodings)?;
         let source_id = descriptor.source_id();
-        let producer_id = ProducerId::allocate(&mut self.next_producer_id);
-        let routed = self
-            .router
-            .add_producer(publish.session_key.user_id(), producer_id)?;
         self.sources.insert(PublishedSource {
             descriptor,
             transport: TransportSourceKey::new(publish.session_key, media),
             rtp,
-            routed,
             active: true,
             activity_revision: SourceActivityRevision::default(),
         });
@@ -667,8 +652,7 @@ impl RoomTopology {
                 // explicit teardown.
                 let (_, removed_sources) = self.detach_user_sources(user_id);
                 self.route_graph.reset_receiver_for_replacement(user_id);
-                let teardown =
-                    Self::media_teardowns([], removed_sources.routes).chain([close_session]);
+                let teardown = Self::media_teardowns([], removed_sources).chain([close_session]);
                 RoomTransportPlan::from_teardown(teardown)
             },
         );
@@ -687,7 +671,7 @@ impl RoomTopology {
         removed.extend(self.route_graph.remove_receiver(user_id));
         let evictions = self.route_graph.publisher_left(user_id);
         self.invalidate_video_allocation();
-        let teardown = Self::media_teardowns(sources, removed.routes);
+        let teardown = Self::media_teardowns(sources, removed);
         if let Some(error) = self.router.remove_session(user_id).err() {
             error!(?user_id, ?error, "failed to remove user from room router");
         }
@@ -696,8 +680,7 @@ impl RoomTopology {
 
     /// # Errors
     ///
-    /// Returns the declared route when the reservation is stale or the router
-    /// rejects the consumer dependency.
+    /// Returns the declared route when the reservation is stale.
     pub(super) fn commit_consumer_setup(
         &mut self,
         setup: DeclaredConsumerSetup,
@@ -707,7 +690,6 @@ impl RoomTopology {
             pending:
                 PendingConsumerSetup {
                     target,
-                    consumer,
                     reservation,
                     sender,
                     rtp: _,
@@ -716,24 +698,10 @@ impl RoomTopology {
         } = setup;
         let active = selection.delivery_active();
         let declared_active = reservation.declared_activity().is_active();
-        let (route_graph, room_router) = (&mut self.route_graph, &mut self.router);
-        // Remove pending state first so router rejection cannot strand a reservation.
-        let committed =
-            route_graph.commit(reservation, route.clone(), selection, || match room_router
-                .add_consumer(target.session.user_id(), consumer, target.routed)
-            {
-                Ok(routed_consumer) => Some(routed_consumer),
-                Err(error) => {
-                    warn!(
-                        consumer_user_id = ?target.session.user_id(),
-                        source_id = ?target.source_id,
-                        ?error,
-                        "router rejected consumer creation"
-                    );
-                    None
-                }
-            });
-        if !committed {
+        if !self
+            .route_graph
+            .commit(reservation, route.clone(), selection)
+        {
             return Err(route);
         }
         self.invalidate_video_allocation();
@@ -749,7 +717,6 @@ impl RoomTopology {
     pub(super) fn reserve_consumer_setup(
         &mut self,
         target: ConsumerSetupTarget,
-        consumer: ConsumerId,
         selection: ConsumerSourceSelection,
         sender: OutboundSender,
         rtp: RouterRtpParameters,
@@ -761,7 +728,6 @@ impl RoomTopology {
         )?;
         Some(PendingConsumerSetup {
             target,
-            consumer,
             reservation,
             sender,
             rtp,

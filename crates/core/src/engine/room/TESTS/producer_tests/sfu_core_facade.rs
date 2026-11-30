@@ -216,7 +216,7 @@ async fn inactive_consumer_answer_releases_room_route_for_later_retry() {
             .expect("test probe must complete"),
         1
     );
-    assert_eq!(router_consumer_dependency_count(&room).await, 1);
+    assert_eq!(inspect.consumer_count().await, 1);
 
     let offer = subscriber
         .renegotiate()
@@ -268,7 +268,6 @@ async fn inactive_consumer_answer_releases_room_route_for_later_retry() {
             .expect("test probe must complete"),
         0
     );
-    assert_eq!(router_consumer_dependency_count(&room).await, 0);
 
     assert!(
         room.test_api()
@@ -286,7 +285,7 @@ async fn inactive_consumer_answer_releases_room_route_for_later_retry() {
             .expect("test probe must complete"),
         1
     );
-    assert_eq!(router_consumer_dependency_count(&room).await, 1);
+    assert_eq!(inspect.consumer_count().await, 1);
     let offer = subscriber
         .renegotiate()
         .await
@@ -856,7 +855,7 @@ async fn build_consumer_answer_fixture() -> ConsumerAnswerFixture {
         publisher_session_key.media_worker_id(),
         subscriber_session_key.media_worker_id()
     );
-    assert_eq!(router_consumer_dependency_count(&publisher.room).await, 0);
+    assert_eq!(publisher.room.test_api().consumer_count().await, 0);
     publish_source(&mut publisher, TestSourceKind::ScalableVideo).await;
     let source_media_id = publisher
         .room
@@ -944,15 +943,6 @@ async fn publish_source(fixture: &mut PublisherFixture, source: TestSourceKind) 
             .expect("publish answer should apply")
             .is_none()
     );
-}
-
-async fn router_consumer_dependency_count(room: &Room) -> usize {
-    room.state
-        .read()
-        .await
-        .topology
-        .router()
-        .consumer_dependency_count()
 }
 
 fn inactive_answer_for_mid(answer: &str, mid: Mid) -> String {
