@@ -246,7 +246,6 @@ struct ValidatedRepairSection {
 
 struct RepairSection {
     kind: MediaKind,
-    rejected: bool,
     remote_sends: bool,
     payload_types: BTreeSet<u8>,
     rtp_maps: BTreeMap<u8, RtpMap>,
@@ -270,7 +269,7 @@ impl RepairSection {
             Some(_) => MediaKind::Other,
             None => return Err(TransportAdapterError::InvalidInput),
         };
-        let port = fields.next().ok_or(TransportAdapterError::InvalidInput)?;
+        let _port = fields.next().ok_or(TransportAdapterError::InvalidInput)?;
         let _protocol = fields.next().ok_or(TransportAdapterError::InvalidInput)?;
         let mut payload_types = BTreeSet::new();
         if kind != MediaKind::Other {
@@ -281,11 +280,8 @@ impl RepairSection {
                 }
             }
         }
-        // Port zero rejects this offered media stream in an answer.
-        // https://www.rfc-editor.org/rfc/rfc3264.html#section-6
         Ok(Self {
             kind,
-            rejected: port.split(sdp::media::PORT_SEP).next() == Some(sdp::media::ZERO_PORT),
             remote_sends,
             payload_types,
             rtp_maps: BTreeMap::new(),
@@ -501,13 +497,13 @@ impl RepairSection {
     }
 
     fn validate_fid_topology(&self, has_repairs: bool) -> Result<(), TransportAdapterError> {
+        // Port 0 does not exempt sending sections: str0m keeps bundled MIDs active.
         // RFC 5576 permits multiple FID pairs. O-SFU distinguishes at most one
         // primary per accepted send RID. Raw RID or receive-only simulcast
         // attributes still use the RID-less MID fallback. Extra pairs would
         // collapse independent primaries into one producer.
         // https://www.rfc-editor.org/rfc/rfc5576.html#section-7
-        let requires_complete_fid = !self.rejected
-            && self.remote_sends
+        let requires_complete_fid = self.remote_sends
             && self.send_rid_count == 0
             && has_repairs
             && !self.signaled_ssrcs.is_empty();
@@ -528,8 +524,7 @@ impl RepairSection {
         {
             return Err(TransportAdapterError::InvalidInput);
         }
-        if !self.rejected && self.remote_sends && self.fid_groups.len() > self.send_rid_count.max(1)
-        {
+        if self.remote_sends && self.fid_groups.len() > self.send_rid_count.max(1) {
             return Err(TransportAdapterError::InvalidInput);
         }
         Ok(())

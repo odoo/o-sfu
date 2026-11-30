@@ -236,6 +236,7 @@ fn answer_validation_requires_complete_video_repair_topology() {
         webrtc::media_kind::VIDEO,
         "96 97",
         &[
+            "a=mid:video",
             "a=rtpmap:96 VP8/90000",
             "a=rtcp-fb:96 nack",
             "a=rtcp-fb:96 nack pli",
@@ -249,6 +250,7 @@ fn answer_validation_requires_complete_video_repair_topology() {
         ],
     );
     assert!(validate_answer_sdp(&valid_pair).is_ok());
+    assert!(validate_answer_sdp(&valid_pair.replace("m=video 9 ", "m=video 0 ")).is_ok());
     assert!(
         validate_answer_sdp(include_str!("testdata/chromium_optional_codecs_answer.sdp")).is_ok()
     );
@@ -274,6 +276,10 @@ fn answer_validation_requires_complete_video_repair_topology() {
         .replace("a=ssrc:5678 cname:test\r\n", "")
         + "a=inactive\r\n";
     assert!(validate_answer_sdp(&inactive_with_signaled_primary).is_ok());
+    assert!(
+        validate_answer_sdp(&inactive_with_signaled_primary.replace("m=video 9 ", "m=video 0 "))
+            .is_ok()
+    );
 
     let valid_video_formats = "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n";
     let static_rtx_payload_type = rfc_rtp::AvpStaticPayloadType::Pcma.as_u8();
@@ -413,9 +419,18 @@ fn answer_validation_requires_complete_video_repair_topology() {
         ),
     ];
     for (case, answer) in invalid {
-        assert!(
-            validate_answer_sdp(&answer).is_err(),
-            "{case} must be rejected"
-        );
+        for port in ["9", "0", "0/1"] {
+            let answer = format!(
+                "a=group:BUNDLE video\r\n{}",
+                answer.replace("m=video 9 ", &format!("m=video {port} "))
+            );
+            assert!(
+                matches!(
+                    validate_answer_sdp(&answer),
+                    Err(TransportAdapterError::InvalidInput)
+                ),
+                "{case} must be rejected at port {port}"
+            );
+        }
     }
 }
