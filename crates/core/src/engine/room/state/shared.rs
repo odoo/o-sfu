@@ -29,7 +29,6 @@ pub struct RoomState {
     pub users: BTreeMap<UserId, ActiveUser>,
     /// rejects stale async callbacks from previous connections
     pub(super) next_connection_id: u64,
-    pub next_consumer_id: u64,
     next_track_snapshot_revision: u64,
     pub(super) recording_state: RecordingState,
     pub(in crate::engine::room) staged_publishes: StagedPublishes,
@@ -96,7 +95,6 @@ impl RoomState {
             video_adaptation_tuning,
             users: BTreeMap::new(),
             next_connection_id: 0,
-            next_consumer_id: 1,
             next_track_snapshot_revision: 1,
             recording_state: RecordingState {
                 recording: Some(false),

@@ -1,4 +1,4 @@
-//! pure routed topology plus the RTP models used at its boundary
+//! pure session placements plus the RTP models used at negotiation
 #[cfg(test)]
 #[expect(non_snake_case, reason = "test modules map to local TESTS directories")]
 mod TESTS;
@@ -14,7 +14,7 @@ pub use o_sfu_rfc::webrtc::MediaKind;
 
 pub use self::{
     error::RouterError,
-    ids::{ConnectionId, ConsumerId, MediaWorkerId, ProducerId, RouterId},
+    ids::{ConnectionId, MediaWorkerId, RouterId},
     rtp::{
         CodecSetting, HeaderExtension, HeaderExtensionUri, MediaCapabilities, MediaCodec,
         MediaCodecCapability, MediaFormat, MediaStream, PayloadType, RtcpFeedback,

@@ -2,9 +2,8 @@
 //!
 //! Explicit receiver intent survives while no publication is attached. A
 //! current publication realizes as `Absent -> Pending -> Committed`. Current
-//! setup failures, router rejection and receiver replacement return realization
-//! to `Absent`. Reservation IDs reject async completion after source detach or
-//! replacement.
+//! setup failures and receiver replacement return realization to `Absent`.
+//! Reservation IDs reject async completion after source detach or replacement.
 //!
 //! ```text
 //! logical subscription realization:
@@ -24,9 +23,9 @@
 //! ```
 //!
 //! Intent without a current publication keeps `Subscription.current` at `None`.
-//! Accepted setup requires a current identity, a successful transport declaration
-//! and router dependency acceptance. Source detach returns to `None` while
-//! retaining intent. `remove_receiver` deletes the record and its intent.
+//! Accepted setup requires a current identity and a successful transport
+//! declaration. Source detach returns to `None` while retaining intent.
+//! `remove_receiver` deletes the record and its intent.
 //!
 //! Each receiver retains at most the room session limit of absent publisher
 //! targets. Sparse updates keep the target's original age. A new target evicts
@@ -41,7 +40,6 @@ use std::{
 };
 
 use o_sfu_model::UserId;
-use o_sfu_router::topology::RoutedConsumerId;
 
 use super::{ConsumerSourceSelection, SubscriptionKey, remove_from_index_set};
 use crate::{
@@ -91,7 +89,6 @@ enum ConsumerRealization {
 #[derive(Debug)]
 pub(super) struct CommittedConsumerRoute {
     pub route: TransportConsumerRoute,
-    routed: RoutedConsumerId,
     pub pending_upgrade: Option<PendingUpgrade>,
 }
 
@@ -111,26 +108,6 @@ pub struct ConsumerRouteReservation {
     source_id: PublishedSourceId,
     declared_activity: ConsumerActivity,
     id: RouteReservationId,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct RemovedRoutes {
-    pub routes: Vec<TransportConsumerRoute>,
-    pub consumers: Vec<RoutedConsumerId>,
-}
-
-impl RemovedRoutes {
-    pub(super) fn extend(&mut self, mut other: Self) {
-        self.routes.append(&mut other.routes);
-        self.consumers.append(&mut other.consumers);
-    }
-
-    fn collect(&mut self, realization: ConsumerRealization) {
-        if let ConsumerRealization::Committed(committed) = realization {
-            self.routes.push(committed.route);
-            self.consumers.push(committed.routed);
-        }
-    }
 }
 
 impl RouteGraph {
@@ -316,7 +293,9 @@ impl RouteGraph {
     }
 
     pub(super) fn release_consumer_setup(&mut self, reservation: &ConsumerRouteReservation) {
-        self.take_pending(reservation);
+        if let Some(current) = self.reserved_mut(reservation) {
+            current.realization = ConsumerRealization::Absent;
+        }
     }
 
     /// Returns whether the route committed.
@@ -330,23 +309,13 @@ impl RouteGraph {
         reservation: ConsumerRouteReservation,
         route: TransportConsumerRoute,
         selection: ConsumerSourceSelection,
-        accept: impl FnOnce() -> Option<RoutedConsumerId>,
     ) -> bool {
-        // Consume the reservation before router acceptance so every async
-        // completion is terminal and cannot reuse its identity after failure.
-        if !self.take_pending(&reservation) {
-            return false;
-        }
-        let Some(current) = self.current_mut(&reservation.key, reservation.source_id) else {
-            return false;
-        };
-        let Some(routed) = accept() else {
+        let Some(current) = self.reserved_mut(&reservation) else {
             return false;
         };
         current.selection = selection;
         current.realization = ConsumerRealization::Committed(CommittedConsumerRoute {
             route,
-            routed,
             pending_upgrade: None,
         });
         true
@@ -452,9 +421,12 @@ impl RouteGraph {
             .filter_map(|key| self.current(key))
     }
 
-    pub(super) fn detach_source(&mut self, source_id: PublishedSourceId) -> RemovedRoutes {
+    pub(super) fn detach_source(
+        &mut self,
+        source_id: PublishedSourceId,
+    ) -> Vec<TransportConsumerRoute> {
         let keys = self.by_source.remove(&source_id).unwrap_or_default();
-        let mut removed = RemovedRoutes::default();
+        let mut removed = Vec::new();
         for key in keys {
             let (realization, prune) = {
                 let Some(entry) = self.entries.get_mut(&key) else {
@@ -466,7 +438,7 @@ impl RouteGraph {
                 debug_assert_eq!(current.source_id, source_id);
                 (current.realization, entry.intent.is_empty())
             };
-            removed.collect(realization);
+            removed.extend(realization.into_committed_route());
             if prune {
                 self.entries.remove(&key);
                 remove_from_index_set(&mut self.by_receiver, &key.receiver, &key);
@@ -489,10 +461,10 @@ impl RouteGraph {
         }
     }
 
-    pub(super) fn remove_receiver(&mut self, receiver: &UserId) -> RemovedRoutes {
+    pub(super) fn remove_receiver(&mut self, receiver: &UserId) -> Vec<TransportConsumerRoute> {
         self.pending_targets.remove(receiver);
         let keys = self.by_receiver.remove(receiver).unwrap_or_default();
-        let mut removed = RemovedRoutes::default();
+        let mut removed = Vec::new();
         for key in keys {
             let Some(entry) = self.entries.remove(&key) else {
                 continue;
@@ -501,7 +473,7 @@ impl RouteGraph {
                 continue;
             };
             remove_from_index_set(&mut self.by_source, &current.source_id, &key);
-            removed.collect(current.realization);
+            removed.extend(current.realization.into_committed_route());
         }
         removed
     }
@@ -510,13 +482,13 @@ impl RouteGraph {
         &mut self,
         session: &TransportSessionKey,
         declined: &[TransportMediaId],
-    ) -> RemovedRoutes {
+    ) -> Vec<TransportConsumerRoute> {
         let keys = self
             .by_receiver
             .get(session.user_id())
             .cloned()
             .unwrap_or_default();
-        let mut removed = RemovedRoutes::default();
+        let mut removed = Vec::new();
         for key in keys {
             let realization = {
                 let Some(current) = self
@@ -536,7 +508,7 @@ impl RouteGraph {
                 }
                 mem::take(&mut current.realization)
             };
-            removed.collect(realization);
+            removed.extend(realization.into_committed_route());
         }
         removed
     }
@@ -558,17 +530,16 @@ impl RouteGraph {
         (current.source_id == source_id).then_some(current)
     }
 
-    /// Returns whether `reservation` was pending.
-    fn take_pending(&mut self, reservation: &ConsumerRouteReservation) -> bool {
-        let Some(current) = self.current_mut(&reservation.key, reservation.source_id) else {
-            return false;
+    /// Returns the attachment only while `reservation` is its pending realization.
+    fn reserved_mut(
+        &mut self,
+        reservation: &ConsumerRouteReservation,
+    ) -> Option<&mut CurrentPublication> {
+        let current = self.current_mut(&reservation.key, reservation.source_id)?;
+        let ConsumerRealization::Pending(id) = current.realization else {
+            return None;
         };
-        let pending =
-            matches!(current.realization, ConsumerRealization::Pending(id) if id == reservation.id);
-        if pending {
-            current.realization = ConsumerRealization::Absent;
-        }
-        pending
+        (id == reservation.id).then_some(current)
     }
 }
 
@@ -583,6 +554,15 @@ impl Subscription {
         self.current
             .as_ref()
             .is_some_and(|current| !matches!(current.realization, ConsumerRealization::Absent))
+    }
+}
+
+impl ConsumerRealization {
+    fn into_committed_route(self) -> Option<TransportConsumerRoute> {
+        match self {
+            Self::Committed(committed) => Some(committed.route),
+            Self::Absent | Self::Pending(..) => None,
+        }
     }
 }
 

@@ -1,7 +1,4 @@
-use o_sfu_router::{
-    MediaKind as RouterMediaKind, rtp::MediaStream as RouterRtpParameters,
-    topology::RoutedProducerId,
-};
+use o_sfu_router::{MediaKind as RouterMediaKind, rtp::MediaStream as RouterRtpParameters};
 use tracing::warn;
 
 use super::{
@@ -9,7 +6,7 @@ use super::{
         outbound::{OutboundSender, RemoteTrackSnapshot},
         state::RoomState,
     },
-    ConsumerId, ConsumerRouteTarget, PublishedSource, SubscriptionKey,
+    ConsumerRouteTarget, PublishedSource, SubscriptionKey,
     route_graph::ConsumerRouteReservation,
 };
 use crate::engine::{
@@ -28,7 +25,6 @@ pub struct ConsumerSetupTarget {
     pub stream: UserStreamId,
     pub kind: RouterMediaKind,
     pub sync: SourceSyncPolicy,
-    pub routed: RoutedProducerId,
 }
 
 /// Consumer-route reservation awaiting transport declaration.
@@ -39,7 +35,6 @@ pub struct ConsumerSetupTarget {
 #[must_use = "pending consumer setups reserve route graph state and must be committed or released"]
 pub struct PendingConsumerSetup {
     pub(super) target: ConsumerSetupTarget,
-    pub(super) consumer: ConsumerId,
     pub(super) reservation: ConsumerRouteReservation,
     pub(super) sender: OutboundSender,
     pub(super) rtp: RouterRtpParameters,
@@ -95,7 +90,7 @@ impl RoomState {
     /// Commits a transport-declared consumer route.
     ///
     /// Returns [`ConsumerSetupOutcome::Released`] when receiver or source
-    /// identity changed during declaration or the router rejects the dependency.
+    /// identity changed during declaration.
     pub fn commit_declared_consumer_setup(
         &mut self,
         setup: DeclaredConsumerSetup,
@@ -208,7 +203,6 @@ impl ConsumerSetupTarget {
             stream: source.descriptor.stream_id().clone(),
             kind: source.descriptor.media_kind(),
             sync: source.descriptor.policy().sync(),
-            routed: source.routed,
         }
     }
 
@@ -236,6 +230,5 @@ impl ConsumerSetupTarget {
             && source.transport == self.source
             && source.descriptor.stream_id() == &self.stream
             && source.descriptor.media_kind() == self.kind
-            && source.routed == self.routed
     }
 }

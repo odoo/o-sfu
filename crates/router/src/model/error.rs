@@ -1,9 +1,6 @@
 use o_sfu_model::UserId;
 
-use super::{
-    ConnectionId, ConsumerId, MediaWorkerId, ProducerId, RouterId,
-    topology::{RoutedConsumerId, RoutedProducerId},
-};
+use super::{ConnectionId, MediaWorkerId, RouterId};
 
 /// router mutation errors
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -21,16 +18,6 @@ pub enum RouterError {
     },
     #[error("connection {0:?} is already committed")]
     DuplicateConnection(ConnectionId),
-    #[error("duplicate producer {0:?}")]
-    DuplicateProducer(ProducerId),
-    #[error("duplicate consumer {0:?}")]
-    DuplicateConsumer(ConsumerId),
     #[error("missing session for {0:?}")]
     MissingSession(UserId),
-    #[error("missing router {0:?}")]
-    MissingRouter(RouterId),
-    #[error("missing producer {0:?}")]
-    MissingProducer(RoutedProducerId),
-    #[error("missing consumer {0:?}")]
-    MissingConsumer(RoutedConsumerId),
 }

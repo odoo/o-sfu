@@ -1,116 +1,18 @@
-//! Room-local routed topology and media placement lifetimes.
+//! Room-local session placements.
 //!
-//! [`Router`] coordinates user sessions across one or more routers. Each user
-//! holds a **Home Session** on their assigned placement router where their published
-//! producers live.
-//!
-//! # Cross-Router Routing & Foreign Shadows
-//!
-//! When User 2 (placed on Router 2) subscribes to User 1's producer (published on Router 1):
-//! 1. Producer P1 lives on Router 1.
-//! 2. Router 1 uses a **Foreign Session Shadow** for User 2 (using User 2's connection ID),
-//!    creating it only when absent.
-//! 3. Consumer C2 is created inside this shadow session on Router 1, attached directly to Producer P1.
-//! 4. The router records the C2-to-P1 dependency and `o-sfu-core` forwards to User 2's media worker.
-//!
-//! ```text
-//!   RouterId 1 (Publisher Placement)                RouterId 2 (Subscriber Placement)
-//! +------------------------------------+          +------------------------------------+
-//! | Home Session (User 1):             |          | Home Session (User 2):             |
-//! |   Producer P1 dependent IDs:       |          |   Connection Conn_2                |
-//! |     |                              |          |     ^                              |
-//! |     +--> C1 (User 3 home session)  |          |     |                              |
-//! |     |                              |          |     |                              |
-//! |     +--> C2 dependency             |          |     |                              |
-//! |          (Conn_2 foreign shadow)   | -------->|-----+ (Core forwards to worker)    |
-//! +------------------------------------+          +------------------------------------+
-//!
-//! Lifecycle & Cascade Teardowns:
-//!   - User 1 Disconnects (`Router::remove_session`):
-//!     -> Removes Producer P1 and its local C1 and foreign C2 dependents on Router 1.
-//!     -> Prunes the Conn_2 foreign shadow if it becomes empty.
-//!   - User 2 Disconnects / Replaces Connection:
-//!     -> Removes User 2's Home Session on Router 2.
-//!     -> Removes C2 from P1's dependents and prunes the foreign shadow on Router 1.
-//!     -> User 1's Producer P1 and local Consumer C1 remain active and unaffected.
-//! ```
+//! [`Router`] maps committed users to their current connection and [`RouterPlacement`].
+//! Assigned routers keep their media worker, and session retirement keeps placements
+//! assigned.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    iter, mem,
-};
+use std::{collections::BTreeMap, iter};
 
 use o_sfu_model::UserId;
 
-use crate::model::{
-    ConnectionId, ConsumerId, MediaCapabilities, MediaWorkerId, ProducerId, RouterError, RouterId,
-};
+use crate::model::{ConnectionId, MediaCapabilities, MediaWorkerId, RouterError, RouterId};
 
 #[cfg(test)]
 #[path = "../TESTS/topology_support.rs"]
 pub(crate) mod test_support;
-
-/// producer identity plus its source router and connection
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RoutedProducerId(RouterId, ConnectionId, ProducerId);
-
-impl RoutedProducerId {
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub const fn for_test(
-        router: RouterId,
-        connection: ConnectionId,
-        producer: ProducerId,
-    ) -> Self {
-        Self(router, connection, producer)
-    }
-
-    #[must_use]
-    pub const fn router_id(self) -> RouterId {
-        self.0
-    }
-
-    #[must_use]
-    pub const fn connection_id(self) -> ConnectionId {
-        self.1
-    }
-
-    #[must_use]
-    pub const fn producer_id(self) -> ProducerId {
-        self.2
-    }
-}
-
-/// consumer identity plus its source router and receiver connection
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RoutedConsumerId(RouterId, ConnectionId, ConsumerId);
-
-impl RoutedConsumerId {
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub const fn for_test(
-        router: RouterId,
-        connection: ConnectionId,
-        consumer: ConsumerId,
-    ) -> Self {
-        Self(router, connection, consumer)
-    }
-
-    #[must_use]
-    pub const fn router_id(self) -> RouterId {
-        self.0
-    }
-
-    #[must_use]
-    pub const fn connection_id(self) -> ConnectionId {
-        self.1
-    }
-
-    #[must_use]
-    pub const fn consumer_id(self) -> ConsumerId {
-        self.2
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouterPlacement {
@@ -197,15 +99,13 @@ impl PlacementSnapshot {
     }
 }
 
-/// pure room router for placement and routed media lifetimes
+/// pure room router for session placements
 #[derive(Debug)]
 pub struct Router {
     primary: RouterId,
     placements: Option<RouterPlacements>,
     capabilities: MediaCapabilities,
-    routers: BTreeMap<RouterId, LocalRouter>,
     sessions: BTreeMap<UserId, CommittedSession>,
-    users: BTreeMap<ConnectionId, UserId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -214,35 +114,14 @@ struct CommittedSession {
     placement: RouterPlacement,
 }
 
-#[derive(Debug, Default)]
-struct LocalRouter {
-    sessions: BTreeMap<ConnectionId, LocalSession>,
-}
-
-#[derive(Debug, Default)]
-struct LocalSession {
-    producers: BTreeMap<ProducerId, BTreeSet<RoutedConsumerId>>,
-    consumers: BTreeMap<ConsumerId, RoutedProducerId>,
-}
-
-impl LocalSession {
-    fn is_empty(&self) -> bool {
-        self.producers.is_empty() && self.consumers.is_empty()
-    }
-}
-
 impl Router {
     #[must_use]
     pub fn new(primary: RouterId, capabilities: MediaCapabilities) -> Self {
-        let mut routers = BTreeMap::new();
-        routers.insert(primary, LocalRouter::default());
         Self {
             primary,
             placements: None,
             capabilities,
-            routers,
             sessions: BTreeMap::new(),
-            users: BTreeMap::new(),
         }
     }
 
@@ -280,19 +159,15 @@ impl Router {
         connection: ConnectionId,
         placement: RouterPlacement,
     ) -> Result<MediaWorkerId, RouterError> {
-        if self.users.contains_key(&connection) {
+        if self
+            .sessions
+            .values()
+            .any(|session| session.connection == connection)
+        {
             return Err(RouterError::DuplicateConnection(connection));
         }
         self.validate_placement(placement)?;
-        if self.sessions.contains_key(user) {
-            self.remove_session(user)?;
-        }
         self.attach_placement(placement);
-        let local = self
-            .routers
-            .get_mut(&placement.router)
-            .ok_or(RouterError::MissingRouter(placement.router))?;
-        local.sessions.insert(connection, LocalSession::default());
         self.sessions.insert(
             user.clone(),
             CommittedSession {
@@ -300,7 +175,6 @@ impl Router {
                 placement,
             },
         );
-        self.users.insert(connection, user.clone());
         Ok(placement.media_worker)
     }
 
@@ -310,7 +184,7 @@ impl Router {
         connection: ConnectionId,
     ) -> Option<MediaWorkerId> {
         let worker = self.committed_media_worker_id(user, connection)?;
-        self.remove_session(user).ok()?;
+        self.sessions.remove(user);
         Some(worker)
     }
 
@@ -333,177 +207,25 @@ impl Router {
         }
     }
 
+    /// Includes the primary router even when unassigned.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn router_count(&self) -> usize {
-        self.routers.len()
+        self.placements
+            .as_ref()
+            .map_or(1, |placements| placements.iter().count())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn consumer_dependency_count(&self) -> usize {
-        self.routers
-            .values()
-            .flat_map(|router| router.sessions.values())
-            .flat_map(|session| session.producers.values())
-            .map(BTreeSet::len)
-            .sum()
-    }
-
-    /// create a producer on the user's home router
+    /// remove `user` from committed sessions
     ///
     /// # Errors
     ///
-    /// returns a missing session or duplicate producer error
-    pub fn add_producer(
-        &mut self,
-        user: &UserId,
-        producer: ProducerId,
-    ) -> Result<RoutedProducerId, RouterError> {
-        let session = *self.require_session(user)?;
-        let routed = RoutedProducerId(session.placement.router, session.connection, producer);
-        let local = self
-            .routers
-            .get_mut(&routed.router_id())
-            .ok_or(RouterError::MissingRouter(routed.router_id()))?
-            .sessions
-            .get_mut(&routed.connection_id())
-            .ok_or_else(|| RouterError::MissingSession(user.clone()))?;
-        if local.producers.contains_key(&producer) {
-            return Err(RouterError::DuplicateProducer(producer));
-        }
-        local.producers.insert(producer, BTreeSet::new());
-        Ok(routed)
-    }
-
-    /// create a consumer on its producer's source router
-    ///
-    /// # Errors
-    ///
-    /// returns a missing session, router, producer or duplicate consumer error
-    pub fn add_consumer(
-        &mut self,
-        user: &UserId,
-        consumer: ConsumerId,
-        producer: RoutedProducerId,
-    ) -> Result<RoutedConsumerId, RouterError> {
-        let receiver = *self.require_session(user)?;
-        let local = self
-            .routers
-            .get_mut(&producer.router_id())
-            .ok_or(RouterError::MissingRouter(producer.router_id()))?;
-        if local
-            .sessions
-            .get(&producer.connection_id())
-            .and_then(|session| session.producers.get(&producer.producer_id()))
-            .is_none()
-        {
-            return Err(RouterError::MissingProducer(producer));
-        }
-        if local
-            .sessions
-            .get(&receiver.connection)
-            .is_some_and(|session| session.consumers.contains_key(&consumer))
-        {
-            return Err(RouterError::DuplicateConsumer(consumer));
-        }
-
-        let routed = RoutedConsumerId(producer.router_id(), receiver.connection, consumer);
-        local
-            .sessions
-            .entry(receiver.connection)
-            .or_default()
-            .consumers
-            .insert(consumer, producer);
-        let producer_session = local
-            .sessions
-            .get_mut(&producer.connection_id())
-            .ok_or(RouterError::MissingProducer(producer))?;
-        let consumers = producer_session
-            .producers
-            .get_mut(&producer.producer_id())
-            .ok_or(RouterError::MissingProducer(producer))?;
-        consumers.insert(routed);
-        Ok(routed)
-    }
-
-    /// remove one consumer and its empty foreign receiver session
-    ///
-    /// # Errors
-    ///
-    /// returns a missing router or consumer error
-    pub fn remove_consumer(&mut self, consumer: RoutedConsumerId) -> Result<(), RouterError> {
-        let local = self
-            .routers
-            .get_mut(&consumer.router_id())
-            .ok_or(RouterError::MissingRouter(consumer.router_id()))?;
-        let producer = local
-            .sessions
-            .get_mut(&consumer.connection_id())
-            .and_then(|session| session.consumers.remove(&consumer.consumer_id()))
-            .ok_or(RouterError::MissingConsumer(consumer))?;
-        if let Some(dependents) = local
-            .sessions
-            .get_mut(&producer.connection_id())
-            .and_then(|session| session.producers.get_mut(&producer.producer_id()))
-        {
-            dependents.remove(&consumer);
-        }
-        self.prune_foreign_session(consumer.router_id(), consumer.connection_id());
-        Ok(())
-    }
-
-    /// remove a user's home session, foreign sessions and routed media
-    ///
-    /// # Errors
-    ///
-    /// returns a missing session or router error
+    /// returns [`RouterError::MissingSession`] when `user` is not committed
     pub fn remove_session(&mut self, user: &UserId) -> Result<(), RouterError> {
-        let session = *self.require_session(user)?;
-        let mut producers = mem::take(
-            &mut self
-                .routers
-                .get_mut(&session.placement.router)
-                .ok_or(RouterError::MissingRouter(session.placement.router))?
-                .sessions
-                .get_mut(&session.connection)
-                .ok_or_else(|| RouterError::MissingSession(user.clone()))?
-                .producers,
-        );
-        for consumers in producers.values_mut() {
-            self.remove_dependents(session.placement.router, mem::take(consumers));
+        if self.sessions.remove(user).is_none() {
+            return Err(RouterError::MissingSession(user.clone()));
         }
-        for local in self.routers.values_mut() {
-            let Some(removed) = local.sessions.remove(&session.connection) else {
-                continue;
-            };
-            for (consumer, producer) in &removed.consumers {
-                let routed = RoutedConsumerId(producer.router_id(), session.connection, *consumer);
-                if let Some(dependents) = local
-                    .sessions
-                    .get_mut(&producer.connection_id())
-                    .and_then(|source| source.producers.get_mut(&producer.producer_id()))
-                {
-                    dependents.remove(&routed);
-                }
-            }
-        }
-        self.sessions.remove(user);
-        self.users.remove(&session.connection);
         Ok(())
-    }
-
-    fn remove_dependents(&mut self, router: RouterId, consumers: BTreeSet<RoutedConsumerId>) {
-        for consumer in consumers {
-            if let Some(session) = self
-                .routers
-                .get_mut(&router)
-                .and_then(|local| local.sessions.get_mut(&consumer.connection_id()))
-            {
-                session.consumers.remove(&consumer.consumer_id());
-            }
-            self.prune_foreign_session(router, consumer.connection_id());
-        }
     }
 
     fn attach_placement(&mut self, placement: RouterPlacement) {
@@ -511,7 +233,6 @@ impl Router {
             Some(placements) => placements.upsert(placement),
             None => self.placements = Some(RouterPlacements::new(placement, Vec::new())),
         }
-        self.routers.entry(placement.router).or_default();
     }
 
     fn validate_placement(&self, placement: RouterPlacement) -> Result<(), RouterError> {
@@ -537,32 +258,5 @@ impl Router {
             });
         }
         Ok(())
-    }
-
-    fn require_session(&self, user: &UserId) -> Result<&CommittedSession, RouterError> {
-        self.sessions
-            .get(user)
-            .ok_or_else(|| RouterError::MissingSession(user.clone()))
-    }
-
-    fn prune_foreign_session(&mut self, router: RouterId, connection: ConnectionId) {
-        let home = self
-            .users
-            .get(&connection)
-            .and_then(|user| self.sessions.get(user))
-            .map(|session| session.placement.router);
-        if home == Some(router) {
-            return;
-        }
-        let Some(local) = self.routers.get_mut(&router) else {
-            return;
-        };
-        if local
-            .sessions
-            .get(&connection)
-            .is_some_and(LocalSession::is_empty)
-        {
-            local.sessions.remove(&connection);
-        }
     }
 }

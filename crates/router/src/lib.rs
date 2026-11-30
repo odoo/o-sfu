@@ -1,91 +1,72 @@
-//! Sans-IO room-local media topology and RTP capability negotiation.
+//! Sans-IO room session placement and RTP capability negotiation.
 //!
-//! Alice, Bob and Carol join a call. The caller registers their connections and worker
-//! placements with [`Router`]. Alice publishes camera video, so the caller adds one
-//! producer for Alice and a consumer for each viewer, Bob and Carol. The router records
-//! these dependencies and returns routed IDs for the publication and subscriptions.
+//! Alice, Bob and Carol join a call. Callers commit every connection to router placements
+//! with [`Router`], which resolves the media worker that runs it. Room state outside this
+//! crate records publishers and receivers.
 //!
-//! If Bob stops watching, removing his consumer leaves Carol subscribed. Removing
-//! Alice's session removes the producer and any consumers that depend on it.
+//! When Alice publishes camera video, the [`negotiation`] module derives RTP parameters
+//! for her publication, then matches them separately against the receiver capabilities
+//! of Bob and Carol. Every successful match returns compatible RTP parameters as
+//! [`MediaStream`](rtp::MediaStream).
 //!
-//! The [`negotiation`] module in this crate derives RTP parameters for the publication,
-//! then matches them against receiver capabilities separately for Bob and Carol.
-//! Each successful match returns a [`MediaStream`](rtp::MediaStream) describing compatible
-//! RTP parameters. Adding producers and consumers to the topology does not run negotiation.
-//!
-//! Both APIs are synchronous and perform no I/O. The caller supplies identifiers,
-//! chooses media workers and uses the returned IDs and RTP parameters to set up packet
-//! forwarding. Transport cleanup when removing topology entries is up to the caller too.
+//! Both APIs are synchronous and perform no I/O. Callers supply identifiers, choose media
+//! workers and set up packet forwarding from the returned workers and RTP parameters.
+//! Transport cleanup when removing sessions is up to callers too.
 //!
 //! ```text
-//!     IDs, placements and           MediaStream and
-//!     media dependencies            MediaCapabilities
+//!     connections and               MediaStream and
+//!     router placements             MediaCapabilities
 //!              |                          |
 //!              v                          v
 //! +--------------------- o-sfu-router ---------------------+
 //! |            Router                 negotiation          |
-//! |       connection topology       RTP compatibility      |
+//! |       session placement         RTP compatibility      |
 //! +------------|--------------------------|----------------+
 //!              v                          v
-//!    routed IDs and placements        MediaStream
+//!        media workers                MediaStream
 //! ```
 //!
-//! # Placements and media identities
+//! # Placements
 //!
-//! One [`Router`] manages topology for a room across multiple logical [`RouterId`]s.
-//! A [`RouterPlacement`](topology::RouterPlacement) maps a logical router to a
-//! [`MediaWorkerId`]. Worker selection and load measurements belong to the caller.
+//! One [`Router`] manages room placements across multiple logical [`RouterId`]s.
+//! [`RouterPlacement`](topology::RouterPlacement) maps logical routers to
+//! [`MediaWorkerId`] values. Worker selection and load measurements belong to callers.
+//! Every admitted user has one current [`ConnectionId`] and home placement.
 //!
-//! Each admitted user has a current [`ConnectionId`] and a home placement. Producers
-//! live on that home router, while consumers live on their producer's router even when
-//! receivers sit on another worker. For those receivers, the source router keeps a foreign
-//! session containing their consumer dependencies.
-//!
-//! [`RoutedProducerId`](topology::RoutedProducerId) combines the source router, publisher
-//! connection and producer ID. [`RoutedConsumerId`](topology::RoutedConsumerId) combines
-//! the source router, receiver connection and consumer ID. To locate a receiver's worker,
-//! use [`Router::committed_media_worker_id`] with its user and connection IDs.
-//! The consumer's `router_id()` identifies the source topology, not the receiver's worker.
-//!
-//! # Use the topology API
+//! # Use the placement API
 //!
 //! Start with [`Router::with_placements`] when worker assignments are known.
-//! [`Router::new`] accepts only a primary router ID and RTP capabilities, so its first
-//! session commit must assign that primary router to a worker. Later commits can add
-//! placements, but cannot change an existing router's worker assignment.
+//! [`Router::new`] accepts only one primary router ID and RTP capabilities, so the first
+//! session commit must assign that primary router to some worker. Later commits can add
+//! placements but cannot change worker assignments of existing routers.
 //!
 //! | Operation | Use |
 //! | --- | --- |
-//! | [`Router::commit_session_placement`] | Register a user connection and its placement before adding media. A new connection for an existing user replaces its previous session and media dependencies. |
-//! | [`Router::add_producer`] | Register published media for a committed user and keep the returned routed producer ID. |
-//! | [`Router::add_consumer`] | Connect a committed receiver to a routed producer and keep the returned routed consumer ID. |
-//! | [`Router::remove_consumer`] | Remove a subscription by routed ID. The producer remains registered. |
-//! | [`Router::retire_committed_placement`] | Remove a session only if its connection is still current. Returns `None` for an obsolete connection. |
-//! | [`Router::remove_session`] | Remove the current session by user ID, including its producers and their dependent consumers. |
+//! | [`Router::commit_session_placement`] | Register user connections and placements. Committing another connection for the same user replaces the previous session. |
+//! | [`Router::committed_media_worker_id`] | Resolve the worker of a connection while it remains current for that user. |
+//! | [`Router::retire_committed_placement`] | Remove sessions only while their connection is current. Returns `None` for obsolete connections. |
+//! | [`Router::remove_session`] | Remove the current session by user ID. |
 //! | [`Router::placement_snapshot`], [`Router::primary_worker`] | Read assigned placements for caller-side worker selection. |
 //! | [`Router::rtp_capabilities`] | Read the capability baseline supplied at construction for RTP negotiation. |
 //!
-//! Mutations fail with [`RouterError`] for duplicate identities, missing sessions or
-//! media, or inconsistent placement assignments. IDs come from the caller. Use a fresh
-//! [`ConnectionId`] for each reconnect and keep routed IDs rather than reconstructing
-//! them from bare producer or consumer numbers.
+//! Mutations fail with [`RouterError`] for duplicate connections, missing sessions or
+//! inconsistent placement assignments. IDs come from callers. Use fresh [`ConnectionId`]
+//! values for every reconnect.
 //!
 //! For delayed disconnect handling, pass the original connection ID to
 //! [`Router::retire_committed_placement`]. [`Router::remove_session`] targets whichever
-//! connection is current. Neither operation closes transport sessions or returns a
-//! transport cleanup plan, so callers must save the information needed for cleanup
-//! before mutating topology.
+//! connection is current. These operations do not close transport sessions or return
+//! transport cleanup plans, so callers must save what cleanup needs before removing
+//! sessions.
 //!
 //! ## A receiver reconnects
 //!
-//! Replacing a connection removes its publications and consumer dependencies across routers.
-//! In this example the receiver publishes nothing, so its replacement leaves the source
-//! producer available. An obsolete connection cannot retire the replacement session:
+//! Obsolete connections cannot resolve or retire the replacement session:
 //!
 //! ```
 //! use o_sfu_model::UserId;
 //! use o_sfu_router::{
-//!     ConnectionId, ConsumerId, MediaWorkerId, ProducerId, Router, RouterError, RouterId,
+//!     ConnectionId, MediaWorkerId, Router, RouterError, RouterId,
 //!     rtp::MediaCapabilities,
 //!     topology::{RouterPlacement, RouterPlacements},
 //! };
@@ -108,11 +89,6 @@
 //! let old_connection = ConnectionId::from_raw(20);
 //! router.commit_session_placement(&publisher, ConnectionId::from_raw(10), source)?;
 //! router.commit_session_placement(&receiver, old_connection, destination)?;
-//! let producer = router.add_producer(&publisher, ProducerId(30))?;
-//! let consumer = router.add_consumer(&receiver, ConsumerId(40), producer)?;
-//!
-//! assert_eq!(consumer.router_id(), source.router);
-//! assert_eq!(consumer.connection_id(), old_connection);
 //! assert_eq!(
 //!     router.committed_media_worker_id(&receiver, old_connection),
 //!     Some(destination.media_worker),
@@ -120,16 +96,17 @@
 //!
 //! let new_connection = ConnectionId::from_raw(21);
 //! router.commit_session_placement(&receiver, new_connection, destination)?;
+//! assert_eq!(router.committed_media_worker_id(&receiver, old_connection), None);
 //! assert_eq!(router.retire_committed_placement(&receiver, old_connection), None);
-//! assert_eq!(router.remove_consumer(consumer), Err(RouterError::MissingConsumer(consumer)));
-//!
-//! let replacement = router.add_consumer(&receiver, ConsumerId(41), producer)?;
-//! assert_eq!(replacement.connection_id(), new_connection);
+//! assert_eq!(
+//!     router.retire_committed_placement(&receiver, new_connection),
+//!     Some(destination.media_worker),
+//! );
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! The empty capabilities above are enough for topology operations. Media forwarding
+//! The empty capabilities above are enough for placement operations. Media forwarding
 //! also requires negotiated RTP parameters and transport setup.
 //!
 //! # Negotiate RTP parameters
@@ -155,11 +132,10 @@ mod model;
 #[path = "TESTS/test_support/mod.rs"]
 pub mod test_support;
 
-/// Logical router, worker, connection and media identifiers.
+/// Logical router, worker and connection identifiers.
 ///
-/// These values identify topology entries. Creating an ID allocates no transport
-/// resources. Keep [`topology::RoutedProducerId`] and [`topology::RoutedConsumerId`]
-/// from router mutations when an operation needs to name a specific connection.
+/// These values identify placement entries. Creating an ID allocates no transport
+/// resources.
 pub mod ids {
     pub use crate::model::ids::*;
 }
@@ -258,16 +234,12 @@ pub mod negotiation {
     pub use crate::model::rtp_negotiation::*;
 }
 
-/// Worker assignments and connection-scoped media identities used by [`Router`].
+/// Worker assignments used by [`Router`].
 ///
-/// [`RouterPlacement`](topology::RouterPlacement) maps a logical router to a worker.
-/// Both routed media IDs name the producer's router. A routed consumer names the
-/// receiver's connection, whose worker can differ from the producer's worker.
+/// [`RouterPlacement`](topology::RouterPlacement) maps logical routers to workers.
 pub mod topology {
-    pub use crate::model::topology::{
-        PlacementSnapshot, RoutedConsumerId, RoutedProducerId, RouterPlacement, RouterPlacements,
-    };
+    pub use crate::model::topology::{PlacementSnapshot, RouterPlacement, RouterPlacements};
 }
 
-pub use ids::{ConnectionId, ConsumerId, MediaWorkerId, ProducerId, RouterId};
+pub use ids::{ConnectionId, MediaWorkerId, RouterId};
 pub use model::{MediaKind, Router, RouterError};
