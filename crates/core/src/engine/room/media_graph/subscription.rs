@@ -6,7 +6,7 @@ use o_sfu_router::{MediaKind as RouterMediaKind, negotiation::negotiate_consumer
 use super::{
     super::state::{ActiveUser, RoomState},
     ConsumerRouteTarget, SubscriptionKey,
-    consumer_setup::{ConsumerSetupTarget, PendingConsumerSetup},
+    consumer_setup::{ConsumerSetupOrigin, ConsumerSetupTarget, PendingConsumerSetup},
 };
 use crate::{
     ConnectionId,
@@ -61,6 +61,7 @@ pub struct ReceiverRouteWork {
 #[derive(Debug)]
 pub struct ReceiverRouteCommit {
     pub(in crate::engine::room) work: ReceiverRouteWork,
+    pub(in crate::engine::room) origin: ConsumerSetupOrigin,
     pub(in crate::engine::room) track_snapshots: Vec<(OutboundSender, RemoteTrackSnapshot)>,
 }
 
@@ -84,6 +85,7 @@ impl RoomState {
             self.plan_receiver_intent_change(user_id, connection_id, target_user_id, intents);
         Some(ReceiverRouteCommit {
             work,
+            origin: ConsumerSetupOrigin::Subscribe,
             track_snapshots: Vec::new(),
         })
     }
@@ -165,6 +167,7 @@ impl RoomState {
             .collect();
         Some(ReceiverRouteCommit {
             work,
+            origin: ConsumerSetupOrigin::Readiness,
             track_snapshots,
         })
     }

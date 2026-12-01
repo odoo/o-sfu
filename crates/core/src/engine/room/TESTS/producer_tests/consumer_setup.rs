@@ -6,12 +6,13 @@ use crate::engine::{
 
 #[tokio::test]
 async fn initial_answer_sets_up_pending_consumers_once() {
-    let (room, media_transport, mut publisher_rx, mut subscriber_rx) =
+    let (room, media_transport, metrics, mut publisher_rx, mut subscriber_rx) =
         setup_pending_consumer_readiness_scenario().await;
     drain_outbound(&mut publisher_rx);
     drain_outbound(&mut subscriber_rx);
 
     let user_id = UserId::Integer(2);
+    let keyframes_before_readiness = keyframe_request_count(&metrics);
 
     assert!(
         room.test_api()
@@ -24,6 +25,11 @@ async fn initial_answer_sets_up_pending_consumers_once() {
         TestSourceKind::ScalableVideo,
     );
     assert_eq!(room.test_api().consumer_count().await, 1);
+    assert_eq!(
+        keyframe_request_count(&metrics),
+        keyframes_before_readiness + 1,
+        "readiness should keyframe its newly committed active video route"
+    );
 
     assert!(
         room.test_api()
@@ -32,6 +38,10 @@ async fn initial_answer_sets_up_pending_consumers_once() {
     );
     assert_eq!(room.test_api().consumer_count().await, 1);
     assert!(drain_outbound(&mut subscriber_rx).is_empty());
+    assert_eq!(
+        keyframe_request_count(&metrics),
+        keyframes_before_readiness + 1
+    );
 }
 
 #[tokio::test]
@@ -197,7 +207,7 @@ async fn stale_refresh_does_not_request_replaced_receiver_keyframes() {
     )
     .await;
 
-    let requests_before_refresh = keyframe_request_count(&scenario);
+    let requests_before_refresh = keyframe_request_count(&scenario.metrics);
     assert_eq!(
         scenario
             .room
@@ -211,14 +221,14 @@ async fn stale_refresh_does_not_request_replaced_receiver_keyframes() {
         None
     );
     assert_eq!(
-        keyframe_request_count(&scenario),
+        keyframe_request_count(&scenario.metrics),
         requests_before_refresh,
         "stale refresh must not request keyframes for routes owned by the replaced receiver"
     );
 }
 
-fn keyframe_request_count(scenario: &RealRtcRefreshScenario) -> u64 {
-    let snapshot = scenario.metrics.snapshot();
+fn keyframe_request_count(metrics: &RuntimeMetrics) -> u64 {
+    let snapshot = metrics.snapshot();
     snapshot.rtc_keyframe_requests_forwarded() + snapshot.rtc_keyframe_requests_absorbed()
 }
 

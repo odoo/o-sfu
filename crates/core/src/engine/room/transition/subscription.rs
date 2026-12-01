@@ -49,7 +49,7 @@ impl RoomUserOperation<'_> {
             state.refresh_consumer_readiness(self.user_id, self.connection_id, declined_consumers)
         };
         let commit = commit?;
-        RoomEffects::from_consumer_readiness(commit)
+        RoomEffects::from(commit)
             .execute(self.room, RoomEffectContext::runtime(self.media_transport))
             .await;
         Some(())
@@ -108,7 +108,7 @@ impl RoomUserOperation<'_> {
         self.room
             .metrics
             .record_subscription_intent_evictions(commit.work.evictions);
-        RoomEffects::from_receiver_intent(commit)
+        RoomEffects::from(commit)
             .execute(self.room, RoomEffectContext::runtime(self.media_transport))
             .await;
         Some(())

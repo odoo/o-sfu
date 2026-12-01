@@ -67,14 +67,8 @@ impl Room {
         commit: JoinCommit,
         context: RoomEffectContext<'_>,
     ) -> TransportSessionKey {
-        let JoinCommit {
-            transport_session_key,
-            effects,
-            transport_plan,
-        } = commit;
-        RoomEffects::from_join(effects, transport_plan)
-            .execute(self, context)
-            .await;
+        let transport_session_key = commit.transport_session_key.clone();
+        RoomEffects::from(commit).execute(self, context).await;
         let session = &transport_session_key;
         info!(
             event = telemetry_event::USER_JOINED,
@@ -133,9 +127,7 @@ impl Room {
             ),
             ConnectionCloseCommit::StalePlacement { .. } => (false, None),
         };
-        RoomEffects::from_connection_close(commit)
-            .execute(self, context)
-            .await;
+        RoomEffects::from(commit).execute(self, context).await;
         if removed_current_user {
             info!(
                 event = telemetry_event::USER_CLOSED,
@@ -196,7 +188,7 @@ impl Room {
             state.apply_presence_update(user_id, connection_id, &info)
         };
         if let Some(commit) = commit {
-            RoomEffects::from_presence(commit)
+            RoomEffects::from(commit)
                 .execute(self, RoomEffectContext::runtime(media_transport))
                 .await;
         } else {
@@ -243,9 +235,7 @@ impl Room {
             .iter()
             .map(|teardown| teardown.session_key().clone())
             .collect::<Vec<_>>();
-        RoomEffects::from_disconnect(commit)
-            .execute(self, context)
-            .await;
+        RoomEffects::from(commit).execute(self, context).await;
         for session in &sessions {
             info!(
                 event = telemetry_event::USER_DISCONNECTED,
