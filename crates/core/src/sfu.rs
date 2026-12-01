@@ -32,12 +32,11 @@ use crate::{
     ConnectionId,
     engine::{
         media_transport::{
-            MediaTransport, TransportAdapterError, TransportMediaId, TransportSessionHealth,
-            TransportSessionKey,
+            TransportAdapterError, TransportMediaId, TransportSessionHealth, TransportSessionKey,
         },
         room::{
             BroadcastPayloadError, DeactivateIntentOutcome, JoinUserRequest, PublishIntentOutcome,
-            RemoteTrackSnapshot, Room, RoomManager, RoomManagerJoinError, RoomUserOperation,
+            RemoteTrackSnapshot, Room, RoomManager, RoomManagerJoinError,
         },
         source_model::{
             SourceDeactivateIntent, SourcePublishIntent, SourceSubscriptionIntent, UserStreamId,
@@ -241,9 +240,11 @@ impl SfuCoreError {
 }
 
 /// A cloneable core handle that admits users into room-bound [`MediaSession`]s.
+///
+/// Sessions reach the transport through their room, so one session cannot
+/// negotiate on a transport other than the one applying its room effects.
 #[derive(Debug, Clone)]
 pub struct SfuCore {
-    media_transport: MediaTransport,
     rooms: Arc<RoomManager>,
 }
 
@@ -286,11 +287,8 @@ pub struct MediaSession {
 
 impl SfuCore {
     #[must_use]
-    pub fn new(media_transport: MediaTransport, rooms: Arc<RoomManager>) -> Self {
-        Self {
-            media_transport,
-            rooms,
-        }
+    pub const fn new(rooms: Arc<RoomManager>) -> Self {
+        Self { rooms }
     }
 
     /// Admits one room user and returns its connection-owning media session.
@@ -319,10 +317,7 @@ impl SfuCore {
         request: JoinUserRequest,
     ) -> Result<MediaSession, RoomManagerJoinError> {
         let mid_reuse = request.mid_reuse;
-        let admission = self
-            .rooms
-            .join_user(room_id, request, &self.media_transport)
-            .await?;
+        let admission = self.rooms.join_user(room_id, request).await?;
         Ok(MediaSession {
             core: self.clone(),
             room: admission.room,
@@ -353,7 +348,7 @@ impl MediaSession {
             return Ok(None);
         }
         let offer = self
-            .core
+            .room
             .media_transport
             .create_initial_session_offer(
                 self.room.uuid(),
@@ -391,7 +386,7 @@ impl MediaSession {
             return Err(SessionError::NoPendingRequest);
         }
         let applied_answer = match self
-            .core
+            .room
             .media_transport
             .apply_session_answer(&self.transport_user_key, sdp)
             .await
@@ -414,8 +409,10 @@ impl MediaSession {
                 let client_capabilities = applied_answer.client_capabilities().cloned().ok_or(
                     SfuCoreError::CapabilityProjection(TransportAdapterError::InvalidInput),
                 )?;
-                self.room_operation()
+                self.room
                     .apply_session_negotiated(
+                        self.user_id(),
+                        self.connection_id(),
                         client_capabilities,
                         applied_answer.declined_consumers(),
                     )
@@ -423,14 +420,18 @@ impl MediaSession {
                     .ok_or(SfuCoreError::SessionNegotiationRejected)?;
             }
             SessionOfferPurpose::RefreshSession => {
-                self.room_operation()
-                    .apply_session_refreshed(applied_answer.declined_consumers())
+                self.room
+                    .apply_session_refreshed(
+                        self.user_id(),
+                        self.connection_id(),
+                        applied_answer.declined_consumers(),
+                    )
                     .await
                     .ok_or(SfuCoreError::SessionRefreshRejected)?;
             }
         }
-        self.room_operation()
-            .commit_staged_publishes(&applied_answer)
+        self.room
+            .commit_staged_publishes(self.user_id(), self.connection_id(), &applied_answer)
             .await;
         let staged = self.stage_queued_publishes(queued_publishes).await?;
         if staged || follow_up_renegotiation {
@@ -481,7 +482,11 @@ impl MediaSession {
         if self.phase.remove_queued_publish(intent.stream_id()) {
             return;
         }
-        match self.room_operation().deactivate_publication(&intent).await {
+        match self
+            .room
+            .deactivate_publication(self.user_id(), self.connection_id(), &intent)
+            .await
+        {
             DeactivateIntentOutcome::RolledBack => {
                 self.phase.mark_follow_up_renegotiation();
             }
@@ -505,12 +510,7 @@ impl MediaSession {
         let did_close = self
             .core
             .rooms
-            .close_session(
-                self.room_id(),
-                self.user_id(),
-                self.connection_id(),
-                &self.core.media_transport,
-            )
+            .close_session(self.room_id(), self.user_id(), self.connection_id())
             .await;
         self.closed = true;
         did_close
@@ -532,7 +532,7 @@ impl MediaSession {
             return Ok(None);
         }
         let (offer, tracks) = match self
-            .room_operation()
+            .room
             .create_renegotiation_offer(&self.transport_user_key)
             .await
         {
@@ -620,8 +620,13 @@ impl MediaSession {
         target_user_id: &UserId,
         intents: &BTreeMap<UserStreamId, SourceSubscriptionIntent>,
     ) -> Result<(), SessionError> {
-        self.room_operation()
-            .apply_receiver_intent(target_user_id, intents)
+        self.room
+            .apply_receiver_intent(
+                self.user_id(),
+                self.connection_id(),
+                target_user_id,
+                intents,
+            )
             .await
             .ok_or(SfuCoreError::SubscriptionUpdateRejected)?;
         Ok(())
@@ -630,7 +635,7 @@ impl MediaSession {
     /// returns `None` when the transport has no endpoint for this session key
     #[must_use]
     pub fn endpoint_health(&self) -> Option<TransportSessionHealth> {
-        self.core
+        self.room
             .media_transport
             .session_transport_health(&self.transport_user_key)
     }
@@ -670,21 +675,13 @@ impl MediaSession {
         self.room.user_snapshots_except(self.user_id()).await
     }
 
-    fn room_operation(&self) -> RoomUserOperation<'_> {
-        self.room.user_operation(
-            self.user_id(),
-            self.connection_id(),
-            &self.core.media_transport,
-        )
-    }
-
     async fn start_publish(
         &self,
         intent: &SourcePublishIntent,
         can_stage: bool,
     ) -> Result<PublishIntentOutcome, SfuCoreError> {
-        self.room_operation()
-            .start_publish(intent, can_stage)
+        self.room
+            .start_publish(self.user_id(), self.connection_id(), intent, can_stage)
             .await
             .map_err(SfuCoreError::Transport)
     }
@@ -696,12 +693,7 @@ impl MediaSession {
     /// from `info`.
     pub async fn update_info(&self, info: UserInfo) {
         self.room
-            .update_user_info(
-                self.user_id(),
-                self.connection_id(),
-                &self.core.media_transport,
-                info,
-            )
+            .update_user_info(self.user_id(), self.connection_id(), info)
             .await;
     }
 

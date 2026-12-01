@@ -3,7 +3,7 @@ use tracing::info;
 
 use super::transport::RoomRouteEffects;
 use crate::engine::{
-    media_transport::{MediaTransport, TransportTeardown},
+    media_transport::TransportTeardown,
     room::{
         Room,
         media_graph::{ConsumerSetupOrigin, ConsumerSetupOutcome, PendingConsumerSetup},
@@ -21,9 +21,9 @@ impl ReceiverSetupTurn {
         Self { setup, origin }
     }
 
-    pub(super) async fn execute(self, room: &Room, media_transport: &MediaTransport) {
+    pub(super) async fn execute(self, room: &Room) {
         let Self { setup, origin } = self;
-        let setup = match setup.declare(media_transport, origin).await {
+        let setup = match setup.declare(room, origin).await {
             Ok(setup) => setup,
             Err(pending) => {
                 room.state
@@ -69,12 +69,12 @@ impl ReceiverSetupTurn {
                     route_effects.keyframe(kf_target);
                 }
                 if !route_effects.is_empty() {
-                    route_effects.execute(room.uuid(), media_transport).await;
+                    route_effects.execute(room).await;
                 }
                 let _ = sender.send_remote_tracks(track_snapshot);
             }
             ConsumerSetupOutcome::Released(route) => {
-                media_transport
+                room.media_transport
                     .teardown([TransportTeardown::remove_media(
                         route.consumer_session_key().clone(),
                         route.consumer_transport_media_id(),

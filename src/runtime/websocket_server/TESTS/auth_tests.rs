@@ -806,7 +806,6 @@ async fn join_large_snapshot_peer(
                 sender,
                 mid_reuse: true,
             },
-            &server.media_transport,
         )
         .await
         .ok()?;

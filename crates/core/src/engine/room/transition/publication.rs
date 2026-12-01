@@ -23,17 +23,21 @@
 //! teardown, worker route updates and fanout run after state mutation releases
 //! the room lock
 
+use o_sfu_model::UserId;
 use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
 use tracing::warn;
 
 use super::super::{
-    RoomUserOperation, SourcePolicyGuard,
-    effects::batch::{PublicationEffects, RoomEffectContext},
+    Room, SourcePolicyGuard,
+    effects::batch::PublicationEffects,
     media_graph::{ProducerActivityCommit, PublishIntentPlan, ValidatedPublish},
 };
-use crate::engine::{
-    media_transport::{AppliedSessionAnswer, MediaTransport, TransportAdapterError},
-    source_model::{SourceDeactivateIntent, SourcePublishIntent, UserStreamId},
+use crate::{
+    ConnectionId,
+    engine::{
+        media_transport::{AppliedSessionAnswer, TransportAdapterError},
+        source_model::{SourceDeactivateIntent, SourcePublishIntent, UserStreamId},
+    },
 };
 
 mod staging;
@@ -66,16 +70,17 @@ pub enum PublishStageOutcome {
     Rejected,
 }
 
-impl RoomUserOperation<'_> {
+impl Room {
     async fn stage_validated_publish(
-        self,
+        &self,
         validated_descriptor: ValidatedPublish,
     ) -> Result<PublishStageOutcome, TransportAdapterError> {
+        let session_key = &validated_descriptor.session_key;
         let is_duplicate = {
-            let state = self.room.state.read().await;
+            let state = self.state.read().await;
             state.staged_publishes.contains(
-                self.user_id,
-                self.connection_id,
+                session_key.user_id(),
+                session_key.connection_id(),
                 validated_descriptor.intent.stream_id(),
             )
         };
@@ -95,8 +100,8 @@ impl RoomUserOperation<'_> {
             Ok(media) => media,
             Err(error) => {
                 warn!(
-                    user_id = ?self.user_id,
-                    connection_id = ?self.connection_id,
+                    user_id = ?session_key.user_id(),
+                    connection_id = ?session_key.connection_id(),
                     stream_id = %validated_descriptor.intent.stream_id(),
                     media_kind = ?validated_descriptor.intent.media_kind(),
                     "failed to stage negotiated publish stream"
@@ -106,7 +111,7 @@ impl RoomUserOperation<'_> {
         };
         let reserved_publish = StagedPublish::new(validated_descriptor, media);
         let duplicate = {
-            let mut state = self.room.state.write().await;
+            let mut state = self.state.write().await;
             // `publish_media` ran without the room lock. Revalidate connection
             // identity and stream uniqueness before room state accepts it.
             if state
@@ -119,37 +124,38 @@ impl RoomUserOperation<'_> {
             }
         };
         if let Some(duplicate) = duplicate {
-            duplicate.release_reserved_media(self.media_transport).await;
+            duplicate.release_reserved_media(self).await;
             return Ok(PublishStageOutcome::DuplicateAfterReservation);
         }
         Ok(PublishStageOutcome::Staged)
     }
 
     pub(crate) async fn start_publish(
-        self,
+        &self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
         intent: &SourcePublishIntent,
         can_stage: bool,
     ) -> Result<PublishIntentOutcome, TransportAdapterError> {
         let has_staged_publish = {
-            let state = self.room.state.read().await;
+            let state = self.state.read().await;
             state
                 .staged_publishes
-                .contains(self.user_id, self.connection_id, intent.stream_id())
+                .contains(user_id, connection_id, intent.stream_id())
         };
         if has_staged_publish {
             return Ok(PublishIntentOutcome::Noop);
         }
-        let source_policy_guard = self.room.lock_source_policy().await;
+        let source_policy_guard = self.lock_source_policy().await;
         let plan = {
             let mut state = source_policy_guard.room().state.write().await;
-            state.apply_publish_intent(self.user_id, self.connection_id, intent, can_stage)
+            state.apply_publish_intent(user_id, connection_id, intent, can_stage)
         };
         match plan {
             PublishIntentPlan::Activate(commit) => {
                 // Prevent another source-policy turn from interleaving with this
                 // activity commit and its ordered policy and transport effects.
-                execute_publication_activity(&source_policy_guard, self.media_transport, commit)
-                    .await;
+                execute_publication_activity(&source_policy_guard, commit).await;
                 drop(source_policy_guard);
                 Ok(PublishIntentOutcome::Activated)
             }
@@ -172,34 +178,44 @@ impl RoomUserOperation<'_> {
         }
     }
 
-    pub async fn rollback_staged_publish(self, stream_id: &UserStreamId) -> bool {
+    pub(crate) async fn rollback_staged_publish(
+        &self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
+        stream_id: &UserStreamId,
+    ) -> bool {
         let Some(staged) = ({
-            let mut state = self.room.state.write().await;
+            let mut state = self.state.write().await;
             state
                 .staged_publishes
-                .take(self.user_id, self.connection_id, stream_id)
+                .take(user_id, connection_id, stream_id)
         }) else {
             return false;
         };
-        staged.release_reserved_media(self.media_transport).await;
+        staged.release_reserved_media(self).await;
         true
     }
 
     pub(crate) async fn deactivate_publication(
-        self,
+        &self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
         intent: &SourceDeactivateIntent,
     ) -> DeactivateIntentOutcome {
-        if self.rollback_staged_publish(intent.stream_id()).await {
+        if self
+            .rollback_staged_publish(user_id, connection_id, intent.stream_id())
+            .await
+        {
             return DeactivateIntentOutcome::RolledBack;
         }
         // Keep publication activity and its policy effects in one serialized
         // turn so policy cannot observe the state change without its transport work.
-        let source_policy_guard = self.room.lock_source_policy().await;
+        let source_policy_guard = self.lock_source_policy().await;
         let commit = {
             let mut state = source_policy_guard.room().state.write().await;
             state.apply_publication_activity(
-                self.user_id,
-                self.connection_id,
+                user_id,
+                connection_id,
                 intent.stream_id(),
                 false,
                 intent.presence(),
@@ -208,26 +224,31 @@ impl RoomUserOperation<'_> {
         let Ok(commit) = commit else {
             return DeactivateIntentOutcome::Noop;
         };
-        execute_publication_activity(&source_policy_guard, self.media_transport, commit).await;
+        execute_publication_activity(&source_policy_guard, commit).await;
         drop(source_policy_guard);
         DeactivateIntentOutcome::Deactivated
     }
 
     /// Resolves this connection's staged publishes against an accepted answer.
-    pub(crate) async fn commit_staged_publishes(self, applied_answer: &AppliedSessionAnswer) {
+    pub(crate) async fn commit_staged_publishes(
+        &self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
+        applied_answer: &AppliedSessionAnswer,
+    ) {
         // Hold one source-policy turn across the answer batch. Policy must not
         // observe a committed prefix while later answer-proven publishes remain
         // outside the room graph.
-        let source_policy_guard = self.room.lock_source_policy().await;
+        let source_policy_guard = self.lock_source_policy().await;
         let staged = {
             let mut state = source_policy_guard.room().state.write().await;
             state
                 .staged_publishes
-                .take_answered(self.user_id, self.connection_id, applied_answer)
+                .take_answered(user_id, connection_id, applied_answer)
         };
         for publish in staged {
             publish
-                .commit_answer_guarded(&source_policy_guard, self.media_transport, applied_answer)
+                .commit_answer_guarded(&source_policy_guard, applied_answer)
                 .await;
         }
         drop(source_policy_guard);
@@ -236,12 +257,9 @@ impl RoomUserOperation<'_> {
 
 async fn execute_publication_activity(
     guard: &SourcePolicyGuard<'_>,
-    media_transport: &MediaTransport,
     commit: ProducerActivityCommit,
 ) {
-    PublicationEffects::from(commit)
-        .execute(guard, RoomEffectContext::runtime(media_transport))
-        .await;
+    PublicationEffects::from(commit).execute(guard).await;
 }
 
 #[cfg(test)]

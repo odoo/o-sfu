@@ -15,7 +15,7 @@ use tokio_util::task::TaskTracker;
 use tracing::{Instrument, warn};
 
 use crate::runtime::{
-    MediaTransport, RuntimeMetrics, RuntimeState,
+    RuntimeMetrics, RuntimeState,
     auth::{self, HttpDisconnectClaims},
     room::RoomManager,
     telemetry,
@@ -30,7 +30,6 @@ pub(super) fn route() -> MethodRouter<RuntimeState> {
 #[derive(Debug, Clone)]
 struct Services {
     room_manager: Arc<RoomManager>,
-    media_transport: MediaTransport,
     metrics: Arc<RuntimeMetrics>,
     mutations: TaskTracker,
     admission: Arc<Semaphore>,
@@ -40,7 +39,6 @@ impl FromRef<RuntimeState> for Services {
     fn from_ref(state: &RuntimeState) -> Self {
         Self {
             room_manager: Arc::clone(&state.room_manager),
-            media_transport: state.media_transport.clone(),
             metrics: Arc::clone(&state.metrics),
             mutations: state.session_tasks.clone(),
             admission: Arc::clone(&state.http_mutation_admission),
@@ -81,7 +79,7 @@ async fn disconnect(
             for (room_id, user_ids) in &claims.user_ids_by_room {
                 services
                     .room_manager
-                    .disconnect_users(room_id, user_ids, &services.media_transport)
+                    .disconnect_users(room_id, user_ids)
                     .await;
             }
             services.metrics.record_http_disconnect_success();

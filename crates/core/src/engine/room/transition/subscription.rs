@@ -10,47 +10,65 @@ use o_sfu_model::UserId;
 use o_sfu_router::rtp::MediaCapabilities;
 
 use super::super::{
-    RoomUserOperation,
+    Room,
     effects::batch::{RoomEffectContext, RoomEffects},
     outbound::RemoteTrackSnapshot,
 };
-use crate::engine::{
-    media_transport::{SessionOffer, TransportAdapterError, TransportMediaId, TransportSessionKey},
-    source_model::{SourceSubscriptionIntent, UserStreamId},
+use crate::{
+    ConnectionId,
+    engine::{
+        media_transport::{
+            SessionOffer, TransportAdapterError, TransportMediaId, TransportSessionKey,
+        },
+        source_model::{SourceSubscriptionIntent, UserStreamId},
+    },
 };
 
-impl RoomUserOperation<'_> {
+impl Room {
+    /// Returns `None` for a missing or stale connection. The first accepted
+    /// capabilities commit realizes receiver routes waiting on negotiation.
     pub(crate) async fn apply_session_negotiated(
-        self,
+        &self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
         capabilities: MediaCapabilities,
         declined_consumers: &[TransportMediaId],
     ) -> Option<()> {
         let became_ready = {
-            let mut state = self.room.state.write().await;
-            state.set_user_negotiated(self.user_id, self.connection_id, capabilities)
+            let mut state = self.state.write().await;
+            state.set_user_negotiated(user_id, connection_id, capabilities)
         }?;
         if became_ready {
-            self.apply_receiver_readiness(declined_consumers).await
+            self.apply_receiver_readiness(user_id, connection_id, declined_consumers)
+                .await
         } else {
             Some(())
         }
     }
 
     pub(crate) async fn apply_session_refreshed(
-        self,
+        &self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
         declined_consumers: &[TransportMediaId],
     ) -> Option<()> {
-        self.apply_receiver_readiness(declined_consumers).await
+        self.apply_receiver_readiness(user_id, connection_id, declined_consumers)
+            .await
     }
 
-    async fn apply_receiver_readiness(self, declined_consumers: &[TransportMediaId]) -> Option<()> {
+    async fn apply_receiver_readiness(
+        &self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
+        declined_consumers: &[TransportMediaId],
+    ) -> Option<()> {
         let commit = {
-            let mut state = self.room.state.write().await;
-            state.refresh_consumer_readiness(self.user_id, self.connection_id, declined_consumers)
+            let mut state = self.state.write().await;
+            state.refresh_consumer_readiness(user_id, connection_id, declined_consumers)
         };
         let commit = commit?;
         RoomEffects::from(commit)
-            .execute(self.room, RoomEffectContext::runtime(self.media_transport))
+            .execute(self, RoomEffectContext::Runtime)
             .await;
         Some(())
     }
@@ -73,15 +91,14 @@ impl RoomUserOperation<'_> {
     /// [`TransportAdapterError::UnsupportedFeature`] when no change needs an
     /// offer.
     pub(crate) async fn create_renegotiation_offer(
-        self,
+        &self,
         session_key: &TransportSessionKey,
     ) -> Result<(SessionOffer, RemoteTrackSnapshot), TransportAdapterError> {
         let tracks = self
-            .room
             .state
             .read()
             .await
-            .committed_remote_tracks(self.user_id, self.connection_id);
+            .committed_remote_tracks(session_key.user_id(), session_key.connection_id());
         let committed_consumers = tracks
             .tracks
             .iter()
@@ -95,21 +112,22 @@ impl RoomUserOperation<'_> {
     }
 
     pub(crate) async fn apply_receiver_intent(
-        self,
+        &self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
         target_user_id: &UserId,
         intents: &BTreeMap<UserStreamId, SourceSubscriptionIntent>,
     ) -> Option<()> {
-        let commit = self.room.state.write().await.apply_receiver_intent(
-            self.user_id,
-            self.connection_id,
+        let commit = self.state.write().await.apply_receiver_intent(
+            user_id,
+            connection_id,
             target_user_id,
             intents,
         )?;
-        self.room
-            .metrics
+        self.metrics
             .record_subscription_intent_evictions(commit.work.evictions);
         RoomEffects::from(commit)
-            .execute(self.room, RoomEffectContext::runtime(self.media_transport))
+            .execute(self, RoomEffectContext::Runtime)
             .await;
         Some(())
     }

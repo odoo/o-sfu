@@ -3,6 +3,7 @@ use tracing::warn;
 
 use super::{
     super::{
+        Room,
         outbound::{OutboundSender, RemoteTrackSnapshot},
         state::RoomState,
     },
@@ -11,8 +12,7 @@ use super::{
 };
 use crate::engine::{
     media_transport::{
-        MediaTransport, TransportConsumerRoute, TransportMediaId, TransportSessionKey,
-        TransportSourceKey,
+        TransportConsumerRoute, TransportMediaId, TransportSessionKey, TransportSourceKey,
     },
     source_model::{PublishedSourceId, SourceSyncPolicy, UserStreamId},
 };
@@ -158,10 +158,11 @@ impl RoomState {
 impl PendingConsumerSetup {
     pub(in crate::engine::room) async fn declare(
         self,
-        media_transport: &MediaTransport,
+        room: &Room,
         origin: ConsumerSetupOrigin,
     ) -> Result<DeclaredConsumerSetup, Self> {
-        match media_transport
+        match room
+            .media_transport
             .consume_media(
                 &self.target.session,
                 self.target.kind,

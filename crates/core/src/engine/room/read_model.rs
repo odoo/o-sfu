@@ -31,7 +31,7 @@ use crate::{
         director,
         media_transport::{
             ActiveSpeakerActivityReason, ActiveSpeakerActivityState, ActiveSpeakerSourceDiagnostic,
-            MediaTransport, TransportBitrateSnapshot, TransportHealthSnapshot, TransportMediaId,
+            TransportBitrateSnapshot, TransportHealthSnapshot, TransportMediaId,
             TransportQualitySample, TransportQualitySnapshot, TransportRidActivity,
             TransportSessionHealth, TransportSessionKey, TransportSourceActivity,
             TransportSourceDiagnosticsSnapshot, TransportSourceKey,
@@ -276,13 +276,12 @@ struct CapturedSource {
 }
 
 impl Room {
-    pub(crate) async fn session_stats_snapshot(
-        &self,
-        transport: &MediaTransport,
-    ) -> RoomUserStatsSnapshot {
+    pub(crate) async fn session_stats_snapshot(&self) -> RoomUserStatsSnapshot {
         let state = self.state.read().await;
         let session_keys = transport_session_keys(&state);
-        let transport_snapshot = transport.transport_bitrate_snapshot(&session_keys);
+        let transport_snapshot = self
+            .media_transport
+            .transport_bitrate_snapshot(&session_keys);
         let mut incoming_bitrate = IncomingBitrateSnapshot {
             total: transport_snapshot.total.as_bps(),
             ..Default::default()

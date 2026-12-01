@@ -78,11 +78,13 @@
 //!    socket. Per-connection RTC state is created during negotiation.
 //! 2. Create [`RoomRuntimePolicy`](server::room::RoomRuntimePolicy) from the transport's
 //!    [`router_rtp_capabilities`](server::transport::MediaTransport::router_rtp_capabilities).
-//!    Pass this policy, shared metrics, reservation TTL and departure grace to
-//!    [`RoomManager::new`](server::room::RoomManager::new).
-//! 3. Wrap that room manager in an `Arc` and pass it with a transport clone to
-//!    [`SfuCore::new`](prelude::SfuCore::new). Keep the room manager and transport handles
-//!    for room administration, background work and shutdown.
+//!    Pass this policy, shared metrics, a transport clone, reservation TTL and departure grace
+//!    to [`RoomManager::new`](server::room::RoomManager::new). Every room it creates applies
+//!    its effects through that transport.
+//! 3. Wrap that room manager in an `Arc` and pass it to
+//!    [`SfuCore::new`](prelude::SfuCore::new). Sessions negotiate through their room's
+//!    transport. Keep the room manager and transport handles for room administration,
+//!    background work and shutdown.
 //!
 //! ## Create rooms and admit connections
 //!

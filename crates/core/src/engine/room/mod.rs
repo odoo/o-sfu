@@ -31,7 +31,6 @@ pub mod test_support;
 mod transition;
 
 pub use factory::{RoomAdmissionPolicy, RoomConfig, RoomRuntimePolicy};
-pub(crate) use instance::RoomUserOperation;
 pub use instance::{
     Room, RoomJoinError, RoomManagerJoinError, RoomManagerServeError, RoomMediaCounts,
 };

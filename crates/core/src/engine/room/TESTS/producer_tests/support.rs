@@ -28,15 +28,15 @@ pub(super) use crate::{
 
 pub(super) async fn diagnostics_room_views(
     room: &Room,
-    adapter: &MediaTransport,
 ) -> (Vec<DiagnosticsUserView>, Vec<DiagnosticsSource>) {
     let capture = room.diagnostics_detail_capture().await;
     let session_keys = capture.session_keys();
     let source_keys = capture.source_keys().cloned().collect::<Vec<_>>();
-    let bitrate = adapter.transport_bitrate_snapshot(session_keys);
-    let quality = adapter.transport_quality_snapshot(session_keys);
-    let health = adapter.transport_health_snapshot(session_keys);
-    let source_diagnostics = adapter
+    let transport = &room.media_transport;
+    let bitrate = transport.transport_bitrate_snapshot(session_keys);
+    let quality = transport.transport_quality_snapshot(session_keys);
+    let health = transport.transport_health_snapshot(session_keys);
+    let source_diagnostics = transport
         .source_diagnostics_snapshot(&source_keys)
         .await
         .expect("diagnostic observation should complete");
@@ -109,13 +109,12 @@ pub(super) async fn assert_user_has_no_published_source(
 
 pub(super) async fn assert_subscription_layout(
     room: &Arc<Room>,
-    adapter: &MediaTransport,
     consumer_user_id: &UserId,
     stream_type: TestSourceKind,
     expected_role: DiagnosticsVideoLayoutRole,
     expected_priority: DiagnosticsVideoRoutePriority,
 ) {
-    let (diagnostics, _) = diagnostics_room_views(room, adapter).await;
+    let (diagnostics, _) = diagnostics_room_views(room).await;
     let Some(user) = diagnostics
         .iter()
         .find(|view| &view.user_id == consumer_user_id)
@@ -134,13 +133,12 @@ pub(super) async fn assert_subscription_layout(
 
 pub(super) async fn assert_subscription_selected_rid(
     room: &Arc<Room>,
-    adapter: &MediaTransport,
     consumer_user_id: &UserId,
     producer_user_id: &UserId,
     stream_type: TestSourceKind,
     expected_rid: &str,
 ) {
-    let (diagnostics, _) = diagnostics_room_views(room, adapter).await;
+    let (diagnostics, _) = diagnostics_room_views(room).await;
     let Some(user) = diagnostics
         .iter()
         .find(|view| &view.user_id == consumer_user_id)
@@ -162,10 +160,9 @@ pub(super) async fn assert_subscription_selected_rid(
 
 pub(super) async fn receiver_selected_video_bitrate(
     room: &Arc<Room>,
-    adapter: &MediaTransport,
     consumer_user_id: &UserId,
 ) -> Bitrate {
-    let (diagnostics, _) = diagnostics_room_views(room, adapter).await;
+    let (diagnostics, _) = diagnostics_room_views(room).await;
     let Some(user) = diagnostics
         .iter()
         .find(|view| &view.user_id == consumer_user_id)
@@ -183,13 +180,12 @@ pub(super) async fn receiver_selected_video_bitrate(
 
 pub(super) async fn assert_subscription_selected_video_budget(
     room: &Arc<Room>,
-    adapter: &MediaTransport,
     consumer_user_id: &UserId,
     producer_user_id: &UserId,
     stream_type: TestSourceKind,
     expected_budget: Bitrate,
 ) {
-    let (diagnostics, _) = diagnostics_room_views(room, adapter).await;
+    let (diagnostics, _) = diagnostics_room_views(room).await;
     let Some(user) = diagnostics
         .iter()
         .find(|view| &view.user_id == consumer_user_id)
@@ -210,13 +206,12 @@ pub(super) async fn assert_subscription_selected_video_budget(
 
 pub(super) async fn assert_subscription_policy_pause_reason(
     room: &Arc<Room>,
-    adapter: &MediaTransport,
     consumer_user_id: &UserId,
     producer_user_id: &UserId,
     stream_type: TestSourceKind,
     expected_reason: Option<DiagnosticsPolicyPauseReason>,
 ) {
-    let (diagnostics, _) = diagnostics_room_views(room, adapter).await;
+    let (diagnostics, _) = diagnostics_room_views(room).await;
     let Some(user) = diagnostics
         .iter()
         .find(|view| &view.user_id == consumer_user_id)
@@ -297,7 +292,6 @@ pub(super) async fn active_destination_receivers(
 
 pub(super) async fn assert_receiver_bwe_target(
     room: &Arc<Room>,
-    adapter: &MediaTransport,
     receiver_user_id: &UserId,
     expected_target: Bitrate,
 ) {
@@ -306,7 +300,7 @@ pub(super) async fn assert_receiver_bwe_target(
         .transport_user_key(receiver_user_id, connection_id)
         .await;
     assert_eq!(
-        adapter
+        room.media_transport
             .test_api()
             .session_receiver_bwe_target(&session_key)
             .await
@@ -329,7 +323,9 @@ pub(super) struct RealRtcRefreshScenario {
 }
 
 pub(super) async fn setup_real_rtc_refresh_scenario() -> RealRtcRefreshScenario {
-    let manager = RoomManager::for_test();
+    let metrics = Arc::new(RuntimeMetrics::default());
+    let media_transport = build_real_rtc_media_transport_with_metrics(Arc::clone(&metrics));
+    let manager = RoomManager::for_test(media_transport.clone());
     let room = manager
         .serve_room(
             "issuer-a",
@@ -363,8 +359,6 @@ pub(super) async fn setup_real_rtc_refresh_scenario() -> RealRtcRefreshScenario 
         )
         .await
         .expect("subscriber should join");
-    let metrics = Arc::new(RuntimeMetrics::default());
-    let media_transport = build_real_rtc_media_transport_with_metrics(Arc::clone(&metrics));
     let publisher_session_key = room
         .transport_user_key(&publisher_user_id, publisher_connection_id)
         .await;
@@ -387,20 +381,12 @@ pub(super) async fn setup_real_rtc_refresh_scenario() -> RealRtcRefreshScenario 
 
     assert!(
         room.test_api()
-            .mark_session_ready(
-                &publisher_user_id,
-                test_client_rtp_capabilities(),
-                &media_transport,
-            )
+            .mark_session_ready(&publisher_user_id, test_client_rtp_capabilities())
             .await
     );
     assert!(
         room.test_api()
-            .mark_session_ready(
-                &subscriber_user_id,
-                test_client_rtp_capabilities(),
-                &media_transport,
-            )
+            .mark_session_ready(&subscriber_user_id, test_client_rtp_capabilities())
             .await
     );
 
@@ -425,11 +411,6 @@ pub(super) async fn refresh_offer(
 ) -> Result<(SessionOffer, RemoteTrackSnapshot), TransportAdapterError> {
     scenario
         .room
-        .user_operation(
-            &scenario.subscriber_user_id,
-            scenario.subscriber_session_key.connection_id(),
-            &scenario.media_transport,
-        )
         .create_renegotiation_offer(&scenario.subscriber_session_key)
         .await
 }
@@ -472,7 +453,7 @@ pub(super) async fn settle_refresh_offer(
         scenario
             .room
             .test_api()
-            .refresh_session(&scenario.subscriber_user_id, &scenario.media_transport)
+            .refresh_session(&scenario.subscriber_user_id)
             .await
     );
 }

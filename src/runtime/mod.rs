@@ -36,6 +36,7 @@ pub(super) mod test_support;
 pub(crate) mod websocket_server;
 
 use http_server::{serve_http, serve_http_on};
+use media_transport::SourcePolicyUpdateSubscription;
 pub(crate) use o_sfu_core::{
     ConnectionId,
     prelude::SessionBitrateLimits,
@@ -131,6 +132,7 @@ impl Runtime {
         let room_manager = build_room_manager(
             room_runtime_policy,
             &services,
+            media_transport.clone(),
             config.user.room_reservation_ttl,
             config.user.departure_grace,
         );
@@ -235,7 +237,7 @@ impl RuntimeTasks {
         let shutdown_token = CancellationToken::new();
         let source_packet_policy_sync = spawn_source_packet_policy_update_task(
             Arc::clone(&room_manager),
-            media_transport.clone(),
+            media_transport.source_policy_subscription(),
             shutdown_token.child_token(),
         );
         let rooms_reservations_reaper =
@@ -293,7 +295,7 @@ impl RuntimeState {
         session_shutdown: CancellationToken,
         session_tasks: TaskTracker,
     ) -> Self {
-        let sfu_core = SfuCore::new(media_transport.clone(), Arc::clone(&rooms));
+        let sfu_core = SfuCore::new(Arc::clone(&rooms));
         let pre_auth_websocket_admission = websocket_server::PreAuthWebSocketAdmission::new(
             config.auth.max_pre_auth_websocket_sessions,
             config.auth.max_pre_auth_websocket_sessions_per_origin,
@@ -329,11 +331,10 @@ async fn shutdown_signal() -> io::Result<()> {
 /// Recomputes room packet policy after transport observations change.
 fn spawn_source_packet_policy_update_task(
     rooms: Arc<RoomManager>,
-    media_transport: MediaTransport,
+    updates: SourcePolicyUpdateSubscription,
     shutdown_token: CancellationToken,
 ) -> JoinHandle<()> {
     info!("booted source packet policy update task");
-    let updates = media_transport.source_policy_subscription();
     tokio::spawn(async move {
         let mut pending = BTreeSet::new();
         let mut running = BTreeSet::new();
@@ -358,7 +359,7 @@ fn spawn_source_packet_policy_update_task(
             }
             pending.retain(|room| !ready.contains(room));
             running.extend(ready.iter().copied());
-            batches.push(rooms.source_policy_turns(&ready, &media_transport).await);
+            batches.push(rooms.source_policy_turns(&ready).await);
         }
         // A policy turn can have accepted transport effects. Finish those turns
         // before shutdown releases their room state.
@@ -426,12 +427,14 @@ fn build_room_runtime_policy(
 fn build_room_manager(
     runtime_policy: RoomRuntimePolicy,
     services: &RuntimeServices,
+    media_transport: MediaTransport,
     reservation_ttl: Duration,
     departure_grace: Duration,
 ) -> Arc<RoomManager> {
     Arc::new(RoomManager::new(
         runtime_policy,
         Arc::clone(&services.metrics),
+        media_transport,
         reservation_ttl,
         departure_grace,
     ))

@@ -14,7 +14,7 @@ async fn protocol_user_does_not_overlap_topology_renegotiations() {
     };
 
     assert!(
-        publish_until_ready(&room, &server, StreamType::Camera, "cam-queue",)
+        publish_until_ready(&room, StreamType::Camera, "cam-queue")
             .await
             .is_some(),
         "publisher should be ready"
@@ -38,7 +38,7 @@ async fn protocol_user_does_not_overlap_topology_renegotiations() {
         };
 
     assert!(
-        publish_until_ready(&room, &server, StreamType::Screen, "screen-queue",)
+        publish_until_ready(&room, StreamType::Screen, "screen-queue")
             .await
             .is_some(),
         "second publish should succeed"
@@ -128,12 +128,7 @@ async fn answer_initial_offer(websocket: &mut TestWebSocket, answer_name: &str) 
     .await
 }
 
-async fn publish_until_ready(
-    room: &Arc<Room>,
-    server: &TestServer,
-    stream_type: StreamType,
-    mid: &str,
-) -> Option<()> {
+async fn publish_until_ready(room: &Arc<Room>, stream_type: StreamType, mid: &str) -> Option<()> {
     timeout(Duration::from_secs(1), async {
         loop {
             if room
@@ -142,7 +137,6 @@ async fn publish_until_ready(
                     &UserId::Integer(81),
                     &source_publish_intent_for_stream_type(stream_type),
                     sample_video_rtp_parameters(mid),
-                    &server.media_transport,
                 )
                 .await
                 .is_some()

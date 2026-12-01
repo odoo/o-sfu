@@ -6,8 +6,9 @@
 //! entrypoints.
 //!
 //! A factory-created room receives fresh process-local placement, the immutable
-//! runtime policy selected at boot and the shared runtime metrics catalog. It
-//! does not register the room or emit creation events.
+//! runtime policy selected at boot, the shared runtime metrics catalog and the
+//! process media transport. It does not register the room or emit creation
+//! events.
 //!
 //! Same-room worker placement is not decided here. The factory
 //! gives a room its stable instance id and primary router id, while
@@ -23,7 +24,7 @@ use secrecy::SecretSlice;
 use super::{Room, RoomRuntimeContext};
 use crate::{
     RoomInstanceId, RoomMediaLimits, RoomWorkerPolicy, RuntimeFeatureFlags, VideoAdaptationTuning,
-    engine::sync::lock_unpoisoned,
+    engine::{media_transport::MediaTransport, sync::lock_unpoisoned},
 };
 
 /// admission limits that stay fixed for one room lifetime
@@ -147,6 +148,8 @@ pub(super) struct RoomInit {
     pub(super) config: RoomConfig,
     /// process metric catalog used by room observers
     pub(super) metrics: Arc<RuntimeMetrics>,
+    /// process media transport that applies the room's effects
+    pub(super) media_transport: MediaTransport,
 }
 
 /// Monotonic placement counters assigned by the current process.
@@ -181,6 +184,8 @@ pub(crate) struct RoomFactory {
     runtime_policy: RoomRuntimePolicy,
     /// Process metric catalog cloned into each room.
     metrics: Arc<RuntimeMetrics>,
+    /// Process media transport cloned into each room.
+    media_transport: MediaTransport,
     /// Serialized allocator for process-local placement ids.
     ///
     /// This keeps concurrent create requests from receiving the same runtime
@@ -191,10 +196,15 @@ pub(crate) struct RoomFactory {
 impl RoomFactory {
     /// Builds the factory for one [`RoomManager`](super::RoomManager) lifetime.
     #[must_use]
-    pub(crate) fn new(runtime_policy: RoomRuntimePolicy, metrics: Arc<RuntimeMetrics>) -> Self {
+    pub(crate) fn new(
+        runtime_policy: RoomRuntimePolicy,
+        metrics: Arc<RuntimeMetrics>,
+        media_transport: MediaTransport,
+    ) -> Self {
         Self {
             runtime_policy,
             metrics,
+            media_transport,
             allocator: Mutex::new(RoomRuntimeAllocator {
                 next_room_instance_id: 0,
                 next_router_id: 0,
@@ -220,6 +230,7 @@ impl RoomFactory {
             key,
             config: config.clone(),
             metrics: Arc::clone(&self.metrics),
+            media_transport: self.media_transport.clone(),
         }))
     }
 

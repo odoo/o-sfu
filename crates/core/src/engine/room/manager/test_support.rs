@@ -12,7 +12,8 @@ use super::{
 #[cfg(test)]
 use crate::engine::room::Room;
 use crate::{
-    RoomMediaLimits, RuntimeFeatureFlags, VideoAdaptationTuning, engine::sync::lock_unpoisoned,
+    RoomMediaLimits, RuntimeFeatureFlags, VideoAdaptationTuning,
+    engine::{media_transport::MediaTransport, sync::lock_unpoisoned},
 };
 
 const DEFAULT_TEST_MAX_SESSIONS: usize = 100;
@@ -34,36 +35,52 @@ impl RoomManager {
     }
 
     #[must_use]
-    pub fn for_test() -> Self {
-        Self::for_test_with_runtime_policy(test_runtime_policy(RoomAdmissionPolicy::new(
-            DEFAULT_TEST_MAX_SESSIONS,
-        )))
-    }
-
-    #[must_use]
-    pub fn for_test_with_admission_policy(admission_policy: RoomAdmissionPolicy) -> Self {
-        Self::for_test_with_runtime_policy(test_runtime_policy(admission_policy))
-    }
-
-    #[must_use]
-    pub fn for_test_with_media_limits(media_limits: RoomMediaLimits) -> Self {
+    pub fn for_test(media_transport: MediaTransport) -> Self {
         Self::for_test_with_runtime_policy(
+            media_transport,
+            test_runtime_policy(RoomAdmissionPolicy::new(DEFAULT_TEST_MAX_SESSIONS)),
+        )
+    }
+
+    #[must_use]
+    pub fn for_test_with_admission_policy(
+        media_transport: MediaTransport,
+        admission_policy: RoomAdmissionPolicy,
+    ) -> Self {
+        Self::for_test_with_runtime_policy(media_transport, test_runtime_policy(admission_policy))
+    }
+
+    #[must_use]
+    pub fn for_test_with_media_limits(
+        media_transport: MediaTransport,
+        media_limits: RoomMediaLimits,
+    ) -> Self {
+        Self::for_test_with_runtime_policy(
+            media_transport,
             test_runtime_policy(RoomAdmissionPolicy::new(DEFAULT_TEST_MAX_SESSIONS))
                 .with_media_limits(media_limits),
         )
     }
 
     #[must_use]
-    pub fn for_test_with_video_adaptation_tuning(tuning: VideoAdaptationTuning) -> Self {
+    pub fn for_test_with_video_adaptation_tuning(
+        media_transport: MediaTransport,
+        tuning: VideoAdaptationTuning,
+    ) -> Self {
         Self::for_test_with_runtime_policy(
+            media_transport,
             test_runtime_policy(RoomAdmissionPolicy::new(DEFAULT_TEST_MAX_SESSIONS))
                 .with_video_adaptation_tuning(tuning),
         )
     }
 
     #[must_use]
-    pub fn for_test_with_runtime_policy(runtime_policy: RoomRuntimePolicy) -> Self {
+    pub fn for_test_with_runtime_policy(
+        media_transport: MediaTransport,
+        runtime_policy: RoomRuntimePolicy,
+    ) -> Self {
         Self::for_test_with_runtime_policy_and_reservation_ttl(
+            media_transport,
             runtime_policy,
             DEFAULT_TEST_RESERVATION_TTL,
         )
@@ -74,8 +91,12 @@ impl RoomManager {
     /// [`Duration::ZERO`] publishes rooms that are already past their deadline,
     /// which lets reservation tests exercise expiry without touching a clock
     #[must_use]
-    pub fn for_test_with_reservation_ttl(reservation_ttl: Duration) -> Self {
+    pub fn for_test_with_reservation_ttl(
+        media_transport: MediaTransport,
+        reservation_ttl: Duration,
+    ) -> Self {
         Self::for_test_with_runtime_policy_and_reservation_ttl(
+            media_transport,
             test_runtime_policy(RoomAdmissionPolicy::new(DEFAULT_TEST_MAX_SESSIONS)),
             reservation_ttl,
         )
@@ -83,12 +104,14 @@ impl RoomManager {
 
     #[must_use]
     pub fn for_test_with_runtime_policy_and_reservation_ttl(
+        media_transport: MediaTransport,
         runtime_policy: RoomRuntimePolicy,
         reservation_ttl: Duration,
     ) -> Self {
         Self::new(
             runtime_policy,
             Arc::new(RuntimeMetrics::default()),
+            media_transport,
             reservation_ttl,
             DEFAULT_TEST_DEPARTURE_GRACE,
         )
@@ -99,10 +122,14 @@ impl RoomManager {
     /// [`Duration::ZERO`] restores removal by the departure that empties the
     /// room, which lets tests exercise that path without touching a clock
     #[must_use]
-    pub fn for_test_with_departure_grace(departure_grace: Duration) -> Self {
+    pub fn for_test_with_departure_grace(
+        media_transport: MediaTransport,
+        departure_grace: Duration,
+    ) -> Self {
         Self::new(
             test_runtime_policy(RoomAdmissionPolicy::new(DEFAULT_TEST_MAX_SESSIONS)),
             Arc::new(RuntimeMetrics::default()),
+            media_transport,
             DEFAULT_TEST_RESERVATION_TTL,
             departure_grace,
         )

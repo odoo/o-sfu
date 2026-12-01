@@ -52,32 +52,24 @@ async fn join_user(room: &Arc<Room>, user_id: &UserId) -> ConnectionId {
         .expect("test user should join")
 }
 
-async fn prepare_publish_session(
-    room: &Arc<Room>,
-    media_transport: &MediaTransport,
-    user_id: &UserId,
-) -> ConnectionId {
+async fn prepare_publish_session(room: &Arc<Room>, user_id: &UserId) -> ConnectionId {
     let connection_id = join_user(room, user_id).await;
     let session_key = room.transport_user_key(user_id, connection_id).await;
-    media_transport
+    room.media_transport
         .create_initial_session_offer("test-room", &session_key, true)
         .await
         .expect("test session should create an initial offer");
     assert_eq!(
-        room.apply_session_negotiated(
-            user_id,
-            connection_id,
-            MediaCapabilities::default(),
-            media_transport,
-        )
-        .await,
+        room.apply_session_negotiated(user_id, connection_id, MediaCapabilities::default(), &[])
+            .await,
         Some(())
     );
     connection_id
 }
 
 async fn staged_room() -> (Arc<Room>, MediaTransport, UserId, ConnectionId) {
-    let manager = RoomManager::for_test();
+    let media_transport = media_transport();
+    let manager = RoomManager::for_test(media_transport.clone());
     let room = manager
         .serve_room(
             "issuer-transition-publication",
@@ -87,16 +79,16 @@ async fn staged_room() -> (Arc<Room>, MediaTransport, UserId, ConnectionId) {
         )
         .await
         .expect("test room should be served");
-    let media_transport = media_transport();
     let user_id = UserId::Integer(1);
-    let connection_id = prepare_publish_session(&room, &media_transport, &user_id).await;
+    let connection_id = prepare_publish_session(&room, &user_id).await;
     assert_eq!(
-        room.user_operation(&user_id, connection_id, &media_transport)
-            .stage_negotiated_publish(&source_publish_intent_for_source(
-                TestSourceKind::ScalableVideo,
-            ))
-            .await
-            .expect("stage publish should not fail"),
+        room.stage_negotiated_publish(
+            &user_id,
+            connection_id,
+            &source_publish_intent_for_source(TestSourceKind::ScalableVideo,)
+        )
+        .await
+        .expect("stage publish should not fail"),
         PublishStageOutcome::Staged
     );
     (room, media_transport, user_id, connection_id)
@@ -181,10 +173,7 @@ async fn cancelled_staged_rollback_diagnoses_unacknowledged_teardown() {
         .await
         .expect("the publication worker should pause");
     let stream_id = stream_id_for_source(TestSourceKind::ScalableVideo);
-    let mut rollback = Box::pin(
-        room.user_operation(&user_id, connection_id, &media_transport)
-            .rollback_staged_publish(&stream_id),
-    );
+    let mut rollback = Box::pin(room.rollback_staged_publish(&user_id, connection_id, &stream_id));
     assert!(futures_util::poll!(rollback.as_mut()).is_pending());
     assert_eq!(room.staged_count(&user_id, connection_id).await, 0);
     assert!(
@@ -235,9 +224,12 @@ async fn staged_publish_is_not_visible_in_room_graph_before_answer() {
             .is_some()
     );
     assert!(
-        room.user_operation(&user_id, connection_id, &media_transport)
-            .rollback_staged_publish(&stream_id_for_source(TestSourceKind::ScalableVideo))
-            .await
+        room.rollback_staged_publish(
+            &user_id,
+            connection_id,
+            &stream_id_for_source(TestSourceKind::ScalableVideo)
+        )
+        .await
     );
 }
 
@@ -247,8 +239,7 @@ async fn missing_answered_producer_parameters_release_reserved_publish() {
     let transport_media_id = staged_media_id(&room, &user_id, connection_id).await;
     let session_key = room.transport_user_key(&user_id, connection_id).await;
 
-    room.user_operation(&user_id, connection_id, &media_transport)
-        .commit_staged_publishes(&AppliedSessionAnswer::default())
+    room.commit_staged_publishes(&user_id, connection_id, &AppliedSessionAnswer::default())
         .await;
 
     assert_eq!(room.test_api().producer_count().await, 0);
@@ -270,7 +261,7 @@ async fn stale_connection_commit_rejects_and_releases_reserved_publish() {
         let session_key = room.transport_user_key(&user_id, stale_connection_id).await;
         // Reconnect drains staged publishes, so retain the reservation to exercise commit rejection.
         let staged = take_staged_publish(&room, &user_id, stale_connection_id).await;
-        let _new_connection_id = prepare_publish_session(&room, &media_transport, &user_id).await;
+        let _new_connection_id = prepare_publish_session(&room, &user_id).await;
         assert!(
             media_transport
                 .transport_media_mid(&session_key, transport_media_id)
@@ -278,10 +269,9 @@ async fn stale_connection_commit_rejects_and_releases_reserved_publish() {
                 .expect("reserved media should remain until commit rejection cleanup")
                 .is_some()
         );
-        let mut commit = Box::pin(staged.commit_with_parameters(
-            room.user_operation(&user_id, stale_connection_id, &media_transport),
-            sample_simulcast_video_rtp_parameters(None),
-        ));
+        let mut commit = Box::pin(
+            staged.commit_with_parameters(&room, sample_simulcast_video_rtp_parameters(None)),
+        );
         if cancel_cleanup {
             let release_worker = media_transport
                 .test_api()
@@ -328,15 +318,21 @@ async fn rollback_before_answer_consumes_reserved_publish_once() {
     let session_key = room.transport_user_key(&user_id, connection_id).await;
 
     assert!(
-        room.user_operation(&user_id, connection_id, &media_transport)
-            .rollback_staged_publish(&stream_id_for_source(TestSourceKind::ScalableVideo))
-            .await
+        room.rollback_staged_publish(
+            &user_id,
+            connection_id,
+            &stream_id_for_source(TestSourceKind::ScalableVideo)
+        )
+        .await
     );
 
     assert!(
         !room
-            .user_operation(&user_id, connection_id, &media_transport)
-            .rollback_staged_publish(&stream_id_for_source(TestSourceKind::ScalableVideo))
+            .rollback_staged_publish(
+                &user_id,
+                connection_id,
+                &stream_id_for_source(TestSourceKind::ScalableVideo)
+            )
             .await
     );
     assert!(

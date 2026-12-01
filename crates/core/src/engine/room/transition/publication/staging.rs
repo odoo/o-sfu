@@ -11,13 +11,13 @@ use crate::{
     ConnectionId,
     engine::{
         media_transport::{
-            AppliedSessionAnswer, MediaTransport, SessionUploadEncoding, TransportMediaId,
-            TransportTeardown, TransportTeardownAction,
+            AppliedSessionAnswer, SessionUploadEncoding, TransportMediaId, TransportTeardown,
+            TransportTeardownAction,
         },
         obligation::{Obligation, Transfer, TryComplete, Work},
         room::{
-            SourcePolicyGuard,
-            effects::batch::{PublicationEffects, RoomEffectContext},
+            Room, SourcePolicyGuard,
+            effects::batch::PublicationEffects,
             media_graph::{PublishCommit, ValidatedPublish},
             state::RoomState,
         },
@@ -169,7 +169,6 @@ impl StagedPublish {
     pub(super) async fn commit_answer_guarded(
         self,
         guard: &SourcePolicyGuard<'_>,
-        media_transport: &MediaTransport,
         applied_answer: &AppliedSessionAnswer,
     ) -> Option<UserStreamId> {
         let media = self.media();
@@ -180,7 +179,7 @@ impl StagedPublish {
             let user = self.descriptor().session_key.user_id().clone();
             let connection = self.descriptor().session_key.connection_id();
             let stream_id = self.descriptor().intent.stream_id().clone();
-            self.release_reserved_media(media_transport).await;
+            self.release_reserved_media(guard.room()).await;
             warn!(
                 user_id = ?user,
                 connection_id = ?connection,
@@ -191,14 +190,12 @@ impl StagedPublish {
             return None;
         };
         let encodings = applied_answer.negotiated_producer_upload_encodings(media);
-        self.commit_rtp_guarded(guard, media_transport, rtp, encodings)
-            .await
+        self.commit_rtp_guarded(guard, rtp, encodings).await
     }
 
     pub(super) async fn commit_rtp_guarded(
         self,
         guard: &SourcePolicyGuard<'_>,
-        media_transport: &MediaTransport,
         rtp: RouterRtpParameters,
         upload_encodings: &[SessionUploadEncoding],
     ) -> Option<UserStreamId> {
@@ -219,9 +216,7 @@ impl StagedPublish {
         let commit = match committed {
             Ok(commit) => commit,
             Err(reservation) => {
-                Self { reservation }
-                    .release_reserved_media(media_transport)
-                    .await;
+                Self { reservation }.release_reserved_media(room).await;
                 warn!(
                     user_id = ?user,
                     connection_id = ?connection,
@@ -232,9 +227,7 @@ impl StagedPublish {
                 return None;
             }
         };
-        PublicationEffects::from(commit)
-            .execute(guard, RoomEffectContext::runtime(media_transport))
-            .await;
+        PublicationEffects::from(commit).execute(guard).await;
         info!(
             event = telemetry_event::PUBLISH_COMMITTED,
             room_id = room.uuid(),
@@ -247,8 +240,8 @@ impl StagedPublish {
         Some(stream_id)
     }
 
-    pub(super) async fn release_reserved_media(self, media_transport: &MediaTransport) {
-        media_transport
+    pub(super) async fn release_reserved_media(self, room: &Room) {
+        room.media_transport
             .teardown([self.release_into_teardown()])
             .await;
     }

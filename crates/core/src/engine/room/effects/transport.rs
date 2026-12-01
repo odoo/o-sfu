@@ -11,8 +11,8 @@ use crate::engine::{
     director::ConsumerPacketSelectionUpdate,
     media_transport::{
         ConsumerActivity, ConsumerRouteControl, ConsumerRouteControlOutcome, MediaControlPlan,
-        MediaTransport, ProducerActivity, ReceiverBweTargetUpdate, SourceActivityUpdate,
-        TransportConsumerRoute, TransportSourceKey, TransportTeardown,
+        ProducerActivity, ReceiverBweTargetUpdate, SourceActivityUpdate, TransportConsumerRoute,
+        TransportSourceKey, TransportTeardown,
     },
     obligation::{Execute, Obligation, Work},
     room::{
@@ -81,13 +81,8 @@ impl RoomTransportPlan {
             .extend(iter::once(TransportUpdate::Receiver(work, origin)));
     }
 
-    pub(super) async fn execute(self, room: &Room, media_transport: Option<&MediaTransport>) {
-        let Some(media_transport) = media_transport else {
-            #[cfg(any(test, feature = "testing-transport"))]
-            self.discard_for_test();
-            return;
-        };
-        self.0.complete((room, media_transport)).await;
+    pub(super) async fn execute(self, room: &Room) {
+        self.0.complete(room).await;
     }
 
     /// Discards transport work after a state-only test has applied topology changes.
@@ -150,17 +145,15 @@ impl Extend<Self> for RoomTransportWork {
     }
 }
 
-impl Execute<(&Room, &MediaTransport)> for RoomTransportWork {
+impl Execute<&Room> for RoomTransportWork {
     type Output = ();
 
-    async fn execute(self, (room, media_transport): (&Room, &MediaTransport)) {
-        self.route_control
-            .execute(room.uuid(), media_transport)
-            .await;
-        media_transport.teardown(self.teardown).await;
+    async fn execute(self, room: &Room) {
+        self.route_control.execute(room).await;
+        room.media_transport.teardown(self.teardown).await;
         // The plan is still unfinished until the last consumer setup returns.
         for turn in self.setup_turns {
-            turn.execute(room, media_transport).await;
+            turn.execute(room).await;
         }
     }
 }
@@ -257,10 +250,10 @@ impl RoomRouteEffects {
 
     pub(in crate::engine) async fn execute(
         self,
-        room_id: &str,
-        media_transport: &MediaTransport,
+        room: &Room,
     ) -> Vec<ConsumerPacketSelectionUpdate> {
-        let transport_outcome = media_transport.apply_media_control(self.0).await;
+        let transport_outcome = room.media_transport.apply_media_control(self.0).await;
+        let room_id = room.uuid();
 
         let mut accepted_policy_updates = Vec::new();
         for (completion, result) in transport_outcome.producers {

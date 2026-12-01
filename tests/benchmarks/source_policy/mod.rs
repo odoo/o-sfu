@@ -310,7 +310,7 @@ impl SourcePolicyScenario {
                 Ipv4Addr::LOCALHOST.into(),
             )
             .await?;
-        let core = SfuCore::new(media_transport.clone(), Arc::clone(&manager));
+        let core = SfuCore::new(Arc::clone(&manager));
         let mut scenario = Self {
             manager,
             media_transport,
@@ -361,11 +361,7 @@ impl SourcePolicyScenario {
         if !self
             .room
             .test_api()
-            .deactivate_publication(
-                &user(raw_user_id(PARTICIPANTS - 1)),
-                &audio,
-                &self.media_transport,
-            )
+            .deactivate_publication(&user(raw_user_id(PARTICIPANTS - 1)), &audio)
             .await
         {
             return Err(anyhow!("inactive speaker publication was not deactivated"));
@@ -391,7 +387,7 @@ impl SourcePolicyScenario {
             .map_err(|error| anyhow!("foreign speaker admission failed: {error:?}"))?;
         foreign_room
             .test_api()
-            .make_session_ready(&user(foreign_user), &self.media_transport)
+            .make_session_ready(&user(foreign_user))
             .await?;
         foreign_room
             .test_api()
@@ -399,7 +395,6 @@ impl SourcePolicyScenario {
                 &user(foreign_user),
                 TestSourceKind::AudioDetector,
                 rtp_samples::sample_audio_rtp_parameters(12_000),
-                &self.media_transport,
             )
             .await
             .ok_or_else(|| anyhow!("foreign audio publication is missing"))?;
@@ -442,7 +437,6 @@ impl SourcePolicyScenario {
             })?;
         let produced_work = run_source_policy_turn_for_benchmark(
             &self.room,
-            &self.media_transport,
             bandwidth,
             Some(&self.speaker_snapshot),
             self.now,
@@ -534,7 +528,7 @@ impl SourcePolicyScenario {
             .map_err(|error| anyhow!("user {raw_user_id} join failed: {error:?}"))?;
         self.room
             .test_api()
-            .make_session_ready(session.user_id(), &self.media_transport)
+            .make_session_ready(session.user_id())
             .await
             .map_err(|error| anyhow!("user {raw_user_id} readiness failed: {error:?}"))?;
         if self.user_sessions.insert(raw_user_id, session).is_some() {
@@ -556,7 +550,6 @@ impl SourcePolicyScenario {
                 &user(raw_user_id),
                 TestSourceKind::AudioDetector,
                 rtp_samples::sample_audio_rtp_parameters(ssrc),
-                &self.media_transport,
             )
             .await
             .ok_or_else(|| anyhow!("user {raw_user_id} audio publish failed"))?;
@@ -579,7 +572,6 @@ impl SourcePolicyScenario {
                 rtp_samples::sample_three_layer_simulcast_video_rtp_parameters(Some(video_mid(
                     participant,
                 ))),
-                &self.media_transport,
             )
             .await
             .ok_or_else(|| anyhow!("user {raw_user_id} camera publish failed"))?;
@@ -732,6 +724,7 @@ fn media_transport() -> Result<MediaTransport> {
 fn room_manager(media_transport: &MediaTransport) -> Result<Arc<RoomManager>> {
     let media_limits = RoomMediaLimits::try_new(MAX_ACTIVE_AUDIO_SPEAKERS, MAX_VIDEO_DOWNLOADS)?;
     Ok(Arc::new(RoomManager::for_test_with_runtime_policy(
+        media_transport.clone(),
         RoomRuntimePolicy::new(
             RoomAdmissionPolicy::new(PARTICIPANTS),
             RuntimeFeatureFlags::default(),

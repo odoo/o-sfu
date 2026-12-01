@@ -21,7 +21,6 @@ async fn protocol_core_projects_camera_publish_without_presence_as_active() -> T
                 &UserId::Integer(53),
                 &intent,
                 sample_video_rtp_parameters("cam-0"),
-                &server.media_transport,
             )
             .await,
         "protocol publisher should be ready",

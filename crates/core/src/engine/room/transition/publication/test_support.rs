@@ -3,7 +3,7 @@ use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
 
 #[cfg(test)]
 use super::PublishStageOutcome;
-use super::{RoomUserOperation, StagedPublish};
+use super::StagedPublish;
 #[cfg(test)]
 use crate::engine::{media_transport::TransportAdapterError, source_model::SourcePublishIntent};
 #[cfg(test)]
@@ -18,12 +18,11 @@ use crate::{
 impl StagedPublish {
     pub(crate) async fn commit_with_parameters(
         self,
-        operation: RoomUserOperation<'_>,
+        room: &Room,
         rtp: RouterRtpParameters,
     ) -> Option<UserStreamId> {
-        let guard = operation.room.lock_source_policy().await;
-        self.commit_rtp_guarded(&guard, operation.media_transport, rtp, &[])
-            .await
+        let guard = room.lock_source_policy().await;
+        self.commit_rtp_guarded(&guard, rtp, &[]).await
     }
 }
 
@@ -53,17 +52,16 @@ impl Room {
             stream_type,
         )
     }
-}
 
-#[cfg(test)]
-impl RoomUserOperation<'_> {
-    pub async fn stage_negotiated_publish(
-        self,
+    pub(crate) async fn stage_negotiated_publish(
+        &self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
         intent: &SourcePublishIntent,
     ) -> Result<PublishStageOutcome, TransportAdapterError> {
         let Some(validated_descriptor) = ({
-            let state = self.room.state.read().await;
-            state.validate_publish(self.user_id, self.connection_id, intent)
+            let state = self.state.read().await;
+            state.validate_publish(user_id, connection_id, intent)
         }) else {
             return Ok(PublishStageOutcome::Rejected);
         };

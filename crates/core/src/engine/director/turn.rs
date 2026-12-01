@@ -19,8 +19,8 @@ use crate::{
     ConnectionId,
     engine::{
         media_transport::{
-            ActiveSpeakerSource, MediaTransport, ReceiverBandwidthSnapshot,
-            ReceiverBweTargetUpdate, TransportBitrateSnapshot,
+            ActiveSpeakerSource, ReceiverBandwidthSnapshot, ReceiverBweTargetUpdate,
+            TransportBitrateSnapshot,
         },
         observability,
         room::{
@@ -54,37 +54,27 @@ impl SourcePolicyTurn {
     pub async fn execute(
         self,
         room: &Room,
-        media_transport: Option<&MediaTransport>,
         active_speaker_sources: Option<&[ActiveSpeakerSource]>,
     ) {
         if !self.requested {
             return;
         }
         let guard = room.lock_source_policy().await;
-        self.execute_guarded(&guard, media_transport, active_speaker_sources)
-            .await;
+        self.execute_guarded(&guard, active_speaker_sources).await;
     }
 
     pub(in crate::engine) async fn execute_guarded(
         self,
         guard: &SourcePolicyGuard<'_>,
-        media_transport: Option<&MediaTransport>,
         active_speaker_sources: Option<&[ActiveSpeakerSource]>,
     ) {
-        self.execute_observed(
-            guard,
-            media_transport,
-            active_speaker_sources,
-            None,
-            Instant::now(),
-        )
-        .await;
+        self.execute_observed(guard, active_speaker_sources, None, Instant::now())
+            .await;
     }
 
     async fn execute_observed(
         self,
         guard: &SourcePolicyGuard<'_>,
-        media_transport: Option<&MediaTransport>,
         active_speaker_sources: Option<&[ActiveSpeakerSource]>,
         bandwidth: Option<&ReceiverBandwidthSnapshot>,
         now: Instant,
@@ -92,14 +82,12 @@ impl SourcePolicyTurn {
         if !self.requested {
             return false;
         }
-        let Some(media_transport) = media_transport else {
-            return false;
-        };
         let room = guard.room();
+        let media_transport = &room.media_transport;
         let transaction = if let Some(sources) = active_speaker_sources {
-            run_packet_selection(room, sources, media_transport, bandwidth, now).await
+            run_packet_selection(room, sources, bandwidth, now).await
         } else {
-            let worker_indices = policy_worker_indices(room, media_transport).await;
+            let worker_indices = policy_worker_indices(room).await;
             let Ok(sources) = media_transport
                 .active_speaker_source_snapshot_for_workers(&worker_indices)
                 .await
@@ -107,29 +95,26 @@ impl SourcePolicyTurn {
                 media_transport.schedule_source_policy_retry(room.instance_id());
                 return false;
             };
-            run_packet_selection(room, &sources, media_transport, bandwidth, now).await
+            run_packet_selection(room, &sources, bandwidth, now).await
         };
         let Some(transaction) = transaction else {
             media_transport.set_source_policy_deadline(room.instance_id(), None);
             return false;
         };
-        transaction.commit(room, media_transport).await;
+        transaction.commit(room).await;
         true
     }
 }
 
 /// Sorted usable workers that host the room's published sources, which are
 /// the workers a policy turn reads speaker observations from.
-pub(in crate::engine) async fn policy_worker_indices(
-    room: &Room,
-    media_transport: &MediaTransport,
-) -> Vec<usize> {
+pub(in crate::engine) async fn policy_worker_indices(room: &Room) -> Vec<usize> {
     let state = room.state.read().await;
     let mut indices = state
         .topology
         .published_sources()
         .map(|source| source.transport.session_key().media_worker_id().as_usize())
-        .filter(|&worker| media_transport.worker_is_usable(worker))
+        .filter(|&worker| room.media_transport.worker_is_usable(worker))
         .collect::<Vec<_>>();
     drop(state);
     indices.sort_unstable();
@@ -141,30 +126,23 @@ pub(in crate::engine) async fn policy_worker_indices(
 #[cfg(feature = "internal-benchmarks")]
 pub async fn run_source_policy_turn_for_benchmark(
     room: &Room,
-    media_transport: &MediaTransport,
     bandwidth: &ReceiverBandwidthSnapshot,
     active_speakers: Option<&[ActiveSpeakerSource]>,
     now: Instant,
 ) -> bool {
     let guard = room.lock_source_policy().await;
     SourcePolicyTurn::packet_selection()
-        .execute_observed(
-            &guard,
-            Some(media_transport),
-            active_speakers,
-            Some(bandwidth),
-            now,
-        )
+        .execute_observed(&guard, active_speakers, Some(bandwidth), now)
         .await
 }
 
 async fn run_packet_selection(
     room: &Room,
     active_speakers: &[ActiveSpeakerSource],
-    media_transport: &MediaTransport,
     bandwidth_override: Option<&ReceiverBandwidthSnapshot>,
     now: Instant,
 ) -> Option<SourcePolicyTransaction> {
+    let media_transport = &room.media_transport;
     let sessions = {
         let state = room.state.read().await;
         state
@@ -262,7 +240,8 @@ impl SourcePolicyTransaction {
         self.route_effects.set_receiver_bwe_targets(targets);
     }
 
-    async fn commit(self, room: &Room, media_transport: &MediaTransport) {
+    async fn commit(self, room: &Room) {
+        let media_transport = &room.media_transport;
         let Self {
             route_effects,
             state_updates,
@@ -278,7 +257,7 @@ impl SourcePolicyTransaction {
         } else {
             // Only accepted transport controls join state-only updates. Room
             // state must not claim a selection that its worker rejected.
-            route_effects.execute(room.uuid(), media_transport).await
+            route_effects.execute(room).await
         };
         // Rejections gate only their receiver's temporal state. PR1 budget
         // reconciliation still observes acceptance across the whole transaction.
@@ -320,8 +299,8 @@ impl SourcePolicyTransaction {
     }
 
     #[cfg(test)]
-    pub(in crate::engine) async fn execute(self, room: &Room, media_transport: &MediaTransport) {
-        self.commit(room, media_transport).await;
+    pub(in crate::engine) async fn execute(self, room: &Room) {
+        self.commit(room).await;
     }
 
     fn is_empty(&self) -> bool {

@@ -6,7 +6,7 @@ use crate::engine::{
 
 #[tokio::test]
 async fn initial_answer_sets_up_pending_consumers_once() {
-    let (room, media_transport, metrics, mut publisher_rx, mut subscriber_rx) =
+    let (room, _, metrics, mut publisher_rx, mut subscriber_rx) =
         setup_pending_consumer_readiness_scenario().await;
     drain_outbound(&mut publisher_rx);
     drain_outbound(&mut subscriber_rx);
@@ -16,7 +16,7 @@ async fn initial_answer_sets_up_pending_consumers_once() {
 
     assert!(
         room.test_api()
-            .mark_session_ready(&user_id, test_client_rtp_capabilities(), &media_transport)
+            .mark_session_ready(&user_id, test_client_rtp_capabilities())
             .await
     );
 
@@ -33,7 +33,7 @@ async fn initial_answer_sets_up_pending_consumers_once() {
 
     assert!(
         room.test_api()
-            .mark_session_ready(&user_id, test_client_rtp_capabilities(), &media_transport)
+            .mark_session_ready(&user_id, test_client_rtp_capabilities())
             .await
     );
     assert_eq!(room.test_api().consumer_count().await, 1);
@@ -55,7 +55,6 @@ async fn consumer_staged_behind_a_pending_offer_joins_the_next_offer_on_real_rtc
         &scenario.publisher_user_id,
         TestSourceKind::ScalableVideo,
         video_rtp_parameters_with_mid("cam-refresh-retry", 22_222),
-        &scenario.media_transport,
     )
     .await;
     assert!(drain_outbound(&mut scenario.publisher_rx).is_empty());
@@ -73,7 +72,6 @@ async fn consumer_staged_behind_a_pending_offer_joins_the_next_offer_on_real_rtc
         &scenario.publisher_user_id,
         TestSourceKind::ReadableVideo,
         video_rtp_parameters_with_mid("screen-refresh-retry", 33_333),
-        &scenario.media_transport,
     )
     .await;
     assert_eq!(
@@ -118,7 +116,6 @@ async fn offer_leaves_out_a_consumer_the_room_has_not_committed_on_real_rtc() {
         &scenario.publisher_user_id,
         TestSourceKind::ScalableVideo,
         video_rtp_parameters_with_mid("cam-uncommitted", 22_222),
-        &scenario.media_transport,
     )
     .await;
     drain_outbound(&mut scenario.subscriber_rx);
@@ -193,7 +190,6 @@ async fn stale_refresh_does_not_request_replaced_receiver_keyframes() {
         &scenario.publisher_user_id,
         TestSourceKind::ScalableVideo,
         video_rtp_parameters_with_mid("cam-stale-refresh", 22_222),
-        &scenario.media_transport,
     )
     .await;
     assert_eq!(scenario.room.test_api().consumer_count().await, 1);
@@ -211,12 +207,7 @@ async fn stale_refresh_does_not_request_replaced_receiver_keyframes() {
     assert_eq!(
         scenario
             .room
-            .user_operation(
-                &scenario.subscriber_user_id,
-                stale_connection_id,
-                &scenario.media_transport,
-            )
-            .apply_session_refreshed(&[])
+            .apply_session_refreshed(&scenario.subscriber_user_id, stale_connection_id, &[])
             .await,
         None
     );
@@ -285,8 +276,7 @@ async fn negotiated_publish_commit_sets_up_consumers_on_real_rtc() {
                     stream_type: TestSourceKind::ScalableVideo,
                     transport_media_id,
                     consumable_rtp_parameters: negotiated_parameters,
-                },
-                &scenario.media_transport,
+                }
             )
             .await
             .is_some()
