@@ -11,14 +11,13 @@ use crate::engine::{
 
 #[tokio::test]
 async fn publication_activity_pauses_and_resumes_committed_source() {
-    let (room, adapter, mut rx1, mut rx2) = setup_two_ready_users().await;
+    let (room, _, mut rx1, mut rx2) = setup_two_ready_users().await;
 
     publish_track(
         &room,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
         test_video_rtp_parameters(),
-        &adapter,
     )
     .await;
 
@@ -34,7 +33,7 @@ async fn publication_activity_pauses_and_resumes_committed_source() {
     let source_policy_guard = room.lock_source_policy().await;
     let pause = room
         .test_api()
-        .deactivate_publication(&publisher_id, &stream_id, &adapter);
+        .deactivate_publication(&publisher_id, &stream_id);
     tokio::pin!(pause);
     assert!(
         timeout(Duration::from_millis(10), &mut pause)
@@ -72,21 +71,23 @@ async fn publication_activity_pauses_and_resumes_committed_source() {
     );
 
     assert_eq!(
-        room.user_operation(&publisher_id, connection_id, &adapter)
-            .deactivate_publication(&SourceDeactivateIntent::new(stream_id_for_source(
-                TestSourceKind::ScalableVideo,
-            )))
-            .await,
+        room.deactivate_publication(
+            &publisher_id,
+            connection_id,
+            &SourceDeactivateIntent::new(stream_id_for_source(TestSourceKind::ScalableVideo,))
+        )
+        .await,
         DeactivateIntentOutcome::Noop
     );
     assert!(drain_outbound(&mut rx2).is_empty());
     assert!(matches!(
-        room.user_operation(&publisher_id, connection_id, &adapter)
-            .start_publish(
-                &source_publish_intent_for_source(TestSourceKind::ScalableVideo),
-                true,
-            )
-            .await,
+        room.start_publish(
+            &publisher_id,
+            connection_id,
+            &source_publish_intent_for_source(TestSourceKind::ScalableVideo),
+            true
+        )
+        .await,
         Ok(PublishIntentOutcome::Activated)
     ));
 
@@ -99,12 +100,13 @@ async fn publication_activity_pauses_and_resumes_committed_source() {
         false,
     );
     assert!(matches!(
-        room.user_operation(&publisher_id, connection_id, &adapter)
-            .start_publish(
-                &source_publish_intent_for_source(TestSourceKind::ScalableVideo),
-                true,
-            )
-            .await,
+        room.start_publish(
+            &publisher_id,
+            connection_id,
+            &source_publish_intent_for_source(TestSourceKind::ScalableVideo),
+            true
+        )
+        .await,
         Ok(PublishIntentOutcome::Noop)
     ));
     assert!(drain_outbound(&mut rx2).is_empty());
@@ -112,7 +114,7 @@ async fn publication_activity_pauses_and_resumes_committed_source() {
 
 #[tokio::test]
 async fn duplicate_camera_publish_intent_updates_presence_and_remote_activity() {
-    let (room, adapter, mut rx1, mut rx2) = setup_two_ready_users().await;
+    let (room, _, mut rx1, mut rx2) = setup_two_ready_users().await;
     let publisher_id = UserId::Integer(1);
     let camera_stream = UserStreamId::new("camera");
     let camera_off_intent = SourcePublishIntent::new(
@@ -130,8 +132,7 @@ async fn duplicate_camera_publish_intent_updates_presence_and_remote_activity() 
             .publish_intent(
                 &publisher_id,
                 &camera_off_intent,
-                test_video_rtp_parameters(),
-                &adapter,
+                test_video_rtp_parameters()
             )
             .await
             .is_some()
@@ -141,7 +142,7 @@ async fn duplicate_camera_publish_intent_updates_presence_and_remote_activity() 
 
     assert!(
         room.test_api()
-            .deactivate_publication(&publisher_id, &camera_stream, &adapter)
+            .deactivate_publication(&publisher_id, &camera_stream)
             .await
     );
     drain_outbound(&mut rx2);
@@ -157,8 +158,7 @@ async fn duplicate_camera_publish_intent_updates_presence_and_remote_activity() 
         ..UserInfo::default()
     }));
     assert!(matches!(
-        room.user_operation(&publisher_id, connection_id, &adapter)
-            .start_publish(&camera_on_intent, true)
+        room.start_publish(&publisher_id, connection_id, &camera_on_intent, true)
             .await,
         Ok(PublishIntentOutcome::Activated)
     ));
@@ -176,7 +176,7 @@ async fn duplicate_camera_publish_intent_updates_presence_and_remote_activity() 
 
 #[tokio::test]
 async fn late_join_receives_remote_track_snapshot_from_route_state() {
-    let manager = RoomManager::for_test();
+    let manager = RoomManager::for_test(real_adapter());
     let room = manager
         .serve_room(
             "issuer-a",
@@ -186,26 +186,24 @@ async fn late_join_receives_remote_track_snapshot_from_route_state() {
         )
         .await
         .expect("test room should be served");
-    let adapter = real_adapter();
     let publisher_id = UserId::Integer(1);
     let subscriber_id = UserId::Integer(2);
     let (publisher_tx, mut publisher_rx) = test_sender();
     let (subscriber_tx, mut subscriber_rx) = test_sender();
 
     join_user_with_sender(&room, publisher_id.clone(), publisher_tx).await;
-    make_session_ready_with_transport(&room, &publisher_id, &adapter).await;
+    make_session_ready_with_transport(&room, &publisher_id).await;
     publish_track(
         &room,
         &publisher_id,
         TestSourceKind::ScalableVideo,
         test_video_rtp_parameters(),
-        &adapter,
     )
     .await;
     assert!(drain_outbound(&mut publisher_rx).is_empty());
 
     join_user_with_sender(&room, subscriber_id, subscriber_tx).await;
-    make_session_ready_with_transport(&room, &UserId::Integer(2), &adapter).await;
+    make_session_ready_with_transport(&room, &UserId::Integer(2)).await;
 
     let snapshot = drain_remote_track_snapshots(&mut subscriber_rx)
         .into_iter()
@@ -222,14 +220,13 @@ async fn late_join_receives_remote_track_snapshot_from_route_state() {
 
 #[tokio::test]
 async fn publish_track_emits_remote_track_snapshot_with_committed_mid() {
-    let (room, adapter, mut rx1, mut rx2) = setup_two_ready_users().await;
+    let (room, _, mut rx1, mut rx2) = setup_two_ready_users().await;
 
     publish_track(
         &room,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
         test_video_rtp_parameters(),
-        &adapter,
     )
     .await;
 
@@ -249,7 +246,7 @@ async fn publish_track_emits_remote_track_snapshot_with_committed_mid() {
 
 #[tokio::test]
 async fn generic_camera_info_cannot_override_publication_presence() {
-    let (room, adapter, mut rx1, mut rx2) = setup_two_ready_users().await;
+    let (room, _, mut rx1, mut rx2) = setup_two_ready_users().await;
     let publisher_id = UserId::Integer(1);
     let camera_stream = UserStreamId::new("camera");
     let camera_intent = SourcePublishIntent::new(
@@ -264,12 +261,7 @@ async fn generic_camera_info_cannot_override_publication_presence() {
 
     assert!(
         room.test_api()
-            .publish_intent(
-                &publisher_id,
-                &camera_intent,
-                test_video_rtp_parameters(),
-                &adapter,
-            )
+            .publish_intent(&publisher_id, &camera_intent, test_video_rtp_parameters())
             .await
             .is_some()
     );
@@ -280,7 +272,6 @@ async fn generic_camera_info_cannot_override_publication_presence() {
     room.update_user_info(
         &publisher_id,
         connection_id,
-        &adapter,
         UserInfo {
             is_camera_on: Some(false),
             ..UserInfo::default()
@@ -297,14 +288,13 @@ async fn generic_camera_info_cannot_override_publication_presence() {
 
 #[tokio::test]
 async fn user_replacement_purges_all_published_stream_mappings() {
-    let (room, adapter, mut publisher_rx, mut subscriber_rx) = setup_two_ready_users().await;
+    let (room, _, mut publisher_rx, mut subscriber_rx) = setup_two_ready_users().await;
 
     publish_track(
         &room,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
         test_video_rtp_parameters(),
-        &adapter,
     )
     .await;
     publish_track(
@@ -312,7 +302,6 @@ async fn user_replacement_purges_all_published_stream_mappings() {
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
         test_audio_rtp_parameters(),
-        &adapter,
     )
     .await;
     assert!(drain_outbound(&mut publisher_rx).is_empty());
@@ -347,8 +336,7 @@ async fn user_replacement_purges_all_published_stream_mappings() {
         room.test_api()
             .deactivate_publication(
                 &UserId::Integer(1),
-                &stream_id_for_source(TestSourceKind::ScalableVideo),
-                &adapter,
+                &stream_id_for_source(TestSourceKind::ScalableVideo)
             )
             .await
     );
@@ -397,14 +385,13 @@ async fn user_replacement_purges_all_published_stream_mappings() {
 
 #[tokio::test]
 async fn screen_deactivation_updates_remote_track_activity() {
-    let (room, adapter, mut rx1, mut rx2) = setup_two_ready_users().await;
+    let (room, _, mut rx1, mut rx2) = setup_two_ready_users().await;
 
     publish_track(
         &room,
         &UserId::Integer(1),
         TestSourceKind::ReadableVideo,
         test_video_rtp_parameters(),
-        &adapter,
     )
     .await;
 
@@ -416,8 +403,7 @@ async fn screen_deactivation_updates_remote_track_activity() {
         room.test_api()
             .deactivate_publication(
                 &publisher_id,
-                &stream_id_for_source(TestSourceKind::ReadableVideo),
-                &adapter,
+                &stream_id_for_source(TestSourceKind::ReadableVideo)
             )
             .await
     );
@@ -441,7 +427,6 @@ async fn publication_deactivation_updates_transport_route_activity() {
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
         test_video_rtp_parameters(),
-        &adapter,
     )
     .await;
     drain_outbound(&mut rx1);
@@ -452,8 +437,7 @@ async fn publication_deactivation_updates_transport_route_activity() {
         room.test_api()
             .deactivate_publication(
                 &publisher_id,
-                &stream_id_for_source(TestSourceKind::ScalableVideo),
-                &adapter,
+                &stream_id_for_source(TestSourceKind::ScalableVideo)
             )
             .await
     );
@@ -477,14 +461,13 @@ async fn publication_deactivation_updates_transport_route_activity() {
 
 #[tokio::test]
 async fn publication_deactivation_updates_presence() {
-    let (room, adapter, mut rx1, mut rx2) = setup_two_ready_users().await;
+    let (room, _, mut rx1, mut rx2) = setup_two_ready_users().await;
 
     publish_track(
         &room,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
         test_video_rtp_parameters(),
-        &adapter,
     )
     .await;
     drain_outbound(&mut rx1);
@@ -498,8 +481,7 @@ async fn publication_deactivation_updates_presence() {
             ..UserInfo::default()
         }));
     assert_eq!(
-        room.user_operation(&user_id, connection_id, &adapter)
-            .deactivate_publication(&intent)
+        room.deactivate_publication(&user_id, connection_id, &intent)
             .await,
         DeactivateIntentOutcome::Deactivated
     );
@@ -512,7 +494,7 @@ async fn publication_deactivation_updates_presence() {
 
 #[tokio::test]
 async fn unknown_publication_deactivation_is_a_noop() {
-    let (room, adapter, mut rx1, mut _rx2) = setup_two_ready_users().await;
+    let (room, _, mut rx1, mut _rx2) = setup_two_ready_users().await;
 
     let publisher_id = UserId::Integer(1);
     assert!(
@@ -520,8 +502,7 @@ async fn unknown_publication_deactivation_is_a_noop() {
             .test_api()
             .deactivate_publication(
                 &publisher_id,
-                &stream_id_for_source(TestSourceKind::AudioDetector),
-                &adapter,
+                &stream_id_for_source(TestSourceKind::AudioDetector)
             )
             .await
     );

@@ -66,13 +66,13 @@ async fn staged_answer_commits_all_publications_before_next_policy_turn() {
         (scalable_media_id, test_simulcast_video_rtp_parameters()),
         (readable_media_id, test_video_rtp_parameters()),
     ]);
-    let operation =
-        scenario
-            .room
-            .user_operation(&scenario.user_id, scenario.connection_id, &scenario.adapter);
     {
         let source_policy_guard = scenario.room.lock_source_policy().await;
-        let mut commit = Box::pin(operation.commit_staged_publishes(&applied_answer));
+        let mut commit = Box::pin(scenario.room.commit_staged_publishes(
+            &scenario.user_id,
+            scenario.connection_id,
+            &applied_answer,
+        ));
         assert!(
             timeout(Duration::from_millis(10), commit.as_mut())
                 .await
@@ -90,7 +90,11 @@ async fn staged_answer_commits_all_publications_before_next_policy_turn() {
             .pause_first_worker()
             .await
             .expect("test worker should pause before answer effects");
-        let mut commit = Box::pin(operation.commit_staged_publishes(&applied_answer));
+        let mut commit = Box::pin(scenario.room.commit_staged_publishes(
+            &scenario.user_id,
+            scenario.connection_id,
+            &applied_answer,
+        ));
         assert!(
             timeout(Duration::from_millis(10), commit.as_mut())
                 .await

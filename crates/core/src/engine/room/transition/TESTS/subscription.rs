@@ -69,24 +69,15 @@ fn active_scalable_video_intents() -> BTreeMap<UserStreamId, SourceSubscriptionI
 
 async fn join_negotiated_user(
     room: &Arc<Room>,
-    media_transport: &MediaTransport,
     user_id: &UserId,
     create_transport_session: bool,
 ) -> ConnectionId {
-    join_negotiated_user_with_sender(
-        room,
-        media_transport,
-        user_id,
-        create_transport_session,
-        test_sender(),
-        None,
-    )
-    .await
+    join_negotiated_user_with_sender(room, user_id, create_transport_session, test_sender(), None)
+        .await
 }
 
 async fn join_negotiated_user_with_sender(
     room: &Arc<Room>,
-    media_transport: &MediaTransport,
     user_id: &UserId,
     create_transport_session: bool,
     sender: UserOutboundSender,
@@ -109,7 +100,7 @@ async fn join_negotiated_user_with_sender(
     .expect("test user should join");
     if create_transport_session {
         let session_key = room.transport_user_key(user_id, connection_id).await;
-        media_transport
+        room.media_transport
             .create_initial_session_offer("test-room", &session_key, true)
             .await
             .expect("test session should create an initial offer");
@@ -119,7 +110,7 @@ async fn join_negotiated_user_with_sender(
             user_id,
             connection_id,
             sample_client_rtp_capabilities(),
-            media_transport,
+            &[],
         )
         .await,
         Some(())
@@ -146,7 +137,7 @@ async fn setup_subscription_room(
     ConnectionId,
 ) {
     setup_subscription_room_with_manager(
-        RoomManager::for_test(),
+        RoomManager::for_test(media_transport()),
         "issuer-transition-subscription",
         create_subscriber_transport_session,
     )
@@ -163,6 +154,7 @@ async fn setup_spillover_subscription_room() -> (
 ) {
     let setup = setup_subscription_room_with_manager(
         RoomManager::for_test_with_runtime_policy(
+            media_transport(),
             RoomRuntimePolicy::new(
                 RoomAdmissionPolicy::new(100),
                 RuntimeFeatureFlags::default(),
@@ -247,11 +239,10 @@ async fn setup_subscription_room_with_sender(
         )
         .await
         .expect("test room should be served");
-    let media_transport = media_transport();
+    let media_transport = room.media_transport.clone();
     let publisher_id = UserId::Integer(1);
     let subscriber_id = UserId::Integer(2);
-    let publisher_connection_id =
-        join_negotiated_user(&room, &media_transport, &publisher_id, true).await;
+    let publisher_connection_id = join_negotiated_user(&room, &publisher_id, true).await;
     let packet_loop_delays_ms = if room.room_worker_policy().max_local_routers() > 1 {
         let primary_worker = room
             .transport_user_key(&publisher_id, publisher_connection_id)
@@ -272,7 +263,6 @@ async fn setup_subscription_room_with_sender(
     };
     let subscriber_connection_id = join_negotiated_user_with_sender(
         &room,
-        &media_transport,
         &subscriber_id,
         create_subscriber_transport_session,
         subscriber_sender,
@@ -291,15 +281,13 @@ async fn setup_subscription_room_with_sender(
 
 async fn publish_scalable_video(
     room: &Room,
-    media_transport: &MediaTransport,
     publisher_id: &UserId,
     publisher_connection_id: ConnectionId,
 ) -> TransportMediaId {
     let transport_media_id =
-        stage_scalable_video(room, media_transport, publisher_id, publisher_connection_id).await;
+        stage_scalable_video(room, publisher_id, publisher_connection_id).await;
     commit_scalable_video(
         room,
-        media_transport,
         publisher_id,
         publisher_connection_id,
         transport_media_id,
@@ -310,17 +298,17 @@ async fn publish_scalable_video(
 
 async fn stage_scalable_video(
     room: &Room,
-    media_transport: &MediaTransport,
     publisher_id: &UserId,
     publisher_connection_id: ConnectionId,
 ) -> TransportMediaId {
     assert_eq!(
-        room.user_operation(publisher_id, publisher_connection_id, media_transport)
-            .stage_negotiated_publish(&source_publish_intent_for_source(
-                TestSourceKind::ScalableVideo,
-            ))
-            .await
-            .expect("stage publish should not fail"),
+        room.stage_negotiated_publish(
+            publisher_id,
+            publisher_connection_id,
+            &source_publish_intent_for_source(TestSourceKind::ScalableVideo,)
+        )
+        .await
+        .expect("stage publish should not fail"),
         PublishStageOutcome::Staged
     );
     room.staged_media_id(
@@ -334,17 +322,19 @@ async fn stage_scalable_video(
 
 async fn commit_scalable_video(
     room: &Room,
-    media_transport: &MediaTransport,
     publisher_id: &UserId,
     publisher_connection_id: ConnectionId,
     transport_media_id: TransportMediaId,
 ) {
-    room.user_operation(publisher_id, publisher_connection_id, media_transport)
-        .commit_staged_publishes(&AppliedSessionAnswer::from_negotiated_producers([(
+    room.commit_staged_publishes(
+        publisher_id,
+        publisher_connection_id,
+        &AppliedSessionAnswer::from_negotiated_producers([(
             transport_media_id,
             sample_simulcast_video_rtp_parameters(None),
-        )]))
-        .await;
+        )]),
+    )
+    .await;
     assert_eq!(room.test_api().producer_count().await, 1);
 }
 
@@ -376,7 +366,7 @@ async fn destination_active(
 
 #[tokio::test]
 async fn stored_receiver_intent_applies_before_publish_and_across_activity() {
-    let room = RoomManager::for_test()
+    let room = RoomManager::for_test(media_transport())
         .serve_room(
             "issuer-transition-subscription-intent",
             b"room".to_vec().into(),
@@ -385,28 +375,23 @@ async fn stored_receiver_intent_applies_before_publish_and_across_activity() {
         )
         .await
         .expect("test room should be served");
-    let media_transport = media_transport();
     let publisher_id = UserId::Integer(1);
     let subscriber_id = UserId::Integer(2);
-    let subscriber_connection_id =
-        join_negotiated_user(&room, &media_transport, &subscriber_id, true).await;
+    let subscriber_connection_id = join_negotiated_user(&room, &subscriber_id, true).await;
     let stream_id = stream_id_for_source(TestSourceKind::ScalableVideo);
 
     assert_eq!(
-        room.user_operation(&subscriber_id, subscriber_connection_id, &media_transport)
-            .apply_receiver_intent(&publisher_id, &pause_scalable_video_intents())
-            .await,
+        room.apply_receiver_intent(
+            &subscriber_id,
+            subscriber_connection_id,
+            &publisher_id,
+            &pause_scalable_video_intents()
+        )
+        .await,
         Some(())
     );
-    let publisher_connection_id =
-        join_negotiated_user(&room, &media_transport, &publisher_id, true).await;
-    publish_scalable_video(
-        &room,
-        &media_transport,
-        &publisher_id,
-        publisher_connection_id,
-    )
-    .await;
+    let publisher_connection_id = join_negotiated_user(&room, &publisher_id, true).await;
+    publish_scalable_video(&room, &publisher_id, publisher_connection_id).await;
 
     assert_eq!(
         room.test_api()
@@ -417,7 +402,7 @@ async fn stored_receiver_intent_applies_before_publish_and_across_activity() {
 
     assert!(
         room.test_api()
-            .deactivate_publication(&publisher_id, &stream_id, &media_transport)
+            .deactivate_publication(&publisher_id, &stream_id)
             .await
     );
     assert_eq!(
@@ -427,12 +412,13 @@ async fn stored_receiver_intent_applies_before_publish_and_across_activity() {
         Some(ConsumerRouteState::Inactive)
     );
     assert!(matches!(
-        room.user_operation(&publisher_id, publisher_connection_id, &media_transport)
-            .start_publish(
-                &source_publish_intent_for_source(TestSourceKind::ScalableVideo),
-                true,
-            )
-            .await,
+        room.start_publish(
+            &publisher_id,
+            publisher_connection_id,
+            &source_publish_intent_for_source(TestSourceKind::ScalableVideo),
+            true
+        )
+        .await,
         Ok(PublishIntentOutcome::Activated)
     ));
     assert_eq!(
@@ -455,13 +441,8 @@ async fn receiver_intent_updates_transport_route_activity() {
     ) = setup_spillover_subscription_room().await;
     let stream_id = stream_id_for_source(TestSourceKind::ScalableVideo);
     let _guard = capture().await;
-    let source_media_id = publish_scalable_video(
-        &room,
-        &media_transport,
-        &publisher_id,
-        publisher_connection_id,
-    )
-    .await;
+    let source_media_id =
+        publish_scalable_video(&room, &publisher_id, publisher_connection_id).await;
 
     let (consumer_media_id, active) =
         destination_state(&media_transport, source_media_id, &subscriber_id)
@@ -499,9 +480,13 @@ async fn receiver_intent_updates_transport_route_activity() {
         &subscribe_fields,
     );
     assert_eq!(
-        room.user_operation(&subscriber_id, subscriber_connection_id, &media_transport)
-            .apply_receiver_intent(&publisher_id, &pause_scalable_video_intents())
-            .await,
+        room.apply_receiver_intent(
+            &subscriber_id,
+            subscriber_connection_id,
+            &publisher_id,
+            &pause_scalable_video_intents()
+        )
+        .await,
         Some(())
     );
     assert_eq!(
@@ -528,9 +513,13 @@ async fn receiver_intent_updates_transport_route_activity() {
     );
 
     assert_eq!(
-        room.user_operation(&subscriber_id, subscriber_connection_id, &media_transport)
-            .apply_receiver_intent(&publisher_id, &active_scalable_video_intents())
-            .await,
+        room.apply_receiver_intent(
+            &subscriber_id,
+            subscriber_connection_id,
+            &publisher_id,
+            &active_scalable_video_intents()
+        )
+        .await,
         Some(())
     );
     assert_eq!(
@@ -556,20 +545,15 @@ async fn transport_consume_failure_releases_pending_setup_for_retry() {
         subscriber_id,
         subscriber_connection_id,
     ) = setup_subscription_room_with_sender(
-        RoomManager::for_test(),
+        RoomManager::for_test(media_transport()),
         "issuer-transition-subscription-outbound",
         false,
         subscriber_sender,
     )
     .await;
     assert!(!drain_setup_track(&mut subscriber_rx));
-    let source_media_id = publish_scalable_video(
-        &room,
-        &media_transport,
-        &publisher_id,
-        publisher_connection_id,
-    )
-    .await;
+    let source_media_id =
+        publish_scalable_video(&room, &publisher_id, publisher_connection_id).await;
 
     assert_eq!(
         room.test_api()
@@ -591,8 +575,7 @@ async fn transport_consume_failure_releases_pending_setup_for_retry() {
         .expect("retry session should create an initial offer");
 
     assert_eq!(
-        room.user_operation(&subscriber_id, subscriber_connection_id, &media_transport)
-            .apply_session_refreshed(&[])
+        room.apply_session_refreshed(&subscriber_id, subscriber_connection_id, &[])
             .await,
         Some(())
     );
@@ -618,13 +601,7 @@ async fn relay_setup_failure_releases_pending_setup_for_retry() {
         subscriber_id,
         subscriber_connection_id,
     ) = setup_spillover_subscription_room().await;
-    let source_media_id = stage_scalable_video(
-        &room,
-        &media_transport,
-        &publisher_id,
-        publisher_connection_id,
-    )
-    .await;
+    let source_media_id = stage_scalable_video(&room, &publisher_id, publisher_connection_id).await;
     let publisher_worker = room
         .transport_user_key(&publisher_id, publisher_connection_id)
         .await
@@ -636,7 +613,6 @@ async fn relay_setup_failure_releases_pending_setup_for_retry() {
 
     commit_scalable_video(
         &room,
-        &media_transport,
         &publisher_id,
         publisher_connection_id,
         source_media_id,
@@ -657,15 +633,18 @@ async fn relay_setup_failure_releases_pending_setup_for_retry() {
 
 #[tokio::test]
 async fn stale_receiver_subscription_update_is_rejected() {
-    let (room, media_transport, publisher_id, _, subscriber_id, stale_connection_id) =
+    let (room, _, publisher_id, _, subscriber_id, stale_connection_id) =
         setup_subscription_room(true).await;
-    let _current_connection_id =
-        join_negotiated_user(&room, &media_transport, &subscriber_id, true).await;
+    let _current_connection_id = join_negotiated_user(&room, &subscriber_id, true).await;
 
     assert_eq!(
-        room.user_operation(&subscriber_id, stale_connection_id, &media_transport)
-            .apply_receiver_intent(&publisher_id, &pause_scalable_video_intents())
-            .await,
+        room.apply_receiver_intent(
+            &subscriber_id,
+            stale_connection_id,
+            &publisher_id,
+            &pause_scalable_video_intents()
+        )
+        .await,
         None
     );
 }
@@ -680,13 +659,8 @@ async fn committed_consumer_reaches_graph_topology_and_transport() {
         subscriber_id,
         _subscriber_connection_id,
     ) = setup_subscription_room(true).await;
-    let source_media_id = publish_scalable_video(
-        &room,
-        &media_transport,
-        &publisher_id,
-        publisher_connection_id,
-    )
-    .await;
+    let source_media_id =
+        publish_scalable_video(&room, &publisher_id, publisher_connection_id).await;
 
     assert_eq!(room.test_api().consumer_count().await, 1);
     assert_eq!(

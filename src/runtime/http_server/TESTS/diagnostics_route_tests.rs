@@ -140,7 +140,7 @@ async fn make_session_ready(
     )?;
     assert!(
         room.test_api()
-            .mark_session_ready(user_id, sample_client_rtp_capabilities(), media_transport)
+            .mark_session_ready(user_id, sample_client_rtp_capabilities())
             .await
     );
     Ok(())
@@ -158,7 +158,6 @@ async fn publish_camera(
                 user_id,
                 &source_publish_intent_for_stream_type(StreamType::Camera),
                 sample_simulcast_video_rtp_parameters(None),
-                media_transport,
             )
             .await,
         "media publish intent should commit",
@@ -532,12 +531,7 @@ async fn diagnostics_user_detail_tracks_replacement_and_teardown() -> TestResult
     assert!(
         test_state
             .room_manager
-            .close_session(
-                room.uuid(),
-                &user_id,
-                replacement_connection,
-                &test_state.media_transport,
-            )
+            .close_session(room.uuid(), &user_id, replacement_connection)
             .await
     );
     diagnostics_status(&test_state.state, &path, None, StatusCode::NOT_FOUND).await

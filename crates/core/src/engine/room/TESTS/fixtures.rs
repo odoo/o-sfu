@@ -39,9 +39,9 @@ pub(super) use crate::{
     },
 };
 
-pub(super) async fn refresh_source_policy(room: &Room, adapter: &MediaTransport) {
+pub(super) async fn refresh_source_policy(room: &Room) {
     SourcePolicyTurn::packet_selection()
-        .execute(room, Some(adapter), None)
+        .execute(room, None)
         .await;
 }
 
@@ -98,18 +98,11 @@ pub(super) async fn join_user_with_sender(
 
 pub(super) async fn join_user_without_transport_teardown(
     room: &Arc<super::super::Room>,
-    adapter: &MediaTransport,
     user_id: UserId,
     sender: UserOutboundSender,
 ) -> ConnectionId {
     room.test_api()
-        .join_session_without_transport_teardown(
-            user_id,
-            None,
-            UserPermissions::default(),
-            sender,
-            adapter,
-        )
+        .join_session_without_transport_teardown(user_id, None, UserPermissions::default(), sender)
         .await
         .expect("user should join")
 }
@@ -124,25 +117,17 @@ pub(super) async fn user_connection_id(
         .expect("test fixture requires a live user connection")
 }
 
-pub(super) async fn make_session_ready_with_transport(
-    room: &super::super::Room,
-    user_id: &UserId,
-    media_transport: &MediaTransport,
-) {
+pub(super) async fn make_session_ready_with_transport(room: &super::super::Room, user_id: &UserId) {
     room.test_api()
-        .make_session_ready(user_id, media_transport)
+        .make_session_ready(user_id)
         .await
         .expect("real RTC test user should become ready");
 }
 
-pub(super) async fn create_transport_session_offer(
-    room: &super::super::Room,
-    user_id: &UserId,
-    media_transport: &MediaTransport,
-) {
+pub(super) async fn create_transport_session_offer(room: &super::super::Room, user_id: &UserId) {
     let connection_id = user_connection_id(room, user_id).await;
     let session_key = room.transport_user_key(user_id, connection_id).await;
-    media_transport
+    room.media_transport
         .create_initial_session_offer("test-room", &session_key, true)
         .await
         .expect("real RTC test user should create an initial offer");
@@ -158,11 +143,6 @@ pub(super) struct StagedPublishScenario {
 }
 
 impl StagedPublishScenario {
-    fn operation(&self) -> super::super::RoomUserOperation<'_> {
-        self.room
-            .user_operation(&self.user_id, self.connection_id, &self.adapter)
-    }
-
     pub(super) async fn new() -> Self {
         let (room, adapter, publisher_rx, subscriber_rx) = setup_two_ready_users().await;
         let user_id = UserId::Integer(1);
@@ -178,8 +158,12 @@ impl StagedPublishScenario {
     }
 
     pub(super) async fn stage_source(&self, stream_type: TestSourceKind) -> PublishStageOutcome {
-        self.operation()
-            .stage_negotiated_publish(&source_publish_intent_for_source(stream_type))
+        self.room
+            .stage_negotiated_publish(
+                &self.user_id,
+                self.connection_id,
+                &source_publish_intent_for_source(stream_type),
+            )
             .await
             .expect("stage publish should not hit transport failure")
     }
@@ -189,14 +173,18 @@ impl StagedPublishScenario {
     }
 
     pub(super) async fn rollback_scalable_video(&self) -> bool {
-        self.operation()
-            .rollback_staged_publish(&stream_id_for_source(TestSourceKind::ScalableVideo))
+        self.room
+            .rollback_staged_publish(
+                &self.user_id,
+                self.connection_id,
+                &stream_id_for_source(TestSourceKind::ScalableVideo),
+            )
             .await
     }
 
     pub(super) async fn close_user(&self) {
         self.room
-            .remove_user(&self.user_id, self.connection_id, &self.adapter)
+            .remove_user(&self.user_id, self.connection_id)
             .await;
     }
 
@@ -255,7 +243,7 @@ struct JoinedRoomFixture {
 }
 
 async fn setup_joined_users_with_ready_publisher(adapter: MediaTransport) -> JoinedRoomFixture {
-    let manager = RoomManager::for_test();
+    let manager = RoomManager::for_test(adapter.clone());
     let room = manager
         .serve_room(
             "issuer-a",
@@ -270,7 +258,7 @@ async fn setup_joined_users_with_ready_publisher(adapter: MediaTransport) -> Joi
     join_user_with_sender(&room, UserId::Integer(1), first_tx).await;
     join_user_with_sender(&room, UserId::Integer(2), second_tx).await;
 
-    make_session_ready_with_transport(&room, &UserId::Integer(1), &adapter).await;
+    make_session_ready_with_transport(&room, &UserId::Integer(1)).await;
 
     JoinedRoomFixture {
         room,
@@ -282,7 +270,7 @@ async fn setup_joined_users_with_ready_publisher(adapter: MediaTransport) -> Joi
 
 async fn setup_two_ready_users_with_adapter(adapter: MediaTransport) -> JoinedRoomFixture {
     let fixture = setup_joined_users_with_ready_publisher(adapter).await;
-    make_session_ready_with_transport(&fixture.room, &UserId::Integer(2), &fixture.adapter).await;
+    make_session_ready_with_transport(&fixture.room, &UserId::Integer(2)).await;
     fixture
 }
 
@@ -330,10 +318,10 @@ pub(super) async fn setup_pending_consumer_readiness_scenario() -> (
     let metrics = Arc::new(RuntimeMetrics::default());
     let adapter = real_adapter_with_metrics(Arc::clone(&metrics));
     let fixture = setup_joined_users_with_ready_publisher(adapter).await;
-    try_publish_camera(&fixture.room, &UserId::Integer(1), &fixture.adapter)
+    try_publish_camera(&fixture.room, &UserId::Integer(1))
         .await
         .expect("camera should publish before the subscriber is ready");
-    create_transport_session_offer(&fixture.room, &UserId::Integer(2), &fixture.adapter).await;
+    create_transport_session_offer(&fixture.room, &UserId::Integer(2)).await;
     (
         fixture.room,
         fixture.adapter,
@@ -363,12 +351,12 @@ async fn setup_ready_users_with_manager(
         )
         .await
         .expect("test room should be served");
-    let adapter = real_adapter();
+    let adapter = room.media_transport.clone();
     for &raw_user_id in user_ids {
         let (sender, _receiver) = test_sender();
         let user_id = UserId::Integer(raw_user_id);
-        join_user_without_transport_teardown(&room, &adapter, user_id.clone(), sender).await;
-        make_session_ready_with_transport(&room, &user_id, &adapter).await;
+        join_user_without_transport_teardown(&room, user_id.clone(), sender).await;
+        make_session_ready_with_transport(&room, &user_id).await;
     }
     (room, adapter)
 }
@@ -380,7 +368,8 @@ pub(super) async fn setup_ready_users_with_transport_receivers(
     MediaTransport,
     Vec<UserOutboundReceiver>,
 ) {
-    let manager = RoomManager::for_test();
+    let adapter = real_adapter();
+    let manager = RoomManager::for_test(adapter.clone());
     let room = manager
         .serve_room(
             "issuer-a",
@@ -390,14 +379,13 @@ pub(super) async fn setup_ready_users_with_transport_receivers(
         )
         .await
         .expect("test room should be served");
-    let adapter = real_adapter();
     let mut receivers = Vec::with_capacity(user_ids.len());
     for &raw_user_id in user_ids {
         let (sender, receiver) = test_sender();
         receivers.push(receiver);
         let user_id = UserId::Integer(raw_user_id);
-        join_user_without_transport_teardown(&room, &adapter, user_id.clone(), sender).await;
-        make_session_ready_with_transport(&room, &user_id, &adapter).await;
+        join_user_without_transport_teardown(&room, user_id.clone(), sender).await;
+        make_session_ready_with_transport(&room, &user_id).await;
     }
     (room, adapter, receivers)
 }
@@ -429,7 +417,7 @@ impl SourcePolicyScenario {
     ) -> Self {
         let (room, adapter) = setup_ready_users_with_manager(
             user_ids,
-            RoomManager::for_test_with_media_limits(media_limits),
+            RoomManager::for_test_with_media_limits(real_adapter(), media_limits),
         )
         .await;
         Self {
@@ -445,7 +433,7 @@ impl SourcePolicyScenario {
     ) -> Self {
         let (room, adapter) = setup_ready_users_with_manager(
             user_ids,
-            RoomManager::for_test_with_video_adaptation_tuning(tuning),
+            RoomManager::for_test_with_video_adaptation_tuning(real_adapter(), tuning),
         )
         .await;
         Self {
@@ -460,7 +448,7 @@ impl SourcePolicyScenario {
     }
 
     pub(super) async fn publish_audio_and_camera(&self, raw_user_id: i64) {
-        publish_audio_and_camera(&self.room, &UserId::Integer(raw_user_id), &self.adapter).await;
+        publish_audio_and_camera(&self.room, &UserId::Integer(raw_user_id)).await;
     }
 
     pub(super) async fn publish_audio_and_camera_for_users(&self, user_ids: &[i64]) {
@@ -519,7 +507,7 @@ impl SourcePolicyScenario {
     }
 
     pub(super) async fn refresh_policy(&self) {
-        refresh_source_policy(&self.room, &self.adapter).await;
+        refresh_source_policy(&self.room).await;
     }
 
     pub(super) async fn refresh_policy_until_upgrades_settle(&self) {
@@ -541,7 +529,7 @@ impl SourcePolicyScenario {
                 )
             };
             if let Some(tx) = tx {
-                tx.execute(&self.room, &self.adapter).await;
+                tx.execute(&self.room).await;
             }
         }
         self.policy_now
@@ -569,7 +557,6 @@ impl SourcePolicyScenario {
             .update_user_info(
                 user_id,
                 connection_id,
-                &self.adapter,
                 UserInfo {
                     is_deaf: Some(is_deaf),
                     ..UserInfo::default()
@@ -625,7 +612,7 @@ impl SourcePolicyScenario {
         assert!(
             self.room
                 .test_api()
-                .update_subscription(&receiver_user_id, &source_user_id, &intents, &self.adapter)
+                .update_subscription(&receiver_user_id, &source_user_id, &intents)
                 .await
         );
     }
@@ -645,7 +632,7 @@ impl SourcePolicyScenario {
         assert!(
             self.room
                 .test_api()
-                .update_subscription(&receiver_user_id, &source_user_id, &intents, &self.adapter,)
+                .update_subscription(&receiver_user_id, &source_user_id, &intents)
                 .await
         );
     }
@@ -654,14 +641,12 @@ impl SourcePolicyScenario {
 pub(super) async fn try_publish_camera(
     room: &Arc<super::super::Room>,
     user_id: &UserId,
-    media_transport: &MediaTransport,
 ) -> Option<UserStreamId> {
     room.test_api()
         .publish_track(
             user_id,
             TestSourceKind::ScalableVideo,
             test_video_rtp_parameters(),
-            media_transport,
         )
         .await
 }
@@ -669,14 +654,12 @@ pub(super) async fn try_publish_camera(
 pub(super) async fn publish_simulcast_camera(
     room: &Arc<super::super::Room>,
     user_id: &UserId,
-    media_transport: &MediaTransport,
 ) -> UserStreamId {
     publish_track(
         room,
         user_id,
         TestSourceKind::ScalableVideo,
         test_simulcast_video_rtp_parameters(),
-        media_transport,
     )
     .await
 }
@@ -684,32 +667,25 @@ pub(super) async fn publish_simulcast_camera(
 pub(super) async fn publish_three_layer_camera(
     room: &Arc<super::super::Room>,
     user_id: &UserId,
-    media_transport: &MediaTransport,
 ) -> UserStreamId {
     publish_track(
         room,
         user_id,
         TestSourceKind::ScalableVideo,
         sample_three_layer_simulcast_video_rtp_parameters(None),
-        media_transport,
     )
     .await
 }
 
-pub(super) async fn publish_audio_and_camera(
-    room: &Arc<super::super::Room>,
-    user_id: &UserId,
-    media_transport: &MediaTransport,
-) {
+pub(super) async fn publish_audio_and_camera(room: &Arc<super::super::Room>, user_id: &UserId) {
     publish_track(
         room,
         user_id,
         TestSourceKind::AudioDetector,
         test_audio_rtp_parameters(),
-        media_transport,
     )
     .await;
-    publish_simulcast_camera(room, user_id, media_transport).await;
+    publish_simulcast_camera(room, user_id).await;
 }
 
 pub(super) async fn publish_track(
@@ -717,10 +693,9 @@ pub(super) async fn publish_track(
     user_id: &UserId,
     stream_type: TestSourceKind,
     rtp_parameters: MediaStream,
-    media_transport: &MediaTransport,
 ) -> UserStreamId {
     room.test_api()
-        .publish_track(user_id, stream_type, rtp_parameters, media_transport)
+        .publish_track(user_id, stream_type, rtp_parameters)
         .await
         .expect("publication should succeed")
 }

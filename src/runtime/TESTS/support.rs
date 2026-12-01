@@ -164,6 +164,7 @@ impl RuntimeTestBuilder {
         let room_manager = build_room_manager(
             build_room_runtime_policy(&self.config, &media_transport),
             &services,
+            media_transport.clone(),
             self.config.user.room_reservation_ttl,
             self.config.user.departure_grace,
         );

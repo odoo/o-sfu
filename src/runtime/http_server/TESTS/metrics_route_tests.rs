@@ -209,7 +209,7 @@ async fn metrics_route_completes_during_room_mutations() -> TestResult {
             }
             test_state
                 .room_manager
-                .disconnect_users(room.uuid(), &[user_id], &test_state.media_transport)
+                .disconnect_users(room.uuid(), &[user_id])
                 .await;
         }
         for scraper in scrapers {

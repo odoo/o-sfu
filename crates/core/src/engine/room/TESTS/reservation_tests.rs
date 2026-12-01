@@ -26,7 +26,7 @@ use super::{
         directory::{ExpiryReason, RoomDirectory, RoomLifecycle, RoomRemovalPolicy},
         factory::RoomFactory,
     },
-    fixtures::{TEST_ROOM_KEY, test_client_rtp_capabilities},
+    fixtures::{TEST_ROOM_KEY, real_adapter, test_client_rtp_capabilities},
 };
 use crate::RuntimeFeatureFlags;
 
@@ -49,6 +49,7 @@ fn test_factory() -> RoomFactory {
             test_client_rtp_capabilities(),
         ),
         Arc::new(RuntimeMetrics::default()),
+        real_adapter(),
     )
 }
 

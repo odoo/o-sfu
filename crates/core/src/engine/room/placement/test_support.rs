@@ -12,12 +12,12 @@ impl Room {
     }
 }
 
-impl JoinAdmissionTurn<'_> {
+impl JoinAdmissionTurn {
     pub(in crate::engine::room) fn for_test(
         request: JoinUserRequest,
         delays_ms: Vec<Option<u64>>,
         spillover_router_id: RouterId,
-    ) -> JoinAdmissionTurn<'static, impl FnOnce() -> RouterId> {
+    ) -> JoinAdmissionTurn<impl FnOnce() -> RouterId> {
         JoinAdmissionTurn {
             request,
             worker_states: WorkerPlacementSource::Fixed(delays_ms),
@@ -27,7 +27,7 @@ impl JoinAdmissionTurn<'_> {
     }
 }
 
-impl<A: FnOnce() -> RouterId> JoinAdmissionTurn<'_, A> {
+impl<A: FnOnce() -> RouterId> JoinAdmissionTurn<A> {
     pub(in crate::engine::room) fn with_gate(
         mut self,
         gate: Option<Arc<JoinPlacementTestGate>>,

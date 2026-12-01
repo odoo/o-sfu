@@ -23,8 +23,8 @@ use crate::{
     ConnectionId, MediaWorkerId, RoomInstanceId,
     engine::{
         media_transport::{
-            ConsumerActivity, ProducerActivity, SourceActivityRevision, SourceActivityUpdate,
-            TransportAdapterError, TransportMediaId, TransportSessionKey,
+            ConsumerActivity, MediaTransport, ProducerActivity, SourceActivityRevision,
+            SourceActivityUpdate, TransportAdapterError, TransportMediaId, TransportSessionKey,
             test_support::{
                 DebugRouteEntry, test_media_transport, test_media_transport_config,
                 test_media_transport_deps, test_rtc_port_range,
@@ -76,14 +76,6 @@ fn merged_room_transport_plans_allow_explicit_simulation_discard() {
 async fn cancelled_merged_transport_plan_diagnoses_unacknowledged_activity()
 -> Result<(), Box<dyn Error>> {
     let fixture = RouteFixture::new().await?;
-    let room = RoomManager::for_test()
-        .serve_room(
-            "room-transport-obligation",
-            b"room".to_vec().into(),
-            &RoomConfig::default(),
-            Ipv4Addr::LOCALHOST.into(),
-        )
-        .await?;
     for receiver_has_work in [false, true] {
         let source = fixture.route.source().clone();
         let mut receiver = if receiver_has_work {
@@ -98,7 +90,7 @@ async fn cancelled_merged_transport_plan_diagnoses_unacknowledged_activity()
             .pause_first_worker()
             .await
             .ok_or_else(|| io::Error::other("the activity worker should pause"))?;
-        let mut execution = Box::pin(receiver.execute(&room, Some(&fixture.media_transport)));
+        let mut execution = Box::pin(receiver.execute(&fixture.room));
         assert!(futures_util::poll!(execution.as_mut()).is_pending());
         assert!(
             fixture
@@ -138,7 +130,7 @@ fn producer_activity_plan(source: TransportSourceKey) -> RoomTransportPlan {
 async fn cancelled_final_consumer_setup_diagnoses_unfinished_transport_plan()
 -> Result<(), Box<dyn Error>> {
     let media_transport = test_media_transport(1, test_rtc_port_range())?;
-    let room = RoomManager::for_test()
+    let room = RoomManager::for_test(media_transport.clone())
         .serve_room(
             "room-setup-obligation",
             b"room".to_vec().into(),
@@ -155,15 +147,12 @@ async fn cancelled_final_consumer_setup_diagnoses_unfinished_transport_plan()
             .join_user(user_id.clone(), None, UserPermissions::default(), sender)
             .await?;
     }
-    room.test_api()
-        .make_session_ready(&publisher, &media_transport)
-        .await?;
+    room.test_api().make_session_ready(&publisher).await?;
     room.test_api()
         .publish_track(
             &publisher,
             TestSourceKind::ScalableVideo,
             sample_video_rtp_parameters(Some("camera"), 71_000),
-            &media_transport,
         )
         .await
         .ok_or_else(|| io::Error::other("the source should publish before receiver readiness"))?;
@@ -210,7 +199,7 @@ async fn cancelled_final_consumer_setup_diagnoses_unfinished_transport_plan()
         .pause_first_worker()
         .await
         .ok_or_else(|| io::Error::other("the declaration worker should pause"))?;
-    let mut execution = Box::pin(plan.execute(&room, Some(&media_transport)));
+    let mut execution = Box::pin(plan.execute(&room));
     assert!(futures_util::poll!(execution.as_mut()).is_pending());
     // Only the final setup can enqueue work because every preceding phase is empty.
     assert!(
@@ -308,13 +297,11 @@ async fn route_activity_events_survive_transport_failure() -> Result<(), Box<dyn
     );
     routes.receiver_activity(ReceiverRouteActivity::new(target, false));
 
-    routes
-        .execute("room-route-failure", &fixture.media_transport)
-        .await;
+    routes.execute(&fixture.room).await;
 
     assert_user_exact(
         telemetry_event::PUBLICATION_ACTIVITY_CHANGED,
-        "room-route-failure",
+        fixture.room.uuid(),
         "7",
         41,
         99,
@@ -326,7 +313,7 @@ async fn route_activity_events_survive_transport_failure() -> Result<(), Box<dyn
     );
     assert_user_exact(
         telemetry_event::SUBSCRIPTION_ACTIVITY_CHANGED,
-        "room-route-failure",
+        fixture.room.uuid(),
         "8",
         42,
         99,
@@ -342,6 +329,7 @@ async fn route_activity_events_survive_transport_failure() -> Result<(), Box<dyn
 }
 
 struct RouteFixture {
+    room: Arc<Room>,
     media_transport: MediaTransport,
     metrics: Arc<RuntimeMetrics>,
     route: TransportConsumerRoute,
@@ -388,7 +376,16 @@ impl RouteFixture {
             UserStreamId::from("camera"),
             MediaKind::Video,
         );
+        let room = RoomManager::for_test(media_transport.clone())
+            .serve_room(
+                "room-route-effects",
+                b"room".to_vec().into(),
+                &RoomConfig::default(),
+                Ipv4Addr::LOCALHOST.into(),
+            )
+            .await?;
         Ok(Self {
+            room,
             media_transport,
             metrics,
             route,
@@ -399,9 +396,7 @@ impl RouteFixture {
     async fn request_standalone_keyframe(&self) {
         let mut routes = RoomRouteEffects::default();
         routes.keyframe(self.target.clone());
-        routes
-            .execute("room-route-effects", &self.media_transport)
-            .await;
+        routes.execute(&self.room).await;
         assert_eq!(self.metrics.snapshot().rtc_keyframe_requests_forwarded(), 1);
     }
 
@@ -417,9 +412,7 @@ impl RouteFixture {
         );
         routes.receiver_activity(ReceiverRouteActivity::new(self.target.clone(), false));
 
-        routes
-            .execute("room-route-effects", &self.media_transport)
-            .await;
+        routes.execute(&self.room).await;
         self.assert_route_state(0, false).await?;
         Ok(())
     }
@@ -428,9 +421,7 @@ impl RouteFixture {
         let keyframes = self.keyframe_request_count();
         let mut routes = RoomRouteEffects::default();
         routes.setup_activity(self.route.clone(), MediaKind::Video, active);
-        routes
-            .execute("room-route-effects", &self.media_transport)
-            .await;
+        routes.execute(&self.room).await;
 
         assert_eq!(self.keyframe_request_count(), keyframes);
         self.assert_route_state(usize::from(active), active).await

@@ -63,7 +63,7 @@ async fn apply_policy_turns(
             )
             .expect("bandwidth turn should produce a policy update")
         };
-        tx.execute(&scenario.room, &scenario.adapter).await;
+        tx.execute(&scenario.room).await;
         scenario
             .policy_now
             .set(scenario.policy_now.get() + Duration::from_millis(750));
@@ -79,7 +79,6 @@ async fn assert_scalable_video_rid_for_publishers(
     for publisher in publishers {
         assert_subscription_selected_rid(
             &scenario.room,
-            &scenario.adapter,
             receiver,
             &UserId::Integer(publisher),
             TestSourceKind::ScalableVideo,
@@ -91,12 +90,12 @@ async fn assert_scalable_video_rid_for_publishers(
 
 #[tokio::test(flavor = "current_thread")]
 async fn two_party_camera_publish_selects_the_highest_consumer_layer() {
-    let (room, adapter, metrics, mut publisher_rx, mut subscriber_rx) =
+    let (room, _, metrics, mut publisher_rx, mut subscriber_rx) =
         setup_two_ready_users_with_media_metrics().await;
 
     let transitions_before = route_transition_counts(&room);
     let capture = test_tracing::capture().await;
-    publish_simulcast_camera(&room, &UserId::Integer(1), &adapter).await;
+    publish_simulcast_camera(&room, &UserId::Integer(1)).await;
     assert_no_route_change_event(&room, &UserId::Integer(2));
     drop(capture);
     assert_eq!(route_transition_counts(&room), transitions_before);
@@ -108,7 +107,6 @@ async fn two_party_camera_publish_selects_the_highest_consumer_layer() {
     );
     assert_subscription_selected_rid(
         &room,
-        &adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -123,47 +121,33 @@ async fn two_party_camera_publish_selects_the_highest_consumer_layer() {
     )
     .await;
     let keyframes_before = keyframe_request_count(&metrics);
-    refresh_source_policy(&room, &adapter).await;
+    refresh_source_policy(&room).await;
     assert!(keyframe_request_count(&metrics) > keyframes_before);
     assert_subscription_selected_rid(
         &room,
-        &adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
         "hi",
     )
     .await;
-    assert_receiver_bwe_target(
-        &room,
-        &adapter,
-        &UserId::Integer(2),
-        Bitrate::from_kbps(900),
-    )
-    .await;
+    assert_receiver_bwe_target(&room, &UserId::Integer(2), Bitrate::from_kbps(900)).await;
 }
 
 #[tokio::test]
 async fn source_bitrate_cap_limits_or_pauses_consumer_layers() {
-    let (room, adapter, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
-    publish_capped_camera(&room, &adapter, Bitrate::from_kbps(200)).await;
+    let (room, _, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
+    publish_capped_camera(&room, Bitrate::from_kbps(200)).await;
     assert_subscription_selected_rid(
         &room,
-        &adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
         "lo",
     )
     .await;
-    assert_receiver_bwe_target(
-        &room,
-        &adapter,
-        &UserId::Integer(2),
-        Bitrate::from_kbps(150),
-    )
-    .await;
-    let (_, sources) = diagnostics_room_views(&room, &adapter).await;
+    assert_receiver_bwe_target(&room, &UserId::Integer(2), Bitrate::from_kbps(150)).await;
+    let (_, sources) = diagnostics_room_views(&room).await;
     let stream_id = stream_id_for_source(TestSourceKind::ScalableVideo);
     assert!(sources.iter().any(|source| {
         source.owner_user_id == UserId::Integer(1)
@@ -171,23 +155,22 @@ async fn source_bitrate_cap_limits_or_pauses_consumer_layers() {
             && source.video_bitrate_cap_bps == Some(200_000)
     }));
 
-    let (room, adapter, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
-    publish_capped_camera(&room, &adapter, Bitrate::from_kbps(100)).await;
+    let (room, _, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
+    publish_capped_camera(&room, Bitrate::from_kbps(100)).await;
     assert_subscription_policy_pause_reason(
         &room,
-        &adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
         Some(DiagnosticsPolicyPauseReason::SourceBitrateLimit),
     )
     .await;
-    assert_receiver_bwe_target(&room, &adapter, &UserId::Integer(2), Bitrate::zero()).await;
+    assert_receiver_bwe_target(&room, &UserId::Integer(2), Bitrate::zero()).await;
 }
 
 #[tokio::test]
 async fn video_bitrate_cap_admits_video_sources_without_adaptation() {
-    let (room, adapter, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
+    let (room, _, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
     let intent = SourcePublishIntent::new(
         stream_id_for_source(TestSourceKind::ScalableVideo),
         MediaKind::Video,
@@ -198,13 +181,11 @@ async fn video_bitrate_cap_admits_video_sources_without_adaptation() {
             &UserId::Integer(1),
             &intent,
             test_simulcast_video_rtp_parameters(),
-            &adapter,
         )
         .await
         .expect("capped camera publication should succeed");
     assert_subscription_selected_rid(
         &room,
-        &adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -215,7 +196,7 @@ async fn video_bitrate_cap_admits_video_sources_without_adaptation() {
 
 #[tokio::test]
 async fn observed_ridless_source_above_cap_is_paused() {
-    let (room, adapter, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
+    let (room, _, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
     let publisher = UserId::Integer(1);
     let receiver = UserId::Integer(2);
     let intent = SourcePublishIntent::new(
@@ -226,7 +207,7 @@ async fn observed_ridless_source_above_cap_is_paused() {
             .with_video_bitrate_cap(Bitrate::from_kbps(200)),
     );
     room.test_api()
-        .publish_intent(&publisher, &intent, test_video_rtp_parameters(), &adapter)
+        .publish_intent(&publisher, &intent, test_video_rtp_parameters())
         .await
         .expect("capped readable video publication should succeed");
     let source_media = source_media_id(&room, &publisher, TestSourceKind::ReadableVideo).await;
@@ -245,11 +226,10 @@ async fn observed_ridless_source_above_cap_is_paused() {
         )
         .expect("observed cap violation should produce a policy update")
     };
-    tx.execute(&room, &adapter).await;
+    tx.execute(&room).await;
 
     assert_subscription_policy_pause_reason(
         &room,
-        &adapter,
         &receiver,
         &publisher,
         TestSourceKind::ReadableVideo,
@@ -261,8 +241,8 @@ async fn observed_ridless_source_above_cap_is_paused() {
 #[tokio::test]
 async fn source_bitrate_cap_pause_survives_receiver_overload() {
     let scenario = SourcePolicyScenario::with_ready_users(&[1, 2, 3]).await;
-    publish_capped_camera(&scenario.room, &scenario.adapter, Bitrate::from_kbps(100)).await;
-    publish_simulcast_camera(&scenario.room, &UserId::Integer(3), &scenario.adapter).await;
+    publish_capped_camera(&scenario.room, Bitrate::from_kbps(100)).await;
+    publish_simulcast_camera(&scenario.room, &UserId::Integer(3)).await;
 
     let tx = {
         let receiver_user_id = UserId::Integer(2);
@@ -288,11 +268,10 @@ async fn source_bitrate_cap_pause_survives_receiver_overload() {
         )
         .expect("source policy transaction should contain overload work")
     };
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
 
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -303,14 +282,13 @@ async fn source_bitrate_cap_pause_survives_receiver_overload() {
 
 #[tokio::test]
 async fn multiparty_camera_publish_marks_thumbnail_routes_in_diagnostics() {
-    let (room, adapter) = setup_three_ready_users_with_transport().await;
+    let (room, _) = setup_three_ready_users_with_transport().await;
 
-    publish_simulcast_camera(&room, &UserId::Integer(1), &adapter).await;
+    publish_simulcast_camera(&room, &UserId::Integer(1)).await;
 
     for consumer_user_id in [UserId::Integer(2), UserId::Integer(3)] {
         assert_subscription_layout(
             &room,
-            &adapter,
             &consumer_user_id,
             TestSourceKind::ScalableVideo,
             DiagnosticsVideoLayoutRole::VisibleThumbnail,
@@ -320,7 +298,7 @@ async fn multiparty_camera_publish_marks_thumbnail_routes_in_diagnostics() {
     }
 }
 
-async fn publish_capped_camera(room: &Arc<Room>, adapter: &MediaTransport, cap: Bitrate) {
+async fn publish_capped_camera(room: &Arc<Room>, cap: Bitrate) {
     let intent = SourcePublishIntent::new(
         stream_id_for_source(TestSourceKind::ScalableVideo),
         MediaKind::Video,
@@ -333,7 +311,6 @@ async fn publish_capped_camera(room: &Arc<Room>, adapter: &MediaTransport, cap: 
             &UserId::Integer(1),
             &intent,
             test_simulcast_video_rtp_parameters(),
-            adapter,
         )
         .await
         .expect("capped camera publication should succeed");
@@ -341,29 +318,22 @@ async fn publish_capped_camera(room: &Arc<Room>, adapter: &MediaTransport, cap: 
 
 #[tokio::test]
 async fn source_policy_resets_receiver_bwe_target_after_publication_deactivation() {
-    let (room, adapter, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
-    publish_simulcast_camera(&room, &UserId::Integer(1), &adapter).await;
-    assert_receiver_bwe_target(
-        &room,
-        &adapter,
-        &UserId::Integer(2),
-        Bitrate::from_kbps(900),
-    )
-    .await;
+    let (room, _, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
+    publish_simulcast_camera(&room, &UserId::Integer(1)).await;
+    assert_receiver_bwe_target(&room, &UserId::Integer(2), Bitrate::from_kbps(900)).await;
 
     assert!(
         room.test_api()
             .deactivate_publication(
                 &UserId::Integer(1),
-                &stream_id_for_source(TestSourceKind::ScalableVideo),
-                &adapter,
+                &stream_id_for_source(TestSourceKind::ScalableVideo)
             )
             .await
     );
 
     assert_eq!(room.test_api().producer_count().await, 1);
     assert_eq!(room.test_api().consumer_count().await, 1);
-    assert_receiver_bwe_target(&room, &adapter, &UserId::Integer(2), Bitrate::zero()).await;
+    assert_receiver_bwe_target(&room, &UserId::Integer(2), Bitrate::zero()).await;
 }
 
 #[tokio::test]
@@ -375,14 +345,8 @@ async fn source_policy_stale_featured_update_does_not_mark_replacement_user() {
     let tx = source_policy_transaction_from_transport_snapshot(&scenario).await;
 
     let (replacement_tx, _replacement_rx) = test_sender();
-    join_user_without_transport_teardown(
-        &scenario.room,
-        &scenario.adapter,
-        UserId::Integer(1),
-        replacement_tx,
-    )
-    .await;
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    join_user_without_transport_teardown(&scenario.room, UserId::Integer(1), replacement_tx).await;
+    tx.execute(&scenario.room).await;
 
     assert_featured(&scenario, 1, false).await;
 }
@@ -391,7 +355,7 @@ async fn source_policy_stale_featured_update_does_not_mark_replacement_user() {
 async fn source_policy_ignores_receiver_bandwidth_from_replaced_connection() {
     let scenario = SourcePolicyScenario::with_ready_users(&[1, 2]).await;
     let receiver_user_id = UserId::Integer(2);
-    publish_simulcast_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
+    publish_simulcast_camera(&scenario.room, &UserId::Integer(1)).await;
     let old_connection_id = user_connection_id(&scenario.room, &receiver_user_id).await;
     let old_session_key = scenario
         .room
@@ -408,15 +372,10 @@ async fn source_policy_ignores_receiver_bandwidth_from_replaced_connection() {
         .unwrap()
         .video_soft_pause_deadline = Some(Instant::now() + Duration::from_millis(750));
     let (replacement_tx, _replacement_rx) = test_sender();
-    join_user_without_transport_teardown(
-        &scenario.room,
-        &scenario.adapter,
-        receiver_user_id.clone(),
-        replacement_tx,
-    )
-    .await;
+    join_user_without_transport_teardown(&scenario.room, receiver_user_id.clone(), replacement_tx)
+        .await;
     assert_eq!(soft_pause_deadline(&scenario, 2).await, None);
-    make_session_ready_with_transport(&scenario.room, &receiver_user_id, &scenario.adapter).await;
+    make_session_ready_with_transport(&scenario.room, &receiver_user_id).await;
     let receiver_bandwidth_snapshot = ReceiverBandwidthSnapshot {
         per_session: vec![(old_session_key, Bitrate::from_kbps(100))],
     };
@@ -430,9 +389,9 @@ async fn source_policy_ignores_receiver_bandwidth_from_replaced_connection() {
         )
         .expect("source policy transaction should contain current bandwidth work")
     };
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
 
-    let (diagnostics, _) = diagnostics_room_views(&scenario.room, &scenario.adapter).await;
+    let (diagnostics, _) = diagnostics_room_views(&scenario.room).await;
     let subscription = diagnostics
         .iter()
         .find(|view| view.user_id == receiver_user_id)
@@ -463,7 +422,6 @@ async fn active_speaker_camera_policy_selects_the_observed_speaker() {
 
     assert_subscription_selected_rid(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(1),
         &UserId::Integer(2),
         TestSourceKind::ScalableVideo,
@@ -501,7 +459,6 @@ async fn repeated_speaker_sources_count_toward_the_featured_limit() {
         for (publisher, rid) in [(1, "hi"), (3, third_camera_rid)] {
             assert_subscription_selected_rid(
                 &scenario.room,
-                &scenario.adapter,
                 &UserId::Integer(2),
                 &UserId::Integer(publisher),
                 TestSourceKind::ScalableVideo,
@@ -526,7 +483,6 @@ async fn active_speaker_camera_policy_tracks_camera_activity() {
         &owner_id,
         TestSourceKind::AudioDetector,
         test_audio_rtp_parameters(),
-        &scenario.adapter,
     )
     .await;
     let audio_media_id = scenario.audio_media_id(1).await;
@@ -545,12 +501,7 @@ async fn active_speaker_camera_policy_tracks_camera_activity() {
     scenario
         .room
         .test_api()
-        .publish_intent(
-            &owner_id,
-            &camera,
-            test_simulcast_video_rtp_parameters(),
-            &scenario.adapter,
-        )
+        .publish_intent(&owner_id, &camera, test_simulcast_video_rtp_parameters())
         .await
         .expect("camera publication should succeed");
     assert_camera_feature_fanout(&mut observer_rx, &owner_id, true);
@@ -564,8 +515,7 @@ async fn active_speaker_camera_policy_tracks_camera_activity() {
     assert_eq!(
         scenario
             .room
-            .user_operation(&owner_id, connection_id, &scenario.adapter)
-            .deactivate_publication(&pause)
+            .deactivate_publication(&owner_id, connection_id, &pause)
             .await,
         DeactivateIntentOutcome::Deactivated
     );
@@ -575,8 +525,7 @@ async fn active_speaker_camera_policy_tracks_camera_activity() {
     assert!(matches!(
         scenario
             .room
-            .user_operation(&owner_id, connection_id, &scenario.adapter)
-            .start_publish(&camera, true)
+            .start_publish(&owner_id, connection_id, &camera, true)
             .await,
         Ok(PublishIntentOutcome::Activated)
     ));
@@ -608,7 +557,6 @@ async fn active_speaker_camera_policy_prefers_louder_same_observation_speaker() 
 
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -617,7 +565,6 @@ async fn active_speaker_camera_policy_prefers_louder_same_observation_speaker() 
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(3),
         TestSourceKind::ScalableVideo,
@@ -639,7 +586,6 @@ async fn audio_speaker_limit_ignores_foreign_and_inactive_sources() {
             &user_id,
             TestSourceKind::AudioDetector,
             test_audio_rtp_parameters(),
-            &scenario.adapter,
         )
         .await;
     }
@@ -667,7 +613,7 @@ async fn audio_speaker_limit_ignores_foreign_and_inactive_sources() {
         )
         .expect("audio speaker limit should update the overflow route")
     };
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
     scenario
         .mark_active_speakers_with_levels([
             (first_audio_media_id, -20),
@@ -678,7 +624,6 @@ async fn audio_speaker_limit_ignores_foreign_and_inactive_sources() {
 
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
@@ -687,7 +632,6 @@ async fn audio_speaker_limit_ignores_foreign_and_inactive_sources() {
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(3),
         TestSourceKind::AudioDetector,
@@ -701,14 +645,12 @@ async fn audio_speaker_limit_ignores_foreign_and_inactive_sources() {
             .test_api()
             .deactivate_publication(
                 &UserId::Integer(1),
-                &stream_id_for_source(TestSourceKind::AudioDetector),
-                &scenario.adapter,
+                &stream_id_for_source(TestSourceKind::AudioDetector)
             )
             .await
     );
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(3),
         TestSourceKind::AudioDetector,
@@ -734,7 +676,6 @@ async fn audio_speaker_limit_prioritizes_screen_sharers() {
             user_id,
             TestSourceKind::AudioDetector,
             test_audio_rtp_parameters(),
-            &scenario.adapter,
         )
         .await;
     }
@@ -750,7 +691,6 @@ async fn audio_speaker_limit_prioritizes_screen_sharers() {
             &screen_sharer_id,
             &screen_sharing_intent,
             test_video_rtp_parameters(),
-            &scenario.adapter,
         )
         .await
         .expect("screen share publication should succeed");
@@ -777,17 +717,14 @@ async fn audio_speaker_limit_prioritizes_screen_sharers() {
     scenario.refresh_policy().await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &receiver_id,
         &screen_sharer_id,
-        TestSourceKind::AudioDetector,
-        // No pause reason means the subscription remains active and the screen sharer's source is preserved.
+        TestSourceKind::AudioDetector, // No pause reason means the subscription remains active and the screen sharer's source is preserved.
         None,
     )
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &receiver_id,
         &non_screen_sharer_id,
         TestSourceKind::AudioDetector,
@@ -820,7 +757,6 @@ async fn deafening_a_receiver_pauses_its_audio_and_keeps_video() {
     for publisher_user_id in [UserId::Integer(1), UserId::Integer(3)] {
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &UserId::Integer(2),
             &publisher_user_id,
             TestSourceKind::AudioDetector,
@@ -830,7 +766,6 @@ async fn deafening_a_receiver_pauses_its_audio_and_keeps_video() {
     }
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(3),
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
@@ -840,7 +775,6 @@ async fn deafening_a_receiver_pauses_its_audio_and_keeps_video() {
     // A receiver-side audio decision must not touch video delivery.
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -871,7 +805,6 @@ async fn undeafening_restores_audio_on_the_negotiated_route() {
     );
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
@@ -893,7 +826,6 @@ async fn undeafening_recomputes_the_audio_speaker_limit() {
             &user_id,
             TestSourceKind::AudioDetector,
             test_audio_rtp_parameters(),
-            &scenario.adapter,
         )
         .await;
     }
@@ -909,7 +841,6 @@ async fn undeafening_recomputes_the_audio_speaker_limit() {
     for publisher_user_id in [UserId::Integer(1), UserId::Integer(3)] {
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &UserId::Integer(2),
             &publisher_user_id,
             TestSourceKind::AudioDetector,
@@ -933,7 +864,6 @@ async fn undeafening_recomputes_the_audio_speaker_limit() {
     );
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
@@ -942,7 +872,6 @@ async fn undeafening_recomputes_the_audio_speaker_limit() {
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(3),
         TestSourceKind::AudioDetector,
@@ -969,7 +898,6 @@ async fn audio_published_while_the_receiver_is_deaf_starts_paused() {
     );
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
@@ -1007,7 +935,6 @@ async fn resubscribing_while_deaf_keeps_transport_and_diagnostics_agreed() {
     );
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
@@ -1023,7 +950,6 @@ async fn resubscribing_while_deaf_keeps_transport_and_diagnostics_agreed() {
     );
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
@@ -1055,7 +981,6 @@ async fn a_deaf_receiver_keeps_its_video_subscription_deliverable() {
     );
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -1082,7 +1007,6 @@ async fn deafening_releases_the_receivers_audio_budget_reserve() {
             &user_id,
             TestSourceKind::AudioDetector,
             test_audio_rtp_parameters(),
-            &scenario.adapter,
         )
         .await;
     }
@@ -1096,35 +1020,17 @@ async fn deafening_releases_the_receivers_audio_budget_reserve() {
     // Receiver 2 has no video, so its whole BWE demand is the audio reserve for
     // the two admitted speakers it consumes.
     let receiver_user_id = UserId::Integer(2);
-    assert_receiver_bwe_target(
-        &scenario.room,
-        &scenario.adapter,
-        &receiver_user_id,
-        Bitrate::from_kbps(80),
-    )
-    .await;
+    assert_receiver_bwe_target(&scenario.room, &receiver_user_id, Bitrate::from_kbps(80)).await;
 
     scenario.set_deaf(2, true).await;
 
     // A deafened receiver consumes no audio, so it must stop reserving video
     // budget for audio it will never get.
-    assert_receiver_bwe_target(
-        &scenario.room,
-        &scenario.adapter,
-        &receiver_user_id,
-        Bitrate::zero(),
-    )
-    .await;
+    assert_receiver_bwe_target(&scenario.room, &receiver_user_id, Bitrate::zero()).await;
 
     scenario.set_deaf(2, false).await;
 
-    assert_receiver_bwe_target(
-        &scenario.room,
-        &scenario.adapter,
-        &receiver_user_id,
-        Bitrate::from_kbps(80),
-    )
-    .await;
+    assert_receiver_bwe_target(&scenario.room, &receiver_user_id, Bitrate::from_kbps(80)).await;
 }
 
 #[tokio::test]
@@ -1187,7 +1093,6 @@ async fn each_deafen_toggle_moves_audio_delivery() {
         );
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &receiver_user_id,
             &UserId::Integer(1),
             TestSourceKind::AudioDetector,
@@ -1215,7 +1120,6 @@ async fn deafen_from_a_stale_connection_keeps_audio_flowing() {
     );
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &receiver_user_id,
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
@@ -1286,11 +1190,10 @@ async fn per_receiver_audio_reserve_excludes_own_and_counts_only_consumed_audio(
         )
         .expect("policy pass should produce budget updates")
     };
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
 
     assert_subscription_selected_video_budget(
         &scenario.room,
-        &scenario.adapter,
         &receiver_user_id,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -1300,13 +1203,7 @@ async fn per_receiver_audio_reserve_excludes_own_and_counts_only_consumed_audio(
 
     // Eventual admitted demand includes both 900 kbps sources. The
     // desired bitrate must cover that 1.8 Mbps plus the 80 kbps audio reserve.
-    assert_receiver_bwe_target(
-        &scenario.room,
-        &scenario.adapter,
-        &receiver_user_id,
-        Bitrate::from_kbps(1_880),
-    )
-    .await;
+    assert_receiver_bwe_target(&scenario.room, &receiver_user_id, Bitrate::from_kbps(1_880)).await;
 }
 
 #[tokio::test]
@@ -1330,7 +1227,6 @@ async fn audio_only_receiver_reports_its_audio_reserve_as_bwe_demand() {
             &user_id,
             TestSourceKind::AudioDetector,
             test_audio_rtp_parameters(),
-            &scenario.adapter,
         )
         .await;
     }
@@ -1355,17 +1251,11 @@ async fn audio_only_receiver_reports_its_audio_reserve_as_bwe_demand() {
         )
         .expect("audio-only receiver should still report BWE demand")
     };
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
 
     // User 2 consumes admitted audio from users 1 and 3 and has no video, so its
     // desired bitrate is the audio reserve alone (2 * 40 kbps) rather than zero.
-    assert_receiver_bwe_target(
-        &scenario.room,
-        &scenario.adapter,
-        &UserId::Integer(2),
-        Bitrate::from_kbps(80),
-    )
-    .await;
+    assert_receiver_bwe_target(&scenario.room, &UserId::Integer(2), Bitrate::from_kbps(80)).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1384,7 +1274,7 @@ async fn overload_steps_thumbnail_down_one_layer_and_keeps_it_deliverable() {
     let scenario = SourcePolicyScenario::with_ready_users_and_tuning(&[1, 2], tuning).await;
     // Three layers (lo=150, mid=450, hi=900 kbps) so one down-step lands on the
     // middle layer rather than the cheapest.
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(1)).await;
 
     // Receiver user 2 has 500 kbps: the top layer (900) is over budget but one
     // step down to the middle layer (450) fits, so the loop stops there.
@@ -1417,13 +1307,12 @@ async fn overload_steps_thumbnail_down_one_layer_and_keeps_it_deliverable() {
     )
     .await;
     let capture = test_tracing::capture().await;
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
 
     // The route survives at the middle layer and stays deliverable (no pause),
     // rather than being dropped to the cheapest layer or paused.
     assert_subscription_selected_rid(
         &scenario.room,
-        &scenario.adapter,
         &receiver_user_id,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -1432,7 +1321,6 @@ async fn overload_steps_thumbnail_down_one_layer_and_keeps_it_deliverable() {
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &receiver_user_id,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -1480,8 +1368,8 @@ async fn aggregate_pressure_uses_intermediate_quality_before_pausing_thumbnails(
         let scenario = SourcePolicyScenario::three_ready_users().await;
         let publisher = UserId::Integer(1);
         let receiver = UserId::Integer(2);
-        publish_three_layer_camera(&scenario.room, &publisher, &scenario.adapter).await;
-        publish_simulcast_camera(&scenario.room, &UserId::Integer(3), &scenario.adapter).await;
+        publish_three_layer_camera(&scenario.room, &publisher).await;
+        publish_simulcast_camera(&scenario.room, &UserId::Integer(3)).await;
         if let Some(layout) = layout {
             scenario.set_scalable_video_layout(2, 1, layout).await;
         } else {
@@ -1490,7 +1378,6 @@ async fn aggregate_pressure_uses_intermediate_quality_before_pausing_thumbnails(
                 &publisher,
                 TestSourceKind::AudioDetector,
                 test_audio_rtp_parameters(),
-                &scenario.adapter,
             )
             .await;
             scenario
@@ -1516,17 +1403,11 @@ async fn aggregate_pressure_uses_intermediate_quality_before_pausing_thumbnails(
         assert_scalable_video_rid_for_publishers(&scenario, &receiver, [1], "mid").await;
         assert_scalable_video_rid_for_publishers(&scenario, &receiver, [3], "lo").await;
         assert_eq!(
-            receiver_selected_video_bitrate(&scenario.room, &scenario.adapter, &receiver).await,
+            receiver_selected_video_bitrate(&scenario.room, &receiver).await,
             Bitrate::from_kbps(600)
         );
         assert_eq!(soft_pause_deadline(&scenario, 2).await, None);
-        assert_receiver_bwe_target(
-            &scenario.room,
-            &scenario.adapter,
-            &receiver,
-            Bitrate::from_kbps(1_800),
-        )
-        .await;
+        assert_receiver_bwe_target(&scenario.room, &receiver, Bitrate::from_kbps(1_800)).await;
 
         let pressure = bandwidth_for(&scenario, 2, 550).await;
         policy_at(&scenario, &speakers, &pressure, now).await;
@@ -1545,7 +1426,6 @@ async fn aggregate_pressure_uses_intermediate_quality_before_pausing_thumbnails(
         assert_scalable_video_rid_for_publishers(&scenario, &receiver, [1], "mid").await;
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &receiver,
             &UserId::Integer(3),
             TestSourceKind::ScalableVideo,
@@ -1583,10 +1463,9 @@ async fn aggregate_pressure_preserves_pinned_quality_without_an_intermediate_bit
             &UserId::Integer(1),
             TestSourceKind::ScalableVideo,
             parameters,
-            &scenario.adapter,
         )
         .await;
-        publish_simulcast_camera(&scenario.room, &UserId::Integer(3), &scenario.adapter).await;
+        publish_simulcast_camera(&scenario.room, &UserId::Integer(3)).await;
         scenario
             .set_scalable_video_layout(2, 1, VideoLayoutIntent::Pinned)
             .await;
@@ -1606,7 +1485,6 @@ async fn aggregate_pressure_preserves_pinned_quality_without_an_intermediate_bit
         }
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &UserId::Integer(2),
             &UserId::Integer(3),
             TestSourceKind::ScalableVideo,
@@ -1626,7 +1504,6 @@ async fn pinned_video_without_a_ladder_keeps_the_soft_pause_dwell() {
         &publisher,
         TestSourceKind::ScalableVideo,
         test_video_rtp_parameters(),
-        &scenario.adapter,
     )
     .await;
     scenario
@@ -1652,12 +1529,11 @@ async fn pinned_video_without_a_ladder_keeps_the_soft_pause_dwell() {
             )
         };
         if let Some(tx) = tx {
-            tx.execute(&scenario.room, &scenario.adapter).await;
+            tx.execute(&scenario.room).await;
         }
         if elapsed >= 750 {
             assert_subscription_policy_pause_reason(
                 &scenario.room,
-                &scenario.adapter,
                 &receiver,
                 &publisher,
                 TestSourceKind::ScalableVideo,
@@ -1682,7 +1558,7 @@ async fn inactive_route_does_not_report_an_in_flight_degradation() {
     let scenario = SourcePolicyScenario::with_ready_users_and_tuning(&[1, 2], tuning).await;
     let publisher = UserId::Integer(1);
     let receiver = UserId::Integer(2);
-    publish_three_layer_camera(&scenario.room, &publisher, &scenario.adapter).await;
+    publish_three_layer_camera(&scenario.room, &publisher).await;
     let connection_id = user_connection_id(&scenario.room, &receiver).await;
     let session_key = scenario
         .room
@@ -1707,7 +1583,7 @@ async fn inactive_route_does_not_report_an_in_flight_degradation() {
     let transitions_before = route_transition_counts(&scenario.room);
     let capture = test_tracing::capture().await;
 
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
 
     assert_no_route_change_event(&scenario.room, &receiver);
     drop(capture);
@@ -1736,8 +1612,8 @@ async fn overload_steps_hidden_route_before_visible_thumbnail() {
     )
     .expect("valid tuning should build");
     let scenario = SourcePolicyScenario::with_ready_users_and_tuning(&[1, 2, 3], tuning).await;
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(3), &scenario.adapter).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(1)).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(3)).await;
     scenario
         .set_scalable_video_layout(2, 1, VideoLayoutIntent::Hidden)
         .await;
@@ -1755,11 +1631,10 @@ async fn overload_steps_hidden_route_before_visible_thumbnail() {
         plan_policy(&state, &[], &bandwidth, scenario.policy_now.get())
             .expect("overload should step the hidden route down")
     };
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
 
     assert_subscription_selected_rid(
         &scenario.room,
-        &scenario.adapter,
         &receiver,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -1768,7 +1643,6 @@ async fn overload_steps_hidden_route_before_visible_thumbnail() {
     .await;
     assert_subscription_selected_rid(
         &scenario.room,
-        &scenario.adapter,
         &receiver,
         &UserId::Integer(3),
         TestSourceKind::ScalableVideo,
@@ -1789,8 +1663,8 @@ async fn rejected_route_control_reconciles_sibling_budget_to_committed_selection
     )
     .expect("valid tuning should build");
     let scenario = SourcePolicyScenario::with_ready_users_and_tuning(&[1, 2, 3], tuning).await;
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(3), &scenario.adapter).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(1)).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(3)).await;
     scenario
         .set_scalable_video_layout(2, 1, VideoLayoutIntent::Hidden)
         .await;
@@ -1834,7 +1708,7 @@ async fn rejected_route_control_reconciles_sibling_budget_to_committed_selection
     let transitions_before = route_transition_counts(&scenario.room);
     let capture = test_tracing::capture().await;
 
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
 
     assert_scalable_video_rid_for_publishers(&scenario, &receiver, [1], "hi").await;
     assert_scalable_video_rid_for_publishers(&scenario, &receiver, [3], "mid").await;
@@ -1902,7 +1776,6 @@ async fn video_download_limit_pauses_lowest_ranked_receiver_routes() {
 
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -1911,7 +1784,6 @@ async fn video_download_limit_pauses_lowest_ranked_receiver_routes() {
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(3),
         TestSourceKind::ScalableVideo,
@@ -1948,7 +1820,6 @@ async fn video_download_limit_pauses_every_route_beyond_the_limit() {
     for owner in [1, 3] {
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &UserId::Integer(2),
             &UserId::Integer(owner),
             TestSourceKind::ScalableVideo,
@@ -1958,7 +1829,6 @@ async fn video_download_limit_pauses_every_route_beyond_the_limit() {
     }
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(4),
         TestSourceKind::ScalableVideo,
@@ -1966,9 +1836,8 @@ async fn video_download_limit_pauses_every_route_beyond_the_limit() {
     )
     .await;
     let receiver = UserId::Integer(2);
-    let selected_video =
-        receiver_selected_video_bitrate(&scenario.room, &scenario.adapter, &receiver).await;
-    assert_receiver_bwe_target(&scenario.room, &scenario.adapter, &receiver, selected_video).await;
+    let selected_video = receiver_selected_video_bitrate(&scenario.room, &receiver).await;
+    assert_receiver_bwe_target(&scenario.room, &receiver, selected_video).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -2012,7 +1881,6 @@ async fn replacing_a_pause_reason_is_not_a_new_pause_transition() {
     assert_eq!(route_transition_counts(&scenario.room), transitions_before);
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &receiver,
         &publisher,
         TestSourceKind::ScalableVideo,
@@ -2024,7 +1892,7 @@ async fn replacing_a_pause_reason_is_not_a_new_pause_transition() {
 #[tokio::test(flavor = "current_thread")]
 async fn constrained_bandwidth_pauses_then_recovers_and_upgrades_a_pinned_route() {
     let scenario = SourcePolicyScenario::three_ready_users().await;
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(1)).await;
     scenario.subscribe_scalable_video(3, 1, false).await;
     scenario
         .set_scalable_video_layout(2, 1, VideoLayoutIntent::Pinned)
@@ -2060,8 +1928,8 @@ async fn constrained_bandwidth_pauses_then_recovers_and_upgrades_a_pinned_route(
 #[tokio::test]
 async fn constrained_bandwidth_preserves_demand_for_two_paused_routes() {
     let scenario = SourcePolicyScenario::three_ready_users().await;
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(3), &scenario.adapter).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(1)).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(3)).await;
     // Seed high layers explicitly because offer-only transports cannot report BWE.
     let initial_bandwidth = bandwidth_for(&scenario, 2, 10_000).await;
     apply_policy_turns(&scenario, &initial_bandwidth, 2).await;
@@ -2092,7 +1960,6 @@ async fn constrained_bandwidth_preserves_demand_for_two_paused_routes() {
     for publisher in [UserId::Integer(1), UserId::Integer(3)] {
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &receiver,
             &publisher,
             TestSourceKind::ScalableVideo,
@@ -2101,16 +1968,10 @@ async fn constrained_bandwidth_preserves_demand_for_two_paused_routes() {
         .await;
     }
     assert_eq!(
-        receiver_selected_video_bitrate(&scenario.room, &scenario.adapter, &receiver).await,
+        receiver_selected_video_bitrate(&scenario.room, &receiver).await,
         Bitrate::zero()
     );
-    assert_receiver_bwe_target(
-        &scenario.room,
-        &scenario.adapter,
-        &receiver,
-        Bitrate::from_kbps(1_800),
-    )
-    .await;
+    assert_receiver_bwe_target(&scenario.room, &receiver, Bitrate::from_kbps(1_800)).await;
     assert_eq!(
         active_destination_receivers(&scenario.adapter, [first_source_media]).await,
         vec![UserId::Integer(3)]
@@ -2126,13 +1987,7 @@ async fn constrained_bandwidth_preserves_demand_for_two_paused_routes() {
     apply_policy_turns(&scenario, &recovered_bandwidth, 2).await;
 
     assert_scalable_video_rid_for_publishers(&scenario, &receiver, [1, 3], "lo").await;
-    assert_receiver_bwe_target(
-        &scenario.room,
-        &scenario.adapter,
-        &receiver,
-        Bitrate::from_kbps(1_800),
-    )
-    .await;
+    assert_receiver_bwe_target(&scenario.room, &receiver, Bitrate::from_kbps(1_800)).await;
     assert_eq!(
         active_destination_receivers(&scenario.adapter, [first_source_media]).await,
         vec![UserId::Integer(2), UserId::Integer(3)]
@@ -2145,7 +2000,7 @@ async fn constrained_bandwidth_preserves_demand_for_two_paused_routes() {
 
 #[tokio::test]
 async fn zero_budget_pauses_observed_ridless_readable_video() {
-    let (room, adapter, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
+    let (room, _, _publisher_rx, _subscriber_rx) = setup_two_ready_users().await;
     let publisher = UserId::Integer(1);
     let receiver = UserId::Integer(2);
     publish_track(
@@ -2153,7 +2008,6 @@ async fn zero_budget_pauses_observed_ridless_readable_video() {
         &publisher,
         TestSourceKind::ReadableVideo,
         test_video_rtp_parameters(),
-        &adapter,
     )
     .await;
     let source_media = source_media_id(&room, &publisher, TestSourceKind::ReadableVideo).await;
@@ -2179,12 +2033,11 @@ async fn zero_budget_pauses_observed_ridless_readable_video() {
             )
             .expect("observed source bitrate should produce a budget update")
         };
-        tx.execute(&room, &adapter).await;
+        tx.execute(&room).await;
     }
 
     assert_subscription_policy_pause_reason(
         &room,
-        &adapter,
         &receiver,
         &publisher,
         TestSourceKind::ReadableVideo,
@@ -2203,7 +2056,6 @@ async fn rejected_ridless_pause_preserves_observed_committed_bitrate() {
         &publisher,
         TestSourceKind::ReadableVideo,
         test_video_rtp_parameters(),
-        &scenario.adapter,
     )
     .await;
     // Reset delivery before measuring the explicit pressure dwell.
@@ -2239,7 +2091,7 @@ async fn rejected_ridless_pause_preserves_observed_committed_bitrate() {
         )
         .expect("pressure observation should produce a policy update")
     };
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
     scenario
         .policy_now
         .set(scenario.policy_now.get() + Duration::from_millis(750));
@@ -2261,11 +2113,10 @@ async fn rejected_ridless_pause_preserves_observed_committed_bitrate() {
     let transitions_before = route_transition_counts(&scenario.room);
     let capture = test_tracing::capture().await;
 
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
 
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &receiver,
         &publisher,
         TestSourceKind::ReadableVideo,
@@ -2301,7 +2152,6 @@ async fn pinned_camera_layout_overrides_active_speaker_bias_for_that_receiver() 
 
     assert_subscription_layout(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         TestSourceKind::ScalableVideo,
         DiagnosticsVideoLayoutRole::Pinned,
@@ -2312,14 +2162,13 @@ async fn pinned_camera_layout_overrides_active_speaker_bias_for_that_receiver() 
 
 #[tokio::test]
 async fn screen_share_layout_uses_screen_specific_priority_in_diagnostics() {
-    let (room, adapter, mut publisher_rx, mut subscriber_rx) = setup_two_ready_users().await;
+    let (room, _, mut publisher_rx, mut subscriber_rx) = setup_two_ready_users().await;
 
     publish_track(
         &room,
         &UserId::Integer(1),
         TestSourceKind::ReadableVideo,
         test_video_rtp_parameters(),
-        &adapter,
     )
     .await;
     drain_outbound(&mut publisher_rx);
@@ -2327,7 +2176,6 @@ async fn screen_share_layout_uses_screen_specific_priority_in_diagnostics() {
 
     assert_subscription_layout(
         &room,
-        &adapter,
         &UserId::Integer(2),
         TestSourceKind::ReadableVideo,
         DiagnosticsVideoLayoutRole::ReadableDetail,
@@ -2352,14 +2200,8 @@ async fn source_policy_replaced_route_does_not_commit_stale_selector_update() {
         plan_policy(&state, &[], &bandwidth, scenario.policy_now.get()).unwrap()
     };
     let (replacement_tx, _replacement_rx) = test_sender();
-    join_user_without_transport_teardown(
-        &scenario.room,
-        &scenario.adapter,
-        receiver.clone(),
-        replacement_tx,
-    )
-    .await;
-    make_session_ready_with_transport(&scenario.room, &receiver, &scenario.adapter).await;
+    join_user_without_transport_teardown(&scenario.room, receiver.clone(), replacement_tx).await;
+    make_session_ready_with_transport(&scenario.room, &receiver).await;
     let replacement_selection = {
         let state = scenario.room.state.read().await;
         state
@@ -2370,7 +2212,7 @@ async fn source_policy_replaced_route_does_not_commit_stale_selector_update() {
     let transitions_before = route_transition_counts(&scenario.room);
     let selection_updates_before = source_selection_update_count(&scenario.room, "encoding");
     let capture = test_tracing::capture().await;
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
     assert_no_route_change_event(&scenario.room, &receiver);
     drop(capture);
     assert_eq!(route_transition_counts(&scenario.room), transitions_before);
@@ -2385,7 +2227,7 @@ async fn source_policy_replaced_route_does_not_commit_stale_selector_update() {
             .source_selection_for_test(&receiver, third_camera_source_id)
     };
     assert_eq!(current_selection, Some(replacement_selection));
-    pressure_tx.execute(&scenario.room, &scenario.adapter).await;
+    pressure_tx.execute(&scenario.room).await;
     assert_eq!(soft_pause_deadline(&scenario, 2).await, None);
 }
 
@@ -2411,7 +2253,7 @@ async fn source_policy_rejected_transport_gate_does_not_commit_selector_update()
     let transitions_before = route_transition_counts(&scenario.room);
     let selection_updates_before = source_selection_update_count(&scenario.room, "encoding");
     let capture = test_tracing::capture().await;
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
     assert_no_route_change_event(&scenario.room, &UserId::Integer(2));
     drop(capture);
     assert_eq!(route_transition_counts(&scenario.room), transitions_before);
@@ -2422,7 +2264,6 @@ async fn source_policy_rejected_transport_gate_does_not_commit_selector_update()
 
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(3),
         TestSourceKind::ScalableVideo,
@@ -2437,7 +2278,6 @@ async fn third_camera_policy_transaction(
     let third_audio_media_id = scenario.audio_media_id(3).await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(3),
         TestSourceKind::ScalableVideo,
@@ -2637,17 +2477,10 @@ async fn assert_budget_pause(
 ) -> RouteTransitionCounts {
     let capture = test_tracing::capture().await;
     apply_policy_turns(scenario, &route.bandwidth(100), 1).await;
-    assert_receiver_bwe_target(
-        &scenario.room,
-        &scenario.adapter,
-        &route.receiver,
-        Bitrate::from_kbps(900),
-    )
-    .await;
+    assert_receiver_bwe_target(&scenario.room, &route.receiver, Bitrate::from_kbps(900)).await;
     assert!(policy_updates.take_pending_updates().is_empty());
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &route.receiver,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -2799,13 +2632,7 @@ async fn assert_upgrade_is_not_degradation(
         route_transition_counts(&scenario.room),
         expected_transitions
     );
-    assert_receiver_bwe_target(
-        &scenario.room,
-        &scenario.adapter,
-        &route.receiver,
-        Bitrate::from_kbps(900),
-    )
-    .await;
+    assert_receiver_bwe_target(&scenario.room, &route.receiver, Bitrate::from_kbps(900)).await;
 }
 
 fn assert_no_route_change_event(room: &Room, receiver: &UserId) {
@@ -2827,7 +2654,7 @@ async fn assert_receiver_video_allocation(
     active_route_count: usize,
     selected_video_bitrate: Bitrate,
 ) {
-    let (users, _) = diagnostics_room_views(&scenario.room, &scenario.adapter).await;
+    let (users, _) = diagnostics_room_views(&scenario.room).await;
     let stream_id = stream_id_for_source(stream_type);
     let subscriptions = users
         .iter()
@@ -2878,7 +2705,7 @@ async fn assert_route_change_event(
     source_media_id: TransportMediaId,
     expected: ExpectedRouteChange<'_>,
 ) {
-    let (users, _) = diagnostics_room_views(&scenario.room, &scenario.adapter).await;
+    let (users, _) = diagnostics_room_views(&scenario.room).await;
     let stream_id = stream_id_for_source(TestSourceKind::ScalableVideo);
     let subscription = users
         .iter()
@@ -2957,7 +2784,7 @@ async fn policy_at(
         )
     };
     if let Some(tx) = tx {
-        tx.execute(&scenario.room, &scenario.adapter).await;
+        tx.execute(&scenario.room).await;
     }
 }
 
@@ -3026,7 +2853,6 @@ async fn continuous_pressure_downsteps_then_pauses_the_current_victim_at_750_ms(
     for publisher in [1, 3] {
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &receiver,
             &UserId::Integer(publisher),
             TestSourceKind::ScalableVideo,
@@ -3043,7 +2869,6 @@ async fn continuous_pressure_downsteps_then_pauses_the_current_victim_at_750_ms(
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &receiver,
         &UserId::Integer(1),
         TestSourceKind::ScalableVideo,
@@ -3052,7 +2877,6 @@ async fn continuous_pressure_downsteps_then_pauses_the_current_victim_at_750_ms(
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &receiver,
         &UserId::Integer(3),
         TestSourceKind::ScalableVideo,
@@ -3090,7 +2914,7 @@ async fn pressure_at_unchanged_floors_arms_and_recovery_restarts_the_full_dwell(
         selection_updates
     );
     assert_eq!(route_transition_counts(&scenario.room), transitions);
-    let (views, _) = diagnostics_room_views(&scenario.room, &scenario.adapter).await;
+    let (views, _) = diagnostics_room_views(&scenario.room).await;
     let receiver = views
         .iter()
         .find(|view| view.user_id == UserId::Integer(2))
@@ -3123,7 +2947,6 @@ async fn pressure_at_unchanged_floors_arms_and_recovery_restarts_the_full_dwell(
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(3),
         TestSourceKind::ScalableVideo,
@@ -3139,7 +2962,6 @@ async fn pressure_at_unchanged_floors_arms_and_recovery_restarts_the_full_dwell(
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &UserId::Integer(2),
         &UserId::Integer(3),
         TestSourceKind::ScalableVideo,
@@ -3151,7 +2973,7 @@ async fn pressure_at_unchanged_floors_arms_and_recovery_restarts_the_full_dwell(
 #[tokio::test]
 async fn exact_upgrade_target_restarts_and_aggregate_fit_cancels_it() {
     let scenario = SourcePolicyScenario::three_ready_users().await;
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(1)).await;
     scenario.subscribe_scalable_video(3, 1, false).await;
     scenario
         .set_scalable_video_layout(2, 1, VideoLayoutIntent::Pinned)
@@ -3161,7 +2983,7 @@ async fn exact_upgrade_target_restarts_and_aggregate_fit_cancels_it() {
     policy_at(&scenario, &[], &bandwidth_for(&scenario, 2, 150).await, now).await;
     assert_scalable_video_rid_for_publishers(&scenario, &receiver, [1], "lo").await;
     policy_at(&scenario, &[], &bandwidth_for(&scenario, 2, 450).await, now).await;
-    let (views, _) = diagnostics_room_views(&scenario.room, &scenario.adapter).await;
+    let (views, _) = diagnostics_room_views(&scenario.room).await;
     let receiver_view = views.iter().find(|view| view.user_id == receiver).unwrap();
     let camera = receiver_view
         .subscriptions
@@ -3218,7 +3040,7 @@ async fn exact_upgrade_target_restarts_and_aggregate_fit_cancels_it() {
 
     // A two-party target always asks for hi, but fitting returns mid at 500 kbps.
     let fitted = SourcePolicyScenario::with_ready_users(&[1, 2]).await;
-    publish_three_layer_camera(&fitted.room, &UserId::Integer(1), &fitted.adapter).await;
+    publish_three_layer_camera(&fitted.room, &UserId::Integer(1)).await;
     let bandwidth = bandwidth_for(&fitted, 2, 500).await;
     for elapsed in [0, 749, 750, 1500] {
         policy_at(
@@ -3250,7 +3072,6 @@ async fn readable_detail_holds_high_quality_until_pause_and_resume_expire() {
         &publisher,
         TestSourceKind::ReadableVideo,
         test_simulcast_video_rtp_parameters(),
-        &scenario.adapter,
     )
     .await;
     let now = scenario.policy_now.get().max(Instant::now());
@@ -3265,7 +3086,6 @@ async fn readable_detail_holds_high_quality_until_pause_and_resume_expire() {
         .await;
         assert_subscription_selected_rid(
             &scenario.room,
-            &scenario.adapter,
             &receiver,
             &publisher,
             TestSourceKind::ReadableVideo,
@@ -3274,7 +3094,6 @@ async fn readable_detail_holds_high_quality_until_pause_and_resume_expire() {
         .await;
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &receiver,
             &publisher,
             TestSourceKind::ReadableVideo,
@@ -3294,7 +3113,6 @@ async fn readable_detail_holds_high_quality_until_pause_and_resume_expire() {
         .await;
         assert_subscription_policy_pause_reason(
             &scenario.room,
-            &scenario.adapter,
             &receiver,
             &publisher,
             TestSourceKind::ReadableVideo,
@@ -3311,7 +3129,6 @@ async fn readable_detail_holds_high_quality_until_pause_and_resume_expire() {
     .await;
     assert_subscription_selected_rid(
         &scenario.room,
-        &scenario.adapter,
         &receiver,
         &publisher,
         TestSourceKind::ReadableVideo,
@@ -3320,7 +3137,6 @@ async fn readable_detail_holds_high_quality_until_pause_and_resume_expire() {
     .await;
     assert_subscription_policy_pause_reason(
         &scenario.room,
-        &scenario.adapter,
         &receiver,
         &publisher,
         TestSourceKind::ReadableVideo,
@@ -3332,7 +3148,7 @@ async fn readable_detail_holds_high_quality_until_pause_and_resume_expire() {
 #[tokio::test]
 async fn rejected_receiver_controls_do_not_block_another_receivers_deadline() {
     let scenario = SourcePolicyScenario::three_ready_users().await;
-    publish_three_layer_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
+    publish_three_layer_camera(&scenario.room, &UserId::Integer(1)).await;
     // Both routes must start high so pressure requires transport selector controls.
     let mut initial_bandwidth = bandwidth_for(&scenario, 2, 10_000).await;
     initial_bandwidth
@@ -3356,7 +3172,7 @@ async fn rejected_receiver_controls_do_not_block_another_receivers_deadline() {
         .unwrap()
     };
     remove_consumer_transport(&scenario, 1).await;
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
     assert_eq!(soft_pause_deadline(&scenario, 2).await, None);
     assert_eq!(
         soft_pause_deadline(&scenario, 3).await,
@@ -3407,7 +3223,7 @@ async fn remove_consumer_transport(scenario: &SourcePolicyScenario, publisher: i
 async fn rejected_controls_cancel_interrupted_upgrades_but_preserve_due_eligibility() {
     for interrupt in [false, true] {
         let scenario = SourcePolicyScenario::three_ready_users().await;
-        publish_three_layer_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
+        publish_three_layer_camera(&scenario.room, &UserId::Integer(1)).await;
         scenario.subscribe_scalable_video(3, 1, false).await;
         scenario
             .set_scalable_video_layout(2, 1, VideoLayoutIntent::Pinned)
@@ -3440,7 +3256,7 @@ async fn rejected_controls_cancel_interrupted_upgrades_but_preserve_due_eligibil
         remove_consumer_transport(&scenario, 1).await;
         let subscription = scenario.adapter.source_policy_subscription();
         let _ = subscription.take_pending_updates();
-        tx.execute(&scenario.room, &scenario.adapter).await;
+        tx.execute(&scenario.room).await;
         if interrupt {
             assert!(route_upgrade(&scenario, 1).await.is_none());
             policy_at(&scenario, &[], &high, now + Duration::from_millis(800)).await;
@@ -3479,19 +3295,9 @@ async fn a_rejected_sibling_pause_cannot_extend_upgrade_eligibility() {
         // One legacy ladder keeps aggregate pressure while its pinned route
         // upgrades. Two intermediate rungs would fit and cancel the pause.
         if publisher == 1 {
-            publish_simulcast_camera(
-                &scenario.room,
-                &UserId::Integer(publisher),
-                &scenario.adapter,
-            )
-            .await;
+            publish_simulcast_camera(&scenario.room, &UserId::Integer(publisher)).await;
         } else {
-            publish_three_layer_camera(
-                &scenario.room,
-                &UserId::Integer(publisher),
-                &scenario.adapter,
-            )
-            .await;
+            publish_three_layer_camera(&scenario.room, &UserId::Integer(publisher)).await;
         }
         scenario
             .set_scalable_video_layout(2, publisher, VideoLayoutIntent::Pinned)
@@ -3515,7 +3321,7 @@ async fn a_rejected_sibling_pause_cannot_extend_upgrade_eligibility() {
         .unwrap()
     };
     remove_consumer_transport(&scenario, 3).await;
-    tx.execute(&scenario.room, &scenario.adapter).await;
+    tx.execute(&scenario.room).await;
     assert!(route_upgrade(&scenario, 1).await.is_none());
 }
 
@@ -3523,7 +3329,7 @@ async fn a_rejected_sibling_pause_cannot_extend_upgrade_eligibility() {
 async fn inactive_sources_and_subscriptions_cancel_route_and_receiver_holds() {
     for source_inactive in [false, true] {
         let scenario = SourcePolicyScenario::with_ready_users(&[1, 2]).await;
-        publish_three_layer_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
+        publish_three_layer_camera(&scenario.room, &UserId::Integer(1)).await;
         let now = scenario.policy_now.get().max(Instant::now());
         policy_at(&scenario, &[], &bandwidth_for(&scenario, 2, 500).await, now).await;
         policy_at(
@@ -3641,7 +3447,7 @@ async fn rejected_audio_control_preserves_committed_future_video_deadlines() {
             .await;
         let subscription = scenario.adapter.source_policy_subscription();
         let _ = subscription.take_pending_updates();
-        tx.execute(&scenario.room, &scenario.adapter).await;
+        tx.execute(&scenario.room).await;
         advance(Duration::from_millis(349)).await;
         assert!(subscription.take_pending_updates().is_empty());
         advance(Duration::from_millis(1)).await;

@@ -4,7 +4,8 @@ use super::fixtures::*;
 
 #[tokio::test]
 async fn join_user_enforces_capacity() {
-    let manager = RoomManager::for_test_with_admission_policy(RoomAdmissionPolicy::new(1));
+    let manager =
+        RoomManager::for_test_with_admission_policy(real_adapter(), RoomAdmissionPolicy::new(1));
     let room = manager
         .serve_room(
             "issuer-a",
@@ -31,7 +32,8 @@ async fn join_user_enforces_capacity() {
 
 #[tokio::test]
 async fn reconnection_bypasses_capacity_and_replaces_existing_connection() {
-    let manager = RoomManager::for_test_with_admission_policy(RoomAdmissionPolicy::new(1));
+    let manager =
+        RoomManager::for_test_with_admission_policy(real_adapter(), RoomAdmissionPolicy::new(1));
     let room = manager
         .serve_room(
             "issuer-a",
@@ -81,11 +83,7 @@ async fn reconnection_bypasses_capacity_and_replaces_existing_connection() {
     ));
     assert!(
         !room
-            .remove_user_with_teardown(
-                &user_id,
-                first_connection,
-                RoomEffectContext::state_only(None),
-            )
+            .remove_user_with_teardown(&user_id, first_connection, RoomEffectContext::StateOnly,)
             .await
     );
     assert_eq!(
@@ -96,7 +94,7 @@ async fn reconnection_bypasses_capacity_and_replaces_existing_connection() {
 
 #[tokio::test]
 async fn leave_user_sends_departure_to_remaining_peers() {
-    let manager = RoomManager::for_test();
+    let manager = RoomManager::for_test(real_adapter());
     let room = manager
         .serve_room(
             "issuer-a",
@@ -114,7 +112,7 @@ async fn leave_user_sends_departure_to_remaining_peers() {
     room.remove_user_with_teardown(
         &UserId::Integer(2),
         bob_connection,
-        RoomEffectContext::state_only(None),
+        RoomEffectContext::StateOnly,
     )
     .await;
 
@@ -130,7 +128,7 @@ async fn leave_user_sends_departure_to_remaining_peers() {
 
 #[tokio::test]
 async fn mismatched_stale_close_keeps_other_user_routing() {
-    let manager = RoomManager::for_test();
+    let manager = RoomManager::for_test(real_adapter());
     let room = manager
         .serve_room(
             "issuer-a",
@@ -149,11 +147,7 @@ async fn mismatched_stale_close_keeps_other_user_routing() {
 
     assert!(
         !room
-            .remove_user_with_teardown(
-                &alice_id,
-                bob_connection,
-                RoomEffectContext::state_only(None),
-            )
+            .remove_user_with_teardown(&alice_id, bob_connection, RoomEffectContext::StateOnly,)
             .await
     );
 
@@ -171,7 +165,8 @@ async fn mismatched_stale_close_keeps_other_user_routing() {
 
 #[tokio::test]
 async fn replacement_join_closes_displaced_transport_user() {
-    let manager = RoomManager::for_test();
+    let media_transport = real_adapter();
+    let manager = RoomManager::for_test(media_transport.clone());
     let room = manager
         .serve_room(
             "issuer-a",
@@ -181,7 +176,6 @@ async fn replacement_join_closes_displaced_transport_user() {
         )
         .await
         .expect("test room should be served");
-    let media_transport = real_adapter();
     let user_id = UserId::Integer(1);
     let (first_tx, first_rx) = test_sender();
     let first_admission = manager
@@ -194,7 +188,6 @@ async fn replacement_join_closes_displaced_transport_user() {
                 sender: first_tx,
                 mid_reuse: true,
             },
-            &media_transport,
         )
         .await
         .expect("first join should succeed");
@@ -224,7 +217,6 @@ async fn replacement_join_closes_displaced_transport_user() {
                 sender: second_tx,
                 mid_reuse: true,
             },
-            &media_transport,
         )
         .await
         .expect("replacement join should succeed")
@@ -248,7 +240,7 @@ async fn replacement_join_closes_displaced_transport_user() {
 async fn removing_publisher_clears_media_state_and_transport_routes() {
     let (room, media_transport, mut publisher_rx, mut subscriber_rx) =
         setup_two_ready_users().await;
-    publish_simulcast_camera(&room, &UserId::Integer(1), &media_transport).await;
+    publish_simulcast_camera(&room, &UserId::Integer(1)).await;
     drain_outbound(&mut publisher_rx);
     assert!(
         drain_outbound(&mut subscriber_rx)
@@ -269,8 +261,7 @@ async fn removing_publisher_clears_media_state_and_transport_routes() {
         room.test_api()
             .deactivate_publication(
                 &UserId::Integer(1),
-                &stream_id_for_source(TestSourceKind::ScalableVideo),
-                &media_transport,
+                &stream_id_for_source(TestSourceKind::ScalableVideo)
             )
             .await
     );
@@ -279,7 +270,7 @@ async fn removing_publisher_clears_media_state_and_transport_routes() {
         room.remove_user_with_teardown(
             &UserId::Integer(1),
             connection_id,
-            RoomEffectContext::runtime(&media_transport),
+            RoomEffectContext::Runtime,
         )
         .await
     );

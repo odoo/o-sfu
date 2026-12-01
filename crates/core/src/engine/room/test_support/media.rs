@@ -13,7 +13,7 @@ use super::{
 use crate::{
     ConnectionId,
     engine::{
-        media_transport::{MediaTransport, TransportMediaId},
+        media_transport::TransportMediaId,
         source_model::{
             SourceDeactivateIntent, SourcePublishIntent, SourceSubscriptionIntent, UserStreamId,
             test_support::{TestSourceKind, source_publish_intent_for_source},
@@ -34,7 +34,6 @@ impl RoomTestApi<'_> {
         self,
         user_id: &UserId,
         publish: NegotiatedPublish,
-        media_transport: &MediaTransport,
     ) -> Option<UserStreamId> {
         let intent = source_publish_intent_for_source(publish.stream_type);
         let validated_descriptor = {
@@ -42,11 +41,7 @@ impl RoomTestApi<'_> {
             state.validate_publish(user_id, publish.connection_id, &intent)?
         };
         StagedPublish::new(validated_descriptor, publish.transport_media_id)
-            .commit_with_parameters(
-                self.room
-                    .user_operation(user_id, publish.connection_id, media_transport),
-                publish.consumable_rtp_parameters,
-            )
+            .commit_with_parameters(self.room, publish.consumable_rtp_parameters)
             .await
     }
 
@@ -55,10 +50,9 @@ impl RoomTestApi<'_> {
         user_id: &UserId,
         stream_type: TestSourceKind,
         producer_rtp_parameters: RouterRtpParameters,
-        media_transport: &MediaTransport,
     ) -> Option<UserStreamId> {
         let intent = source_publish_intent_for_source(stream_type);
-        self.publish_intent(user_id, &intent, producer_rtp_parameters, media_transport)
+        self.publish_intent(user_id, &intent, producer_rtp_parameters)
             .await
     }
 
@@ -67,7 +61,6 @@ impl RoomTestApi<'_> {
         user_id: &UserId,
         intent: &SourcePublishIntent,
         producer_rtp_parameters: RouterRtpParameters,
-        media_transport: &MediaTransport,
     ) -> Option<UserStreamId> {
         let (publisher_connection_id, capabilities) = {
             let state = self.room.state.read().await;
@@ -93,7 +86,9 @@ impl RoomTestApi<'_> {
             .room
             .transport_user_key(user_id, publisher_connection_id)
             .await;
-        let transport_media_id = match media_transport
+        let transport_media_id = match self
+            .room
+            .media_transport
             .publish_media(&session_key, intent.media_kind(), &producer_rtp_parameters)
             .await
         {
@@ -109,26 +104,20 @@ impl RoomTestApi<'_> {
             }
         };
         StagedPublish::new(validated_descriptor, transport_media_id)
-            .commit_with_parameters(
-                self.room
-                    .user_operation(user_id, publisher_connection_id, media_transport),
-                consumable_rtp_parameters,
-            )
+            .commit_with_parameters(self.room, consumable_rtp_parameters)
             .await
     }
 
-    pub async fn deactivate_publication(
-        self,
-        user_id: &UserId,
-        stream_id: &UserStreamId,
-        media_transport: &MediaTransport,
-    ) -> bool {
+    pub async fn deactivate_publication(self, user_id: &UserId, stream_id: &UserStreamId) -> bool {
         let Some(connection_id) = self.user_connection_id(user_id).await else {
             return false;
         };
         self.room
-            .user_operation(user_id, connection_id, media_transport)
-            .deactivate_publication(&SourceDeactivateIntent::new(stream_id.clone()))
+            .deactivate_publication(
+                user_id,
+                connection_id,
+                &SourceDeactivateIntent::new(stream_id.clone()),
+            )
             .await
             != DeactivateIntentOutcome::Noop
     }
@@ -138,14 +127,12 @@ impl RoomTestApi<'_> {
         receiver_id: &UserId,
         source_id: &UserId,
         intents: &BTreeMap<UserStreamId, SourceSubscriptionIntent>,
-        media_transport: &MediaTransport,
     ) -> bool {
         let Some(connection_id) = self.user_connection_id(receiver_id).await else {
             return false;
         };
         self.room
-            .user_operation(receiver_id, connection_id, media_transport)
-            .apply_receiver_intent(source_id, intents)
+            .apply_receiver_intent(receiver_id, connection_id, source_id, intents)
             .await
             .is_some()
     }

@@ -31,7 +31,7 @@ async fn publish_video_stream(
     );
     assert!(
         room.test_api()
-            .mark_session_ready(user_id, sample_client_rtp_capabilities(), media_transport)
+            .mark_session_ready(user_id, sample_client_rtp_capabilities())
             .await
     );
     assert!(
@@ -39,8 +39,7 @@ async fn publish_video_stream(
             .publish_intent(
                 user_id,
                 &source_publish_intent_for_stream_type(stream_type),
-                test_video_rtp_parameters(ssrc),
-                media_transport,
+                test_video_rtp_parameters(ssrc)
             )
             .await
             .is_some()

@@ -6,8 +6,6 @@
 //! Effects execute after the room-state write guard is released.
 
 use o_sfu_model::{UserId, UserInfo, UserPermissions};
-#[cfg(any(test, feature = "testing-transport"))]
-use o_sfu_router::rtp::MediaCapabilities;
 use o_sfu_telemetry::schema::event as telemetry_event;
 use tracing::{info, warn};
 
@@ -19,10 +17,7 @@ use super::{
 };
 use crate::{
     ConnectionId, MediaWorkerId,
-    engine::{
-        media_transport::{MediaTransport, TransportSessionKey},
-        room::state::JoinCommit,
-    },
+    engine::{media_transport::TransportSessionKey, room::state::JoinCommit},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +49,8 @@ impl Room {
     /// Returns [`RoomJoinError::RouterState`] when router placement cannot commit.
     pub(super) async fn commit_admission(
         &self,
-        admission: JoinAdmissionTurn<'_, impl FnOnce() -> o_sfu_router::RouterId>,
-        context: RoomEffectContext<'_>,
+        admission: JoinAdmissionTurn<impl FnOnce() -> o_sfu_router::RouterId>,
+        context: RoomEffectContext,
     ) -> Result<JoinCommit, RoomJoinError> {
         let joined_fanout = context.user_joined_fanout();
         admission.commit(self, joined_fanout).await
@@ -65,7 +60,7 @@ impl Room {
     pub(super) async fn finalize_admission(
         &self,
         commit: JoinCommit,
-        context: RoomEffectContext<'_>,
+        context: RoomEffectContext,
     ) -> TransportSessionKey {
         let transport_session_key = commit.transport_session_key.clone();
         RoomEffects::from(commit).execute(self, context).await;
@@ -82,18 +77,9 @@ impl Room {
     }
 
     /// Returns `true` only when `connection_id` removed the current room user.
-    pub(crate) async fn remove_user(
-        &self,
-        user_id: &UserId,
-        connection_id: ConnectionId,
-        media_transport: &MediaTransport,
-    ) -> bool {
-        self.remove_user_with_teardown(
-            user_id,
-            connection_id,
-            RoomEffectContext::runtime(media_transport),
-        )
-        .await
+    pub(crate) async fn remove_user(&self, user_id: &UserId, connection_id: ConnectionId) -> bool {
+        self.remove_user_with_teardown(user_id, connection_id, RoomEffectContext::Runtime)
+            .await
     }
 
     /// Returns `true` only when `connection_id` was current. A stale committed
@@ -102,7 +88,7 @@ impl Room {
         &self,
         user_id: &UserId,
         connection_id: ConnectionId,
-        context: RoomEffectContext<'_>,
+        context: RoomEffectContext,
     ) -> bool {
         let Some(commit) = self
             .state
@@ -178,7 +164,6 @@ impl Room {
         &self,
         user_id: &UserId,
         connection_id: ConnectionId,
-        media_transport: &MediaTransport,
         mut info: UserInfo,
     ) {
         info.is_camera_on = None;
@@ -189,7 +174,7 @@ impl Room {
         };
         if let Some(commit) = commit {
             RoomEffects::from(commit)
-                .execute(self, RoomEffectContext::runtime(media_transport))
+                .execute(self, RoomEffectContext::Runtime)
                 .await;
         } else {
             warn!(
@@ -206,12 +191,8 @@ impl Room {
     /// # Panics
     ///
     /// Panics if a current room user has no committed router placement.
-    pub(crate) async fn disconnect_users(
-        &self,
-        user_ids: &[UserId],
-        media_transport: &MediaTransport,
-    ) -> usize {
-        self.disconnect_users_with_teardown(user_ids, RoomEffectContext::runtime(media_transport))
+    pub(crate) async fn disconnect_users(&self, user_ids: &[UserId]) -> usize {
+        self.disconnect_users_with_teardown(user_ids, RoomEffectContext::Runtime)
             .await
     }
 
@@ -225,7 +206,7 @@ impl Room {
     pub async fn disconnect_users_with_teardown(
         &self,
         user_ids: &[UserId],
-        context: RoomEffectContext<'_>,
+        context: RoomEffectContext,
     ) -> usize {
         let commit = self.state.write().await.apply_disconnect_users(user_ids);
         self.metrics
@@ -247,21 +228,6 @@ impl Room {
             );
         }
         sessions.len()
-    }
-
-    #[cfg(any(test, feature = "testing-transport"))]
-    /// Returns `None` for a missing or stale connection. The first accepted
-    /// capabilities commit realizes receiver routes waiting on negotiation.
-    pub async fn apply_session_negotiated(
-        &self,
-        user_id: &UserId,
-        connection_id: ConnectionId,
-        capabilities: MediaCapabilities,
-        media_port: &MediaTransport,
-    ) -> Option<()> {
-        self.user_operation(user_id, connection_id, media_port)
-            .apply_session_negotiated(capabilities, &[])
-            .await
     }
 
     #[cfg(test)]

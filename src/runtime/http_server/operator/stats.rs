@@ -13,7 +13,7 @@ use super::super::contract::{IncomingBitRateStatsResponse, RoomStatsResponse, Us
 use crate::{
     application::stream_catalog::counter_for_stream_type,
     runtime::{
-        MediaTransport, RuntimeState,
+        RuntimeState,
         room::{RoomManager, RuntimeRoomStatsSnapshot},
         telemetry,
     },
@@ -22,14 +22,12 @@ use crate::{
 #[derive(Debug, Clone)]
 pub(super) struct StatsServices {
     room_manager: Arc<RoomManager>,
-    media_transport: MediaTransport,
 }
 
 impl FromRef<RuntimeState> for StatsServices {
     fn from_ref(state: &RuntimeState) -> Self {
         Self {
             room_manager: Arc::clone(&state.room_manager),
-            media_transport: state.media_transport.clone(),
         }
     }
 }
@@ -40,7 +38,7 @@ pub(super) async fn rooms(State(services): State<StatsServices>) -> impl IntoRes
         axum::Json(
             services
                 .room_manager
-                .stats_snapshots(&services.media_transport)
+                .stats_snapshots()
                 .await
                 .into_iter()
                 .map(http_room_stats)

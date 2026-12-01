@@ -128,6 +128,7 @@ fn retrieve_room_reservation(
 pub struct RoomManager {
     directory: RwLock<RoomDirectory>,
     factory: RoomFactory,
+    media_transport: MediaTransport,
     reservation_ttl: Duration,
     departure_grace: Duration,
     policy_permits: Semaphore,
@@ -180,13 +181,15 @@ impl RoomManager {
     pub fn new(
         runtime_policy: RoomRuntimePolicy,
         metrics: Arc<RuntimeMetrics>,
+        media_transport: MediaTransport,
         reservation_ttl: Duration,
         departure_grace: Duration,
     ) -> Self {
-        let factory = RoomFactory::new(runtime_policy, metrics);
+        let factory = RoomFactory::new(runtime_policy, metrics, media_transport.clone());
         Self {
             directory: RwLock::new(RoomDirectory::default()),
             factory,
+            media_transport,
             reservation_ttl,
             departure_grace,
             policy_permits: Semaphore::new(SOURCE_POLICY_CONCURRENCY),
@@ -260,14 +263,11 @@ impl RoomManager {
     /// the directory lock is released before transport stats are read, so the
     /// returned rows are best-effort runtime observations rather than a global
     /// transaction across room and media state
-    pub async fn stats_snapshots(
-        &self,
-        media_transport: &MediaTransport,
-    ) -> Vec<RuntimeRoomStatsSnapshot> {
+    pub async fn stats_snapshots(&self) -> Vec<RuntimeRoomStatsSnapshot> {
         let entries = self.directory_entries().await;
         let mut snapshots = Vec::with_capacity(entries.len());
         for entry in entries {
-            snapshots.push(self.entry_stats_snapshot(entry, media_transport).await);
+            snapshots.push(entry_stats_snapshot(entry).await);
         }
         snapshots
     }
@@ -322,9 +322,8 @@ impl RoomManager {
     pub async fn sync_source_packet_selection_policies_for_runtime_ids(
         &self,
         room_instance_ids: &BTreeSet<RoomInstanceId>,
-        media_transport: &MediaTransport,
     ) {
-        self.source_policy_turns(room_instance_ids, media_transport)
+        self.source_policy_turns(room_instance_ids)
             .await
             .for_each(|_| async {})
             .await;
@@ -335,11 +334,11 @@ impl RoomManager {
     /// Worker reads are shared within the batch. Missing rooms also complete.
     /// Failed observations schedule a retry before completing their room.
     /// Dropping the stream cancels pending turns, including accepted effects.
-    pub async fn source_policy_turns<'a>(
-        &'a self,
+    pub async fn source_policy_turns(
+        &self,
         room_instance_ids: &BTreeSet<RoomInstanceId>,
-        media_transport: &'a MediaTransport,
-    ) -> BoxStream<'a, RoomInstanceId> {
+    ) -> BoxStream<'_, RoomInstanceId> {
+        let media_transport = &self.media_transport;
         let rooms = self
             .directory_entries_for_instance_ids(room_instance_ids)
             .await;
@@ -348,7 +347,7 @@ impl RoomManager {
         let mut needed_workers = BTreeSet::new();
         for room in rooms {
             absent.remove(&room.instance_id());
-            let worker_indices = director::policy_worker_indices(&room, media_transport).await;
+            let worker_indices = director::policy_worker_indices(&room).await;
             needed_workers.extend(worker_indices.iter().copied());
             jobs.push((room, worker_indices));
         }
@@ -397,9 +396,7 @@ impl RoomManager {
                     let Ok(_permit) = self.policy_permits.acquire().await else {
                         return room_id;
                     };
-                    if director::policy_worker_indices(&room, media_transport).await
-                        != worker_indices
-                    {
+                    if director::policy_worker_indices(&room).await != worker_indices {
                         media_transport.schedule_source_policy_retry(room_id);
                         return room_id;
                     }
@@ -413,7 +410,7 @@ impl RoomManager {
                     };
                     let sources = room_active_speaker_sources(&snapshots, &source_ids);
                     SourcePolicyTurn::packet_selection()
-                        .execute_guarded(&guard, Some(media_transport), Some(&sources))
+                        .execute_guarded(&guard, Some(&sources))
                         .await;
                     room_id
                 }
@@ -437,7 +434,6 @@ impl RoomManager {
         &self,
         room_id: &str,
         request: JoinUserRequest,
-        media_transport: &MediaTransport,
     ) -> Result<RoomUserAdmission, RoomManagerJoinError> {
         let mutation = self
             .begin_current_room_mutation(room_id)
@@ -445,11 +441,11 @@ impl RoomManager {
             .ok_or(RoomManagerJoinError::MissingRoom)?;
         let room = Arc::clone(&mutation.room);
 
-        let admission = JoinAdmissionTurn::from_factory(request, media_transport, &self.factory);
+        let admission = JoinAdmissionTurn::from_factory(request, &self.factory);
         #[cfg(any(test, feature = "testing-transport"))]
         let admission = admission.with_gate(self.join_placement_gate_for_test());
         let join_commit = match room
-            .commit_admission(admission, RoomEffectContext::runtime(media_transport))
+            .commit_admission(admission, RoomEffectContext::Runtime)
             .await
         {
             Ok(commit) => commit,
@@ -466,7 +462,7 @@ impl RoomManager {
         // must leave its deadline intact for the reaper.
         mutation.lease.clear_expiration();
         let transport_session_key = room
-            .finalize_admission(join_commit, RoomEffectContext::runtime(media_transport))
+            .finalize_admission(join_commit, RoomEffectContext::Runtime)
             .await;
 
         self.finish_session_mutation(room_id, mutation, None).await;
@@ -487,15 +483,11 @@ impl RoomManager {
         room_id: &str,
         user_id: &UserId,
         connection_id: ConnectionId,
-        media_transport: &MediaTransport,
     ) -> bool {
         let Some(did_remove_active_session) = self
             .run_current_room_mutation(
                 room_id,
-                |room| async move {
-                    room.remove_user(user_id, connection_id, media_transport)
-                        .await
-                },
+                |room| async move { room.remove_user(user_id, connection_id).await },
                 Some(RoomRemovalPolicy::AfterGrace),
             )
             .await
@@ -509,16 +501,11 @@ impl RoomManager {
     ///
     /// missing rooms are ignored because the caller's disconnect intent is
     /// already satisfied
-    pub async fn disconnect_users(
-        &self,
-        room_id: &str,
-        user_ids: &[UserId],
-        media_transport: &MediaTransport,
-    ) {
+    pub async fn disconnect_users(&self, room_id: &str, user_ids: &[UserId]) {
         let result = self
             .run_current_room_mutation(
                 room_id,
-                |room| async move { room.disconnect_users(user_ids, media_transport).await },
+                |room| async move { room.disconnect_users(user_ids).await },
                 Some(RoomRemovalPolicy::Immediately),
             )
             .await;
@@ -636,21 +623,17 @@ impl RoomManager {
             .filter_map(|room_instance_id| directory.get_by_instance_id(*room_instance_id))
             .collect()
     }
+}
 
-    async fn entry_stats_snapshot(
-        &self,
-        entry: RoomDirectoryEntry,
-        media_transport: &MediaTransport,
-    ) -> RuntimeRoomStatsSnapshot {
-        let room = entry.room;
-        let users_stats = room.session_stats_snapshot(media_transport).await;
-        RuntimeRoomStatsSnapshot {
-            create_date: entry.create_date,
-            uuid: room.uuid().to_owned(),
-            remote_address: entry.remote_address,
-            users_stats,
-            web_rtc_enabled: room.web_rtc_enabled(),
-        }
+async fn entry_stats_snapshot(entry: RoomDirectoryEntry) -> RuntimeRoomStatsSnapshot {
+    let room = entry.room;
+    let users_stats = room.session_stats_snapshot().await;
+    RuntimeRoomStatsSnapshot {
+        create_date: entry.create_date,
+        uuid: room.uuid().to_owned(),
+        remote_address: entry.remote_address,
+        users_stats,
+        web_rtc_enabled: room.web_rtc_enabled(),
     }
 }
 

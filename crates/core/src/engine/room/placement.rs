@@ -17,8 +17,7 @@ use super::{
     state::{JoinCommit, UserJoinedFanout},
 };
 use crate::{
-    MediaWorkerId, RoomInstanceId, RoomWorkerPolicy,
-    engine::media_transport::{MediaTransport, WorkerPlacementState},
+    MediaWorkerId, RoomInstanceId, RoomWorkerPolicy, engine::media_transport::WorkerPlacementState,
 };
 
 #[cfg(any(test, feature = "testing-transport"))]
@@ -63,16 +62,16 @@ impl RoomRuntimeContext {
     }
 }
 
-enum WorkerPlacementSource<'a> {
-    Transport(&'a MediaTransport),
+enum WorkerPlacementSource {
+    Transport,
     #[cfg(any(test, feature = "testing-transport"))]
     Fixed(Vec<Option<u64>>),
 }
 
-impl WorkerPlacementSource<'_> {
-    fn snapshot(self) -> Vec<WorkerPlacementState> {
+impl WorkerPlacementSource {
+    fn snapshot(self, room: &Room) -> Vec<WorkerPlacementState> {
         match self {
-            Self::Transport(transport) => transport.worker_placement_states(),
+            Self::Transport => room.media_transport.worker_placement_states(),
             #[cfg(any(test, feature = "testing-transport"))]
             Self::Fixed(delays_ms) => delays_ms
                 .into_iter()
@@ -82,23 +81,22 @@ impl WorkerPlacementSource<'_> {
     }
 }
 
-pub(super) struct JoinAdmissionTurn<'a, A = fn() -> RouterId> {
+pub(super) struct JoinAdmissionTurn<A = fn() -> RouterId> {
     request: JoinUserRequest,
-    worker_states: WorkerPlacementSource<'a>,
+    worker_states: WorkerPlacementSource,
     allocate_spillover_router: A,
     #[cfg(any(test, feature = "testing-transport"))]
     gate: Option<Arc<JoinPlacementTestGate>>,
 }
 
-impl JoinAdmissionTurn<'_> {
-    pub(super) fn from_factory<'a>(
+impl JoinAdmissionTurn {
+    pub(super) fn from_factory(
         request: JoinUserRequest,
-        media_transport: &'a MediaTransport,
-        factory: &'a RoomFactory,
-    ) -> JoinAdmissionTurn<'a, impl FnOnce() -> RouterId + 'a> {
+        factory: &RoomFactory,
+    ) -> JoinAdmissionTurn<impl FnOnce() -> RouterId + '_> {
         JoinAdmissionTurn {
             request,
-            worker_states: WorkerPlacementSource::Transport(media_transport),
+            worker_states: WorkerPlacementSource::Transport,
             allocate_spillover_router: move || factory.allocate_spillover_router(),
             #[cfg(any(test, feature = "testing-transport"))]
             gate: None,
@@ -106,7 +104,7 @@ impl JoinAdmissionTurn<'_> {
     }
 }
 
-impl<A: FnOnce() -> RouterId> JoinAdmissionTurn<'_, A> {
+impl<A: FnOnce() -> RouterId> JoinAdmissionTurn<A> {
     pub(super) async fn commit(
         self,
         room: &Room,
@@ -119,7 +117,7 @@ impl<A: FnOnce() -> RouterId> JoinAdmissionTurn<'_, A> {
         let mut state = room.state.write().await;
         // Sample worker availability and delay at the serialized commit turn.
         // The state guard includes placements committed by earlier joins.
-        let worker_states = self.worker_states.snapshot();
+        let worker_states = self.worker_states.snapshot(room);
         let worker_count = worker_states.len().max(1);
         let start_worker = room_worker_start(room.instance_id(), worker_count);
         let placement = choose_placement(

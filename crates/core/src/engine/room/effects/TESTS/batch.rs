@@ -59,7 +59,7 @@ async fn dropping_signaling_or_policy_only_batch_diagnoses_unfinished_room_effec
         });
         if start_execution {
             assert_unfinished_room_effects(
-                effects.execute(&fixture.room, RoomEffectContext::state_only(None)),
+                effects.execute(&fixture.room, RoomEffectContext::StateOnly),
             );
         } else {
             assert_unfinished_room_effects(effects);
@@ -91,7 +91,7 @@ async fn state_only_simulation_completes_batch_and_teardown_obligations() {
         .close_connection(&fixture.user_id, fixture.connection_id)
         .expect("current connection should close");
     RoomEffects::from(commit)
-        .execute(&fixture.room, RoomEffectContext::state_only(None))
+        .execute(&fixture.room, RoomEffectContext::StateOnly)
         .await;
     assert!(matches!(
         fixture.outbound.try_recv(),
@@ -104,8 +104,7 @@ async fn state_only_simulation_completes_batch_and_teardown_obligations() {
 #[tokio::test]
 async fn cancelling_after_transport_teardown_keeps_room_effects_obligation() {
     let mut fixture = BatchFixture::new().await;
-    let media_transport = test_media_transport(4, test_rtc_port_range())
-        .expect("test transport config should be valid");
+    let media_transport = &fixture.room.media_transport;
     let session = fixture
         .room
         .transport_user_key(&fixture.user_id, fixture.connection_id)
@@ -129,10 +128,8 @@ async fn cancelling_after_transport_teardown_keeps_room_effects_obligation() {
         .close_connection(&fixture.user_id, fixture.connection_id)
         .expect("current connection should close");
     let _policy_guard = fixture.room.lock_source_policy().await;
-    let mut execution = Box::pin(
-        RoomEffects::from(commit)
-            .execute(&fixture.room, RoomEffectContext::runtime(&media_transport)),
-    );
+    let mut execution =
+        Box::pin(RoomEffects::from(commit).execute(&fixture.room, RoomEffectContext::Runtime));
     time::timeout(Duration::from_secs(5), async {
         tokio::select! {
             () = execution.as_mut() => panic!("the policy lock should keep room effects pending"),
@@ -180,7 +177,9 @@ struct BatchFixture {
 
 impl BatchFixture {
     async fn new() -> Self {
-        let room = RoomManager::for_test()
+        let media_transport = test_media_transport(4, test_rtc_port_range())
+            .expect("test transport config should be valid");
+        let room = RoomManager::for_test(media_transport)
             .serve_room(
                 "room-effects-obligation",
                 b"room".to_vec().into(),

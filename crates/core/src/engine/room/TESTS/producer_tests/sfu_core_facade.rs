@@ -269,11 +269,7 @@ async fn inactive_consumer_answer_releases_room_route_for_later_retry() {
         0
     );
 
-    assert!(
-        room.test_api()
-            .refresh_session(&subscriber_user_id, &media_transport)
-            .await
-    );
+    assert!(room.test_api().refresh_session(&subscriber_user_id).await);
     let (replacement_media_id, unbound_mid) =
         consumer_destination_identity(&media_transport, source_media_id, &subscriber_user_id).await;
     assert_ne!(replacement_media_id, declined_media_id);
@@ -764,8 +760,9 @@ impl PublisherFixture {
 }
 
 async fn build_publisher_fixture(port: u16) -> PublisherFixture {
-    let manager = Arc::new(RoomManager::for_test());
-    build_publisher_fixture_with(port, manager, build_real_rtc_media_transport()).await
+    let media_transport = build_real_rtc_media_transport();
+    let manager = Arc::new(RoomManager::for_test(media_transport.clone()));
+    build_publisher_fixture_with(port, manager, media_transport).await
 }
 
 async fn build_publisher_fixture_with(
@@ -782,7 +779,7 @@ async fn build_publisher_fixture_with(
         )
         .await
         .expect("test room should be served");
-    let core = SfuCore::new(media_transport.clone(), Arc::clone(&manager));
+    let core = SfuCore::new(Arc::clone(&manager));
     let publisher_user_id = UserId::Integer(1);
     let session = core
         .admit_user(room.uuid(), join_request(publisher_user_id.clone()))
@@ -799,7 +796,9 @@ async fn build_publisher_fixture_with(
 }
 
 async fn build_consumer_answer_fixture() -> ConsumerAnswerFixture {
+    let media_transport = real_adapter();
     let manager = Arc::new(RoomManager::for_test_with_runtime_policy(
+        media_transport.clone(),
         RoomRuntimePolicy::new(
             RoomAdmissionPolicy::new(100),
             RuntimeFeatureFlags::default(),
@@ -811,7 +810,6 @@ async fn build_consumer_answer_fixture() -> ConsumerAnswerFixture {
                 .expect("default delay threshold should be positive"),
         )),
     ));
-    let media_transport = real_adapter();
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(vec![Some(0); 4]);

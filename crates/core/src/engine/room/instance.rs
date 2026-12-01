@@ -44,14 +44,6 @@ pub struct RoomMediaCounts {
     pub subscriptions: usize,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct RoomUserOperation<'a> {
-    pub room: &'a Room,
-    pub user_id: &'a UserId,
-    pub connection_id: ConnectionId,
-    pub media_transport: &'a MediaTransport,
-}
-
 /// Holds publication and source-policy ordering for one room.
 ///
 /// Guarded effects derive their room from this guard so another room's lock
@@ -72,6 +64,7 @@ impl SourcePolicyGuard<'_> {
 pub struct Room {
     pub(super) definition: RoomDefinition,
     pub(in crate::engine) metrics: Arc<RuntimeMetrics>,
+    pub(crate) media_transport: MediaTransport,
     /// Serializes publication commits and activity changes with source-policy
     /// turns so their transport effects cannot overtake each other.
     source_policy_turn: AsyncMutex<()>,
@@ -87,12 +80,14 @@ impl Room {
             key,
             config,
             metrics,
+            media_transport,
         } = init;
         let definition =
             RoomDefinition::new(&runtime_context, &runtime_policy, issuer, key, config);
         Self {
             definition,
             metrics,
+            media_transport,
             source_policy_turn: AsyncMutex::new(()),
             state: RwLock::new(RoomState::new(
                 &runtime_context,
@@ -101,20 +96,6 @@ impl Room {
                 runtime_policy.video_adaptation_tuning,
                 runtime_policy.router_rtp_capabilities,
             )),
-        }
-    }
-
-    pub(crate) fn user_operation<'a>(
-        &'a self,
-        user_id: &'a UserId,
-        connection_id: ConnectionId,
-        media_transport: &'a MediaTransport,
-    ) -> RoomUserOperation<'a> {
-        RoomUserOperation {
-            room: self,
-            user_id,
-            connection_id,
-            media_transport,
         }
     }
 

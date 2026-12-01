@@ -194,7 +194,7 @@ impl GeneralCallScenario {
                 Ipv4Addr::LOCALHOST.into(),
             )
             .await?;
-        let core = SfuCore::new(media_transport.clone(), Arc::clone(&manager));
+        let core = SfuCore::new(Arc::clone(&manager));
         Ok(Self {
             core,
             manager,
@@ -327,7 +327,7 @@ impl GeneralCallScenario {
             .map_err(|error| anyhow!("user {raw_user_id} join failed: {error:?}"))?;
         self.room
             .test_api()
-            .make_session_ready(session.user_id(), &self.media_transport)
+            .make_session_ready(session.user_id())
             .await
             .map_err(|error| anyhow!("user {raw_user_id} readiness failed: {error:?}"))?;
         if self.user_sessions.insert(raw_user_id, session).is_some() {
@@ -357,7 +357,6 @@ impl GeneralCallScenario {
                 &user_id,
                 TestSourceKind::AudioDetector,
                 rtp_samples::sample_audio_rtp_parameters(ssrc),
-                &self.media_transport,
             )
             .await
             .ok_or_else(|| anyhow!("user {raw_user_id} audio publish failed"))?;
@@ -392,7 +391,6 @@ impl GeneralCallScenario {
                 &user_id,
                 TestSourceKind::ScalableVideo,
                 rtp_samples::sample_simulcast_video_rtp_parameters(Some(video_mid(raw_user_id)?)),
-                &self.media_transport,
             )
             .await
             .ok_or_else(|| anyhow!("user {raw_user_id} camera publish failed"))?;
@@ -417,7 +415,7 @@ impl GeneralCallScenario {
         if self
             .room
             .test_api()
-            .deactivate_publication(&user_id, &stream_id, &self.media_transport)
+            .deactivate_publication(&user_id, &stream_id)
             .await
         {
             if !self.media.camera.contains_key(&raw_user_id) {
@@ -550,7 +548,7 @@ impl GeneralCallScenario {
             return;
         }
         self.manager
-            .sync_source_packet_selection_policies_for_runtime_ids(&room_ids, &self.media_transport)
+            .sync_source_packet_selection_policies_for_runtime_ids(&room_ids)
             .await;
         self.stats.policy_refreshes = self.stats.policy_refreshes.saturating_add(1);
     }
@@ -648,6 +646,7 @@ fn room_manager(media_transport: &MediaTransport) -> Result<Arc<RoomManager>> {
     let delay_threshold = NonZeroU64::new(RoomWorkerPolicy::DEFAULT_PACKET_LOOP_DELAY_THRESHOLD_MS)
         .ok_or_else(|| anyhow!("default delay threshold should be positive"))?;
     Ok(Arc::new(RoomManager::for_test_with_runtime_policy(
+        media_transport.clone(),
         RoomRuntimePolicy::new(
             RoomAdmissionPolicy::new(12),
             RuntimeFeatureFlags::default(),

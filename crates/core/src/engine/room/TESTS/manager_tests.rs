@@ -31,7 +31,6 @@ async fn manager_join_user(
     manager: &RoomManager,
     room: &Arc<TestRoom>,
     raw_user_id: i64,
-    media_transport: &MediaTransport,
 ) -> ConnectionId {
     let (tx, _rx) = test_sender();
     let admission = manager
@@ -44,7 +43,6 @@ async fn manager_join_user(
                 sender: tx,
                 mid_reuse: true,
             },
-            media_transport,
         )
         .await
         .expect("user should join through manager");
@@ -55,7 +53,6 @@ async fn try_manager_join_user(
     manager: &RoomManager,
     room_id: &str,
     raw_user_id: i64,
-    media_transport: &MediaTransport,
 ) -> Result<ConnectionId, RoomManagerJoinError> {
     let (sender, _receiver) = test_sender();
     manager
@@ -68,14 +65,17 @@ async fn try_manager_join_user(
                 sender,
                 mid_reuse: true,
             },
-            media_transport,
         )
         .await
         .map(|admission| admission.connection_id)
 }
 
-fn manager_with_room_worker_policy(room_worker_policy: RoomWorkerPolicy) -> RoomManager {
+fn manager_with_room_worker_policy(
+    media_transport: MediaTransport,
+    room_worker_policy: RoomWorkerPolicy,
+) -> RoomManager {
     RoomManager::for_test_with_runtime_policy(
+        media_transport,
         super::super::RoomRuntimePolicy::new(
             RoomAdmissionPolicy::new(100),
             RuntimeFeatureFlags::default(),
@@ -120,8 +120,8 @@ async fn assert_router_count(room: &Arc<TestRoom>, expected: usize) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn source_policy_ignores_paused_workers_without_sources() {
-    let manager = manager_with_room_worker_policy(spillover_policy(2));
     let media_transport = real_adapter();
+    let manager = manager_with_room_worker_policy(media_transport.clone(), spillover_policy(2));
     media_transport.test_api().set_packet_loop_delays_ms(vec![
         Some(0),
         Some(20),
@@ -129,13 +129,13 @@ async fn source_policy_ignores_paused_workers_without_sources() {
         Some(20),
     ]);
     let stalled_room = serve_test_room(&manager, "issuer-stalled-policy-room").await;
-    manager_join_user(&manager, &stalled_room, 1, &media_transport).await;
+    manager_join_user(&manager, &stalled_room, 1).await;
     assert_home_worker(&stalled_room, 1, 0).await;
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(vec![Some(20), Some(0), Some(0), Some(0)]);
     let healthy_room = serve_test_room(&manager, "issuer-healthy-policy-room").await;
-    manager_join_user(&manager, &healthy_room, 2, &media_transport).await;
+    manager_join_user(&manager, &healthy_room, 2).await;
     assert_home_worker(&healthy_room, 2, 1).await;
     media_transport.test_api().set_packet_loop_delays_ms(vec![
         Some(0),
@@ -143,21 +143,20 @@ async fn source_policy_ignores_paused_workers_without_sources() {
         Some(20),
         Some(20),
     ]);
-    manager_join_user(&manager, &healthy_room, 3, &media_transport).await;
+    manager_join_user(&manager, &healthy_room, 3).await;
     assert_home_worker(&healthy_room, 3, 0).await;
     manager
-        .disconnect_users(healthy_room.uuid(), &[UserId::Integer(3)], &media_transport)
+        .disconnect_users(healthy_room.uuid(), &[UserId::Integer(3)])
         .await;
     assert_router_count(&healthy_room, 2).await;
     for (room, raw_user_id) in [(&stalled_room, 1), (&healthy_room, 2)] {
         let user_id = UserId::Integer(raw_user_id);
-        make_session_ready_with_transport(room, &user_id, &media_transport).await;
+        make_session_ready_with_transport(room, &user_id).await;
         publish_track(
             room,
             &user_id,
             TestSourceKind::AudioDetector,
             test_audio_rtp_parameters(),
-            &media_transport,
         )
         .await;
     }
@@ -168,15 +167,15 @@ async fn source_policy_ignores_paused_workers_without_sources() {
         .expect("first worker should pause");
     timeout(
         Duration::from_millis(100),
-        refresh_source_policy(&healthy_room, &media_transport),
+        refresh_source_policy(&healthy_room),
     )
     .await
     .expect("healthy room policy must not observe a worker without sources");
     let mut first_batch = manager
-        .source_policy_turns(
-            &BTreeSet::from([stalled_room.instance_id(), healthy_room.instance_id()]),
-            &media_transport,
-        )
+        .source_policy_turns(&BTreeSet::from([
+            stalled_room.instance_id(),
+            healthy_room.instance_id(),
+        ]))
         .await;
     assert_eq!(
         timeout(Duration::from_millis(100), first_batch.next())
@@ -185,10 +184,7 @@ async fn source_policy_ignores_paused_workers_without_sources() {
         Some(healthy_room.instance_id())
     );
     let mut follow_up = manager
-        .source_policy_turns(
-            &BTreeSet::from([healthy_room.instance_id()]),
-            &media_transport,
-        )
+        .source_policy_turns(&BTreeSet::from([healthy_room.instance_id()]))
         .await;
     assert_eq!(
         timeout(Duration::from_millis(100), follow_up.next())
@@ -210,8 +206,8 @@ async fn source_policy_ignores_paused_workers_without_sources() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn policy_survives_a_terminal_worker_in_the_same_room() {
-    let manager = manager_with_room_worker_policy(spillover_policy(2));
     let media_transport = real_adapter();
+    let manager = manager_with_room_worker_policy(media_transport.clone(), spillover_policy(2));
     media_transport.test_api().set_packet_loop_delays_ms(vec![
         Some(0),
         Some(20),
@@ -219,25 +215,24 @@ async fn policy_survives_a_terminal_worker_in_the_same_room() {
         Some(20),
     ]);
     let room = serve_test_room(&manager, "issuer-terminal-worker-policy").await;
-    manager_join_user(&manager, &room, 1, &media_transport).await;
+    manager_join_user(&manager, &room, 1).await;
     media_transport.test_api().set_packet_loop_delays_ms(vec![
         Some(20),
         Some(0),
         Some(20),
         Some(20),
     ]);
-    manager_join_user(&manager, &room, 2, &media_transport).await;
+    manager_join_user(&manager, &room, 2).await;
     assert_home_worker(&room, 1, 0).await;
     assert_home_worker(&room, 2, 1).await;
     for raw_user_id in [1, 2] {
         let user_id = UserId::Integer(raw_user_id);
-        make_session_ready_with_transport(&room, &user_id, &media_transport).await;
+        make_session_ready_with_transport(&room, &user_id).await;
         publish_track(
             &room,
             &user_id,
             TestSourceKind::AudioDetector,
             test_audio_rtp_parameters(),
-            &media_transport,
         )
         .await;
     }
@@ -247,13 +242,12 @@ async fn policy_survives_a_terminal_worker_in_the_same_room() {
     for use_batch in [false, true] {
         if use_batch {
             manager
-                .sync_source_packet_selection_policies_for_runtime_ids(
-                    &BTreeSet::from([room.instance_id()]),
-                    &media_transport,
-                )
+                .sync_source_packet_selection_policies_for_runtime_ids(&BTreeSet::from([
+                    room.instance_id()
+                ]))
                 .await;
         } else {
-            refresh_source_policy(&room, &media_transport).await;
+            refresh_source_policy(&room).await;
         }
         assert!(
             timeout(Duration::from_secs(2), updates.wait_for_update())
@@ -265,13 +259,9 @@ async fn policy_survives_a_terminal_worker_in_the_same_room() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the placement race shares one paused-worker fixture"
-)]
 async fn policy_sync_retries_when_room_gains_publisher_worker_during_observation() {
-    let manager = manager_with_room_worker_policy(spillover_policy(2));
     let media_transport = real_adapter();
+    let manager = manager_with_room_worker_policy(media_transport.clone(), spillover_policy(2));
     media_transport.test_api().set_packet_loop_delays_ms(vec![
         Some(0),
         Some(20),
@@ -279,15 +269,14 @@ async fn policy_sync_retries_when_room_gains_publisher_worker_during_observation
         Some(20),
     ]);
     let room = serve_test_room(&manager, "issuer-policy-placement-race").await;
-    manager_join_user(&manager, &room, 1, &media_transport).await;
+    manager_join_user(&manager, &room, 1).await;
     assert_home_worker(&room, 1, 0).await;
-    make_session_ready_with_transport(&room, &UserId::Integer(1), &media_transport).await;
+    make_session_ready_with_transport(&room, &UserId::Integer(1)).await;
     publish_track(
         &room,
         &UserId::Integer(1),
         TestSourceKind::AudioDetector,
         test_audio_rtp_parameters(),
-        &media_transport,
     )
     .await;
     let updates = media_transport.source_policy_subscription();
@@ -298,9 +287,7 @@ async fn policy_sync_retries_when_room_gains_publisher_worker_during_observation
         .await
         .expect("first worker should pause");
     let room_ids = BTreeSet::from([room.instance_id()]);
-    let mut turns = manager
-        .source_policy_turns(&room_ids, &media_transport)
-        .await;
+    let mut turns = manager.source_policy_turns(&room_ids).await;
     assert!(futures_util::poll!(turns.next()).is_pending());
     assert!(
         media_transport
@@ -342,7 +329,6 @@ async fn policy_sync_retries_when_room_gains_publisher_worker_during_observation
             transport_media_id: TransportMediaId::new(99),
             consumable_rtp_parameters: test_audio_rtp_parameters(),
         },
-        &media_transport,
     );
     tokio::pin!(publication);
     // Publication commits before its consumer setup waits on the paused worker.
@@ -380,8 +366,7 @@ async fn policy_sync_retries_when_room_gains_publisher_worker_during_observation
 #[tokio::test(flavor = "current_thread")]
 async fn room_and_user_lifecycle_events_preserve_contract_fields() {
     let _guard = capture().await;
-    let manager = RoomManager::for_test();
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test(real_adapter());
     let room = manager
         .serve_room(
             "issuer-lifecycle-events",
@@ -393,25 +378,16 @@ async fn room_and_user_lifecycle_events_preserve_contract_fields() {
         .expect("test room should be served");
     let closed_user = UserId::Integer(1);
     let disconnected_user = UserId::Integer(2);
-    let closed_connection = manager_join_user(&manager, &room, 1, &media_transport).await;
-    let disconnected_connection = manager_join_user(&manager, &room, 2, &media_transport).await;
+    let closed_connection = manager_join_user(&manager, &room, 1).await;
+    let disconnected_connection = manager_join_user(&manager, &room, 2).await;
 
     assert!(
         manager
-            .close_session(
-                room.uuid(),
-                &closed_user,
-                closed_connection,
-                &media_transport,
-            )
+            .close_session(room.uuid(), &closed_user, closed_connection)
             .await
     );
     manager
-        .disconnect_users(
-            room.uuid(),
-            slice::from_ref(&disconnected_user),
-            &media_transport,
-        )
+        .disconnect_users(room.uuid(), slice::from_ref(&disconnected_user))
         .await;
 
     assert_exact(
@@ -462,8 +438,7 @@ async fn room_and_user_lifecycle_events_preserve_contract_fields() {
 #[tokio::test(flavor = "current_thread")]
 async fn users_bulk_disconnected_event_preserves_contract_fields() {
     let _guard = capture().await;
-    let manager = RoomManager::for_test();
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test(real_adapter());
     let room = manager
         .serve_room(
             "issuer-bulk-disconnect",
@@ -473,10 +448,10 @@ async fn users_bulk_disconnected_event_preserves_contract_fields() {
         )
         .await
         .expect("test room should be served");
-    manager_join_user(&manager, &room, 1, &media_transport).await;
+    manager_join_user(&manager, &room, 1).await;
     // success case: user is in a live room; this also empties and destroys the room
     manager
-        .disconnect_users(room.uuid(), &[UserId::Integer(1)], &media_transport)
+        .disconnect_users(room.uuid(), &[UserId::Integer(1)])
         .await;
     assert_exact(
         telemetry_event::USERS_BULK_DISCONNECTED,
@@ -489,7 +464,7 @@ async fn users_bulk_disconnected_event_preserves_contract_fields() {
     );
     // room_missing case: the same room was destroyed by the previous call
     manager
-        .disconnect_users(room.uuid(), &[UserId::Integer(1)], &media_transport)
+        .disconnect_users(room.uuid(), &[UserId::Integer(1)])
         .await;
     assert_exact(
         telemetry_event::USERS_BULK_DISCONNECTED,
@@ -504,7 +479,8 @@ async fn users_bulk_disconnected_event_preserves_contract_fields() {
 
 #[tokio::test]
 async fn room_manager_concurrent_create_and_cleanup_are_idempotent_per_requester() {
-    let manager = RoomManager::for_test_with_admission_policy(RoomAdmissionPolicy::new(2));
+    let manager =
+        RoomManager::for_test_with_admission_policy(real_adapter(), RoomAdmissionPolicy::new(2));
     let config = RoomConfig::default();
     let requester = IpAddr::from(Ipv4Addr::LOCALHOST);
     let other_requester = IpAddr::from([198, 51, 100, 7]);
@@ -536,14 +512,13 @@ async fn room_manager_concurrent_create_and_cleanup_are_idempotent_per_requester
         other.uuid(),
         "another requester's issuer should reserve its own room"
     );
-    let media_transport = real_adapter();
-    manager_join_user(&manager, &first, 1, &media_transport).await;
+    manager_join_user(&manager, &first, 1).await;
     let room_id = first.uuid().to_owned();
     let user_ids = [UserId::Integer(1)];
 
     tokio::join!(
-        manager.disconnect_users(&room_id, &user_ids, &media_transport),
-        manager.disconnect_users(&room_id, &user_ids, &media_transport),
+        manager.disconnect_users(&room_id, &user_ids),
+        manager.disconnect_users(&room_id, &user_ids),
     );
 
     assert!(manager.get_by_uuid(&room_id).await.is_none());
@@ -560,9 +535,9 @@ async fn room_manager_concurrent_create_and_cleanup_are_idempotent_per_requester
 #[tokio::test]
 async fn manager_lifecycle_future_does_not_block_empty_cleanup() {
     let manager = Arc::new(RoomManager::for_test_with_admission_policy(
+        real_adapter(),
         RoomAdmissionPolicy::new(2),
     ));
-    let media_transport = real_adapter();
     let room = manager
         .serve_room(
             "issuer-a",
@@ -585,7 +560,6 @@ async fn manager_lifecycle_future_does_not_block_empty_cleanup() {
                 sender: first_tx,
                 mid_reuse: true,
             },
-            &media_transport,
         )
         .await
         .expect("initial user should join");
@@ -611,14 +585,12 @@ async fn manager_lifecycle_future_does_not_block_empty_cleanup() {
     let manager_for_close = Arc::clone(&manager);
     let room_id_for_close = room_id.clone();
     let first_user_for_close = first_user.clone();
-    let transport_for_close = media_transport.clone();
     let close_task = tokio::spawn(async move {
         manager_for_close
             .close_session(
                 &room_id_for_close,
                 &first_user_for_close,
                 first_connection_id,
-                &transport_for_close,
             )
             .await
     });
@@ -654,15 +626,16 @@ async fn manager_concurrent_overload_joins_revalidate_local_router_cap_at_commit
     const WORKER_COUNT: usize = 4;
     const CONCURRENT_JOINS: usize = 12;
 
-    let manager = Arc::new(manager_with_room_worker_policy(spillover_policy(
-        LOCAL_ROUTER_CAP,
-    )));
     let media_transport = real_adapter();
+    let manager = Arc::new(manager_with_room_worker_policy(
+        media_transport.clone(),
+        spillover_policy(LOCAL_ROUTER_CAP),
+    ));
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(vec![Some(0); WORKER_COUNT]);
     let room = serve_test_room(&manager, "issuer-concurrent-large-room-cap").await;
-    manager_join_user(&manager, &room, 1, &media_transport).await;
+    manager_join_user(&manager, &room, 1).await;
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(vec![Some(20), Some(0), Some(0), Some(0)]);
@@ -673,7 +646,6 @@ async fn manager_concurrent_overload_joins_revalidate_local_router_cap_at_commit
     for user_offset in 0..CONCURRENT_JOINS {
         let manager = Arc::clone(&manager);
         let room_id = room.uuid().to_owned();
-        let media_transport = media_transport.clone();
         join_tasks.push(tokio::spawn(async move {
             let (sender, _receiver) = test_sender();
             manager
@@ -686,7 +658,6 @@ async fn manager_concurrent_overload_joins_revalidate_local_router_cap_at_commit
                         sender,
                         mid_reuse: true,
                     },
-                    &media_transport,
                 )
                 .await
                 .expect("concurrent user should join through manager");
@@ -714,13 +685,16 @@ async fn manager_concurrent_overload_joins_revalidate_local_router_cap_at_commit
 async fn placement_reads_worker_health_after_the_commit_gate() {
     const WORKER_COUNT: usize = 4;
 
-    let manager = Arc::new(manager_with_room_worker_policy(spillover_policy(2)));
     let media_transport = real_adapter();
+    let manager = Arc::new(manager_with_room_worker_policy(
+        media_transport.clone(),
+        spillover_policy(2),
+    ));
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(vec![Some(0); WORKER_COUNT]);
     let room = serve_test_room(&manager, "issuer-fresh-placement-health").await;
-    manager_join_user(&manager, &room, 1, &media_transport).await;
+    manager_join_user(&manager, &room, 1).await;
     let primary_worker = room
         .test_api()
         .home_media_worker_id(&UserId::Integer(1))
@@ -738,9 +712,8 @@ async fn placement_reads_worker_health_after_the_commit_gate() {
     let pending_join = {
         let manager = Arc::clone(&manager);
         let room = Arc::clone(&room);
-        let media_transport = media_transport.clone();
         tokio::spawn(async move {
-            manager_join_user(&manager, &room, 2, &media_transport).await;
+            manager_join_user(&manager, &room, 2).await;
         })
     };
 
@@ -760,17 +733,17 @@ async fn placement_reads_worker_health_after_the_commit_gate() {
 #[tokio::test(flavor = "current_thread")]
 async fn spillover_media_diagnostics_use_connection_worker() {
     let _guard = capture().await;
-    let manager = manager_with_room_worker_policy(spillover_policy(2));
     let media_transport = real_adapter();
+    let manager = manager_with_room_worker_policy(media_transport.clone(), spillover_policy(2));
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(vec![Some(0), Some(0), None, None]);
     let room = serve_test_room(&manager, "issuer-spillover-diagnostics").await;
-    manager_join_user(&manager, &room, 1, &media_transport).await;
+    manager_join_user(&manager, &room, 1).await;
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(vec![Some(20), Some(0), None, None]);
-    let publisher_connection_id = manager_join_user(&manager, &room, 2, &media_transport).await;
+    let publisher_connection_id = manager_join_user(&manager, &room, 2).await;
     let publisher_id = UserId::Integer(2);
     let media_worker_id = 1;
     assert_home_worker(&room, 2, media_worker_id).await;
@@ -796,7 +769,6 @@ async fn spillover_media_diagnostics_use_connection_worker() {
                 transport_media_id,
                 consumable_rtp_parameters: test_audio_rtp_parameters(),
             },
-            &media_transport,
         )
         .await
         .expect("synthetic negotiated publish should commit");
@@ -814,7 +786,7 @@ async fn spillover_media_diagnostics_use_connection_worker() {
 
     assert!(
         room.test_api()
-            .deactivate_publication(&publisher_id, &stream_id, &media_transport)
+            .deactivate_publication(&publisher_id, &stream_id)
             .await
     );
     assert!(
@@ -846,7 +818,7 @@ async fn spillover_media_diagnostics_use_connection_worker() {
 async fn expired_reservation_is_reaped_and_frees_the_issuer_alias() {
     const ISSUER: &str = "issuer-reservation-expiry";
 
-    let manager = RoomManager::for_test_with_reservation_ttl(Duration::ZERO);
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), Duration::ZERO);
     let room = serve_test_room(&manager, ISSUER).await;
     let room_id = room.uuid().to_owned();
 
@@ -876,7 +848,7 @@ async fn expired_reservation_is_reaped_and_frees_the_issuer_alias() {
 async fn serving_an_existing_room_renews_its_reservation() {
     const ISSUER: &str = "issuer-serve-renews-reservation";
 
-    let manager = RoomManager::for_test_with_reservation_ttl(LONG_EXPIRATION);
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), LONG_EXPIRATION);
     let room = serve_test_room(&manager, ISSUER).await;
 
     assert!(
@@ -905,10 +877,9 @@ async fn serving_an_existing_room_renews_its_reservation() {
 async fn serving_a_joined_room_does_not_rearm_its_reservation() {
     const ISSUER: &str = "issuer-serve-after-join";
 
-    let manager = RoomManager::for_test_with_reservation_ttl(Duration::ZERO);
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), Duration::ZERO);
     let room = serve_test_room(&manager, ISSUER).await;
-    manager_join_user(&manager, &room, 1, &media_transport).await;
+    manager_join_user(&manager, &room, 1).await;
 
     // `/v1/channel` keeps serving a room its users are already in, and the
     // reaper does not check membership, so a deadline re-armed here would reap
@@ -939,8 +910,7 @@ async fn serving_a_joined_room_does_not_rearm_its_reservation() {
 
 #[tokio::test]
 async fn a_joined_room_has_no_reservation_deadline() {
-    let manager = RoomManager::for_test_with_reservation_ttl(LONG_EXPIRATION);
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), LONG_EXPIRATION);
     let room = serve_test_room(&manager, "issuer-joined-reservation").await;
     assert!(
         manager
@@ -949,7 +919,7 @@ async fn a_joined_room_has_no_reservation_deadline() {
         "an unjoined room should carry a reservation deadline"
     );
 
-    let connection_id = manager_join_user(&manager, &room, 1, &media_transport).await;
+    let connection_id = manager_join_user(&manager, &room, 1).await;
 
     assert!(
         !manager
@@ -969,12 +939,7 @@ async fn a_joined_room_has_no_reservation_deadline() {
 
     assert!(
         manager
-            .close_session(
-                room.uuid(),
-                &UserId::Integer(1),
-                connection_id,
-                &media_transport,
-            )
+            .close_session(room.uuid(), &UserId::Integer(1), connection_id)
             .await
     );
     assert!(
@@ -995,16 +960,17 @@ async fn a_joined_room_has_no_reservation_deadline() {
 
 #[tokio::test]
 async fn expiry_loses_to_an_in_flight_first_join() {
-    let manager = Arc::new(RoomManager::for_test_with_reservation_ttl(LONG_EXPIRATION));
-    let media_transport = real_adapter();
+    let manager = Arc::new(RoomManager::for_test_with_reservation_ttl(
+        real_adapter(),
+        LONG_EXPIRATION,
+    ));
     let room = serve_test_room(&manager, "issuer-join-outruns-expiry").await;
     let gate = Arc::new(JoinPlacementTestGate::new(1));
     manager.set_join_placement_gate_for_test(Arc::clone(&gate));
     let pending_join = {
         let manager = Arc::clone(&manager);
         let room = Arc::clone(&room);
-        let media_transport = media_transport.clone();
-        tokio::spawn(async move { manager_join_user(&manager, &room, 1, &media_transport).await })
+        tokio::spawn(async move { manager_join_user(&manager, &room, 1).await })
     };
 
     timeout(Duration::from_secs(5), gate.hold_all_ready())
@@ -1046,17 +1012,14 @@ async fn expiry_loses_to_an_in_flight_first_join() {
 async fn a_join_between_the_deadline_and_the_reaper_keeps_the_room() {
     const ISSUER: &str = "issuer-join-outruns-reaper";
 
-    let manager = RoomManager::for_test_with_reservation_ttl(Duration::ZERO);
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), Duration::ZERO);
     let room = serve_test_room(&manager, ISSUER).await;
     let room_id = room.uuid().to_owned();
 
     // the deadline has already passed, but no reaper pass has claimed the row,
     // so the room is still in the directory and still joinable
     assert!(
-        try_manager_join_user(&manager, &room_id, 1, &media_transport)
-            .await
-            .is_ok(),
+        try_manager_join_user(&manager, &room_id, 1).await.is_ok(),
         "a room past its deadline stays joinable until the reaper claims it"
     );
 
@@ -1093,6 +1056,7 @@ async fn a_join_between_the_deadline_and_the_reaper_keeps_the_room() {
 #[tokio::test]
 async fn a_failed_first_join_does_not_extend_the_reservation() {
     let manager = RoomManager::for_test_with_runtime_policy_and_reservation_ttl(
+        real_adapter(),
         super::super::RoomRuntimePolicy::new(
             RoomAdmissionPolicy::new(0),
             RuntimeFeatureFlags::default(),
@@ -1100,11 +1064,10 @@ async fn a_failed_first_join_does_not_extend_the_reservation() {
         ),
         LONG_EXPIRATION,
     );
-    let media_transport = real_adapter();
     let room = serve_test_room(&manager, "issuer-failed-join-reservation").await;
 
     assert!(matches!(
-        try_manager_join_user(&manager, room.uuid(), 1, &media_transport).await,
+        try_manager_join_user(&manager, room.uuid(), 1).await,
         Err(RoomManagerJoinError::RoomFull)
     ));
 
@@ -1128,7 +1091,7 @@ async fn a_failed_first_join_does_not_extend_the_reservation() {
 #[tokio::test(flavor = "current_thread")]
 async fn room_reservation_expired_event_preserves_contract_fields() {
     let _guard = capture().await;
-    let manager = RoomManager::for_test_with_reservation_ttl(Duration::ZERO);
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), Duration::ZERO);
     let room = serve_test_room(&manager, "issuer-reservation-expiry-events").await;
 
     // `assert_exact` requires exactly one matching event, so a reaper that re-logged every tick would fail here
@@ -1143,7 +1106,7 @@ async fn room_reservation_expired_event_preserves_contract_fields() {
 
 #[tokio::test]
 async fn a_conflicting_reservation_leaves_the_current_room_in_place() {
-    let manager = RoomManager::for_test();
+    let manager = RoomManager::for_test(real_adapter());
     let room = serve_test_room(&manager, "issuer-conflicting-reservation").await;
 
     assert!(matches!(
@@ -1174,7 +1137,7 @@ async fn a_conflicting_reservation_leaves_the_current_room_in_place() {
 #[tokio::test(flavor = "current_thread")]
 async fn room_reservation_conflict_event_preserves_contract_fields() {
     let _guard = capture().await;
-    let manager = RoomManager::for_test();
+    let manager = RoomManager::for_test(real_adapter());
     let room = serve_test_room(&manager, "issuer-reservation-conflict-events").await;
     let conflicting_config = RoomConfig {
         web_rtc_enabled: false,
@@ -1205,19 +1168,13 @@ async fn room_reservation_conflict_event_preserves_contract_fields() {
 
 #[tokio::test]
 async fn a_rejoin_during_the_departure_grace_keeps_the_room() {
-    let manager = RoomManager::for_test_with_reservation_ttl(LONG_EXPIRATION);
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), LONG_EXPIRATION);
     let room = serve_test_room(&manager, "issuer-grace-rejoin").await;
-    let connection_id = manager_join_user(&manager, &room, 1, &media_transport).await;
+    let connection_id = manager_join_user(&manager, &room, 1).await;
 
     assert!(
         manager
-            .close_session(
-                room.uuid(),
-                &UserId::Integer(1),
-                connection_id,
-                &media_transport,
-            )
+            .close_session(room.uuid(), &UserId::Integer(1), connection_id)
             .await
     );
     assert!(
@@ -1227,7 +1184,7 @@ async fn a_rejoin_during_the_departure_grace_keeps_the_room() {
 
     // the reconnecting client presents the uuid it left, which is still current
     assert!(
-        try_manager_join_user(&manager, room.uuid(), 1, &media_transport)
+        try_manager_join_user(&manager, room.uuid(), 1)
             .await
             .is_ok(),
         "a room inside its departure grace should still admit its user"
@@ -1257,18 +1214,12 @@ async fn a_rejoin_during_the_departure_grace_keeps_the_room() {
 async fn serving_a_room_in_its_departure_grace_restores_its_reservation() {
     const ISSUER: &str = "issuer-grace-renewal";
 
-    let manager = RoomManager::for_test_with_reservation_ttl(LONG_EXPIRATION);
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), LONG_EXPIRATION);
     let room = serve_test_room(&manager, ISSUER).await;
-    let connection_id = manager_join_user(&manager, &room, 1, &media_transport).await;
+    let connection_id = manager_join_user(&manager, &room, 1).await;
     assert!(
         manager
-            .close_session(
-                room.uuid(),
-                &UserId::Integer(1),
-                connection_id,
-                &media_transport,
-            )
+            .close_session(room.uuid(), &UserId::Integer(1), connection_id)
             .await
     );
 
@@ -1292,7 +1243,7 @@ async fn serving_a_room_in_its_departure_grace_restores_its_reservation() {
     manager.check_expired_room_reservations().await;
     assert!(manager.get_by_uuid(room.uuid()).await.is_some());
 
-    manager_join_user(&manager, &room, 1, &media_transport).await;
+    manager_join_user(&manager, &room, 1).await;
 
     assert!(
         !manager
@@ -1304,19 +1255,13 @@ async fn serving_a_room_in_its_departure_grace_restores_its_reservation() {
 
 #[tokio::test]
 async fn a_zero_departure_grace_removes_the_empty_room_immediately() {
-    let manager = RoomManager::for_test_with_departure_grace(Duration::ZERO);
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test_with_departure_grace(real_adapter(), Duration::ZERO);
     let room = serve_test_room(&manager, "issuer-zero-grace").await;
-    let connection_id = manager_join_user(&manager, &room, 1, &media_transport).await;
+    let connection_id = manager_join_user(&manager, &room, 1).await;
 
     assert!(
         manager
-            .close_session(
-                room.uuid(),
-                &UserId::Integer(1),
-                connection_id,
-                &media_transport,
-            )
+            .close_session(room.uuid(), &UserId::Integer(1), connection_id)
             .await
     );
 
@@ -1329,18 +1274,12 @@ async fn a_zero_departure_grace_removes_the_empty_room_immediately() {
 
 #[tokio::test]
 async fn an_administrative_disconnect_removes_a_room_awaiting_collection() {
-    let manager = RoomManager::for_test_with_reservation_ttl(LONG_EXPIRATION);
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), LONG_EXPIRATION);
     let room = serve_test_room(&manager, "issuer-grace-disconnect").await;
-    let connection_id = manager_join_user(&manager, &room, 1, &media_transport).await;
+    let connection_id = manager_join_user(&manager, &room, 1).await;
     assert!(
         manager
-            .close_session(
-                room.uuid(),
-                &UserId::Integer(1),
-                connection_id,
-                &media_transport,
-            )
+            .close_session(room.uuid(), &UserId::Integer(1), connection_id)
             .await
     );
     assert!(manager.has_room_departure_grace_for_test(room.uuid()).await);
@@ -1348,11 +1287,7 @@ async fn an_administrative_disconnect_removes_a_room_awaiting_collection() {
     // the departed user has no session left, so this disconnect only confirms
     // that the room is empty
     manager
-        .disconnect_users(
-            room.uuid(),
-            slice::from_ref(&UserId::Integer(1)),
-            &media_transport,
-        )
+        .disconnect_users(room.uuid(), slice::from_ref(&UserId::Integer(1)))
         .await;
 
     assert!(
@@ -1365,19 +1300,13 @@ async fn an_administrative_disconnect_removes_a_room_awaiting_collection() {
 #[tokio::test(flavor = "current_thread")]
 async fn room_destroyed_event_waits_for_collection_after_the_departure_grace() {
     let _guard = capture().await;
-    let manager = RoomManager::for_test_with_reservation_ttl(LONG_EXPIRATION);
-    let media_transport = real_adapter();
+    let manager = RoomManager::for_test_with_reservation_ttl(real_adapter(), LONG_EXPIRATION);
     let room = serve_test_room(&manager, "issuer-grace-events").await;
-    let connection_id = manager_join_user(&manager, &room, 1, &media_transport).await;
+    let connection_id = manager_join_user(&manager, &room, 1).await;
 
     assert!(
         manager
-            .close_session(
-                room.uuid(),
-                &UserId::Integer(1),
-                connection_id,
-                &media_transport,
-            )
+            .close_session(room.uuid(), &UserId::Integer(1), connection_id)
             .await
     );
     assert_no_event(

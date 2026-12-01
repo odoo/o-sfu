@@ -72,14 +72,17 @@ pub fn media_transport() -> Result<MediaTransport> {
     .map_err(|error| anyhow!("test media transport should build: {error}"))
 }
 
-pub fn manager_with_policy(policy: RoomWorkerPolicy) -> RoomManager {
+pub fn manager_with_policy(
+    media_transport: MediaTransport,
+    policy: RoomWorkerPolicy,
+) -> RoomManager {
     let runtime_policy = RoomRuntimePolicy::new(
         RoomAdmissionPolicy::new(DEFAULT_MAX_SESSIONS),
         RuntimeFeatureFlags::default(),
         sample_client_rtp_capabilities(),
     )
     .with_room_worker_policy(policy);
-    RoomManager::for_test_with_runtime_policy(runtime_policy)
+    RoomManager::for_test_with_runtime_policy(media_transport, runtime_policy)
 }
 
 pub fn spillover_policy(max_local_routers: usize) -> Result<RoomWorkerPolicy> {
@@ -105,9 +108,8 @@ pub async fn join_user(
     manager: &RoomManager,
     room: &Arc<Room>,
     raw_user_id: i64,
-    media_transport: &MediaTransport,
 ) -> Result<ConnectionId> {
-    join_user_with_receiver(manager, room, raw_user_id, media_transport)
+    join_user_with_receiver(manager, room, raw_user_id)
         .await
         .map(|(connection_id, _receiver)| connection_id)
 }
@@ -116,7 +118,6 @@ pub async fn join_user_with_receiver(
     manager: &RoomManager,
     room: &Arc<Room>,
     raw_user_id: i64,
-    media_transport: &MediaTransport,
 ) -> Result<(ConnectionId, UserOutboundReceiver)> {
     let (sender, receiver) = test_sender();
     let session = manager
@@ -129,7 +130,6 @@ pub async fn join_user_with_receiver(
                 sender,
                 mid_reuse: true,
             },
-            media_transport,
         )
         .await
         .map_err(|error| anyhow!("user should join through manager: {error:?}"))?;
@@ -141,15 +141,9 @@ pub async fn close_user(
     room: &Arc<Room>,
     raw_user_id: i64,
     connection_id: ConnectionId,
-    media_transport: &MediaTransport,
 ) -> Result<()> {
     manager
-        .close_session(
-            room.uuid(),
-            &UserId::Integer(raw_user_id),
-            connection_id,
-            media_transport,
-        )
+        .close_session(room.uuid(), &UserId::Integer(raw_user_id), connection_id)
         .await
         .then_some(())
         .ok_or_else(|| anyhow!("user session should close"))
@@ -157,7 +151,6 @@ pub async fn close_user(
 
 pub struct ReadyRoom {
     pub room: Arc<Room>,
-    pub media_transport: MediaTransport,
     receivers: BTreeMap<i64, UserOutboundReceiver>,
     pub sessions: BTreeMap<i64, MediaSession>,
 }
@@ -183,10 +176,9 @@ impl ReadyRoom {
 }
 
 pub async fn join_ready_users(user_ids: &[i64]) -> Result<ReadyRoom> {
-    let manager = Arc::new(RoomManager::for_test());
+    let manager = Arc::new(RoomManager::for_test(media_transport()?));
     let room = serve_room(&manager, "issuer-core-room-ready").await?;
-    let media_transport = media_transport()?;
-    let core = SfuCore::new(media_transport.clone(), Arc::clone(&manager));
+    let core = SfuCore::new(Arc::clone(&manager));
     let mut receivers = BTreeMap::new();
     let mut sessions = BTreeMap::new();
     for &raw_user_id in user_ids {
@@ -205,14 +197,13 @@ pub async fn join_ready_users(user_ids: &[i64]) -> Result<ReadyRoom> {
             .await
             .map_err(|error| anyhow!("user should join through core: {error:?}"))?;
         room.test_api()
-            .make_session_ready(session.user_id(), &media_transport)
+            .make_session_ready(session.user_id())
             .await?;
         receivers.insert(raw_user_id, receiver);
         sessions.insert(raw_user_id, session);
     }
     Ok(ReadyRoom {
         room,
-        media_transport,
         receivers,
         sessions,
     })
@@ -241,25 +232,19 @@ pub async fn publish_track(
     user_id: &UserId,
     stream_type: TestSourceKind,
     rtp_parameters: MediaStream,
-    media_transport: &MediaTransport,
 ) -> Result<UserStreamId> {
     room.test_api()
-        .publish_track(user_id, stream_type, rtp_parameters, media_transport)
+        .publish_track(user_id, stream_type, rtp_parameters)
         .await
         .ok_or_else(|| anyhow!("track should publish"))
 }
 
-pub async fn publish_audio_and_camera(
-    room: &Arc<Room>,
-    user_id: &UserId,
-    media_transport: &MediaTransport,
-) -> Result<()> {
+pub async fn publish_audio_and_camera(room: &Arc<Room>, user_id: &UserId) -> Result<()> {
     publish_track(
         room,
         user_id,
         TestSourceKind::AudioDetector,
         test_audio_rtp_parameters(),
-        media_transport,
     )
     .await?;
     publish_track(
@@ -267,7 +252,6 @@ pub async fn publish_audio_and_camera(
         user_id,
         TestSourceKind::ScalableVideo,
         sample_simulcast_video_rtp_parameters(None),
-        media_transport,
     )
     .await?;
     Ok(())
