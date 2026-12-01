@@ -15,7 +15,7 @@ use o_sfu_model::{UserId, UserInfo, UserPermissions};
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use tokio::{task, time};
 
-use super::{RoomEffectContext, RoomEffects};
+use super::{PublicationEffects, RoomEffectContext, RoomEffects};
 use crate::{
     ConnectionId,
     engine::{
@@ -26,7 +26,9 @@ use crate::{
         room::{
             Room, RoomConfig, RoomManager, UserCloseReason, UserOutbound, UserOutboundReceiver,
             UserOutboundSender,
-            media_graph::{PublishCommit, ReceiverRouteCommit, ReceiverRouteWork},
+            media_graph::{
+                ConsumerSetupOrigin, PublishCommit, ReceiverRouteCommit, ReceiverRouteWork,
+            },
         },
     },
 };
@@ -48,10 +50,11 @@ async fn dropping_signaling_or_policy_only_batch_diagnoses_unfinished_room_effec
             },
         )
         .expect("current user presence should commit");
-    assert_unfinished_room_effects(RoomEffects::from_presence(presence));
+    assert_unfinished_room_effects(RoomEffects::from(presence));
     for start_execution in [false, true] {
-        let effects = RoomEffects::from_receiver_intent(ReceiverRouteCommit {
+        let effects = RoomEffects::from(ReceiverRouteCommit {
             work: ReceiverRouteWork::default(),
+            origin: ConsumerSetupOrigin::Subscribe,
             track_snapshots: Vec::new(),
         });
         if start_execution {
@@ -66,7 +69,7 @@ async fn dropping_signaling_or_policy_only_batch_diagnoses_unfinished_room_effec
 
 #[test]
 fn dropping_publication_wrapper_preserves_room_effects_obligation() {
-    assert_unfinished_room_effects(RoomEffects::from_publish(PublishCommit {
+    assert_unfinished_room_effects(PublicationEffects::from(PublishCommit {
         receiver_route_work: ReceiverRouteWork::default(),
         presence: None,
     }));
@@ -87,7 +90,7 @@ async fn state_only_simulation_completes_batch_and_teardown_obligations() {
         .await
         .close_connection(&fixture.user_id, fixture.connection_id)
         .expect("current connection should close");
-    RoomEffects::from_connection_close(commit)
+    RoomEffects::from(commit)
         .execute(&fixture.room, RoomEffectContext::state_only(None))
         .await;
     assert!(matches!(
@@ -127,7 +130,7 @@ async fn cancelling_after_transport_teardown_keeps_room_effects_obligation() {
         .expect("current connection should close");
     let _policy_guard = fixture.room.lock_source_policy().await;
     let mut execution = Box::pin(
-        RoomEffects::from_connection_close(commit)
+        RoomEffects::from(commit)
             .execute(&fixture.room, RoomEffectContext::runtime(&media_transport)),
     );
     time::timeout(Duration::from_secs(5), async {

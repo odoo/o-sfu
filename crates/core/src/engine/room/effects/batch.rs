@@ -7,11 +7,9 @@ use crate::engine::{
         Room, SourcePolicyGuard,
         media_graph::{
             ConsumerSetupOrigin, ProducerActivityCommit, PublishCommit, ReceiverRouteCommit,
-            ReceiverRouteWork,
         },
         state::{
-            ConnectionCloseCommit, DisconnectCommit, LifecycleEffects, PresenceCommit,
-            UserJoinedFanout,
+            ConnectionCloseCommit, DisconnectCommit, JoinCommit, PresenceCommit, UserJoinedFanout,
         },
     },
 };
@@ -62,7 +60,7 @@ impl<'a> RoomEffectContext<'a> {
 ///   - return commit data
 ///             |
 ///             v  drop RoomState write lock
-/// RoomEffects::from_*(commit) -> execute
+/// RoomEffects::from(commit) -> execute
 ///             |
 ///             v  step 1: transport execution
 ///   +-----------------------------------------------------------+
@@ -87,7 +85,7 @@ impl<'a> RoomEffectContext<'a> {
 ///   +-----------------------------------------------------------+
 /// ```
 ///
-/// Publication commits return [`PublicationEffects`] so their execution requires
+/// Publication commits convert into [`PublicationEffects`] so their execution requires
 /// the source-policy guard held since the state commit.
 /// A nonempty batch retains its obligation until transport, policy and output
 /// finish. Cancellation after transport still leaves the batch unfinished.
@@ -111,11 +109,14 @@ pub(in crate::engine::room) struct PublicationEffects {
     policy_before_transport: bool,
 }
 
-impl RoomEffects {
-    pub(in crate::engine::room) fn from_join(
-        effects: LifecycleEffects,
-        transport_plan: RoomTransportPlan,
-    ) -> Self {
+// Conversions name all commit fields. Adding a commit field breaks the build here.
+impl From<JoinCommit> for RoomEffects {
+    fn from(commit: JoinCommit) -> Self {
+        let JoinCommit {
+            effects,
+            transport_session_key: _,
+            transport_plan,
+        } = commit;
         let mut batch = RoomEffectWork {
             transport: transport_plan,
             ..RoomEffectWork::default()
@@ -124,15 +125,17 @@ impl RoomEffects {
         batch.output.lifecycle = effects;
         Self(Some(Obligation::new(batch)))
     }
+}
 
-    pub(in crate::engine::room) fn from_connection_close(commit: ConnectionCloseCommit) -> Self {
+impl From<ConnectionCloseCommit> for RoomEffects {
+    fn from(commit: ConnectionCloseCommit) -> Self {
         let mut batch = RoomEffectWork::default();
         match commit {
             ConnectionCloseCommit::Current {
                 session_teardown,
                 effects,
                 transport_plan,
-                ..
+                evictions: _,
             } => {
                 batch.transport = transport_plan;
                 batch.output.lifecycle = effects;
@@ -145,41 +148,73 @@ impl RoomEffects {
         }
         Self(Some(Obligation::new(batch)))
     }
+}
 
-    pub(in crate::engine::room) fn from_disconnect(commit: DisconnectCommit) -> Self {
+impl From<DisconnectCommit> for RoomEffects {
+    fn from(commit: DisconnectCommit) -> Self {
+        let DisconnectCommit {
+            session_teardowns,
+            effects,
+            transport_plan,
+            evictions: _,
+        } = commit;
         let mut batch = RoomEffectWork {
-            transport: commit.transport_plan,
+            transport: transport_plan,
             ..RoomEffectWork::default()
         };
         batch.source_policy.request();
-        batch.output.lifecycle = commit.effects;
-        batch.transport.extend_teardown(commit.session_teardowns);
+        batch.output.lifecycle = effects;
+        batch.transport.extend_teardown(session_teardowns);
         Self(Some(Obligation::new(batch)))
     }
+}
 
-    pub(in crate::engine::room) fn from_presence(commit: PresenceCommit) -> Self {
+impl From<PresenceCommit> for RoomEffects {
+    fn from(commit: PresenceCommit) -> Self {
+        let PresenceCommit { fanout } = commit;
         let mut batch = RoomEffectWork::default();
-        batch.output.user_info = Some(commit.fanout);
+        batch.output.user_info = Some(fanout);
         batch.source_policy.request();
         Self(Some(Obligation::new(batch)))
     }
+}
 
-    pub(in crate::engine::room) fn from_publish(commit: PublishCommit) -> PublicationEffects {
+impl From<ReceiverRouteCommit> for RoomEffects {
+    fn from(commit: ReceiverRouteCommit) -> Self {
+        let ReceiverRouteCommit {
+            work,
+            origin,
+            track_snapshots,
+        } = commit;
+        let mut batch = RoomEffectWork::default();
+        batch.transport.push_receiver_work(work, origin);
+        batch.output.track_snapshots = track_snapshots;
+        batch.source_policy.request();
+        Self(Some(Obligation::new(batch)))
+    }
+}
+
+impl From<PublishCommit> for PublicationEffects {
+    fn from(commit: PublishCommit) -> Self {
+        let PublishCommit {
+            receiver_route_work,
+            presence,
+        } = commit;
         let mut batch = RoomEffectWork::default();
         batch
             .transport
-            .push_receiver_work(commit.receiver_route_work, ConsumerSetupOrigin::Publish);
-        batch.output.user_info_before_policy = commit.presence.map(|presence| presence.fanout);
+            .push_receiver_work(receiver_route_work, ConsumerSetupOrigin::Publish);
+        batch.output.user_info_before_policy = presence.map(|PresenceCommit { fanout }| fanout);
         batch.source_policy.request();
-        PublicationEffects {
+        Self {
             batch: Obligation::new(batch),
             policy_before_transport: false,
         }
     }
+}
 
-    pub(in crate::engine::room) fn from_publication_activity(
-        commit: ProducerActivityCommit,
-    ) -> PublicationEffects {
+impl From<ProducerActivityCommit> for PublicationEffects {
+    fn from(commit: ProducerActivityCommit) -> Self {
         let ProducerActivityCommit {
             source,
             stream_id,
@@ -191,36 +226,16 @@ impl RoomEffects {
         let mut batch = RoomEffectWork::default();
         batch.transport.push_producer(source, stream_id, update);
         batch.output.track_snapshots = track_snapshots;
-        batch.output.user_info_before_policy = presence.map(|presence| presence.fanout);
+        batch.output.user_info_before_policy = presence.map(|PresenceCommit { fanout }| fanout);
         batch.source_policy.request();
-        PublicationEffects {
+        Self {
             batch: Obligation::new(batch),
             policy_before_transport,
         }
     }
+}
 
-    pub(in crate::engine::room) fn from_receiver_intent(commit: ReceiverRouteCommit) -> Self {
-        let batch = Self::receiver_route_work(commit.work, ConsumerSetupOrigin::Subscribe);
-        Self(Some(Obligation::new(batch)))
-    }
-
-    pub(in crate::engine::room) fn from_consumer_readiness(commit: ReceiverRouteCommit) -> Self {
-        let ReceiverRouteCommit {
-            work,
-            track_snapshots,
-        } = commit;
-        let mut batch = Self::receiver_route_work(work, ConsumerSetupOrigin::Readiness);
-        batch.output.track_snapshots = track_snapshots;
-        Self(Some(Obligation::new(batch)))
-    }
-
-    fn receiver_route_work(work: ReceiverRouteWork, origin: ConsumerSetupOrigin) -> RoomEffectWork {
-        let mut batch = RoomEffectWork::default();
-        batch.transport.push_receiver_work(work, origin);
-        batch.source_policy.request();
-        batch
-    }
-
+impl RoomEffects {
     /// preserves the room-wide side-effect order across transport and policy work
     pub async fn execute(self, room: &Room, context: RoomEffectContext<'_>) {
         if let Some(batch) = self.0 {

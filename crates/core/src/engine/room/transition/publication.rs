@@ -28,7 +28,7 @@ use tracing::warn;
 
 use super::super::{
     RoomUserOperation, SourcePolicyGuard,
-    effects::batch::{RoomEffectContext, RoomEffects},
+    effects::batch::{PublicationEffects, RoomEffectContext},
     media_graph::{ProducerActivityCommit, PublishIntentPlan, ValidatedPublish},
 };
 use crate::engine::{
@@ -239,7 +239,7 @@ async fn execute_publication_activity(
     media_transport: &MediaTransport,
     commit: ProducerActivityCommit,
 ) {
-    RoomEffects::from_publication_activity(commit)
+    PublicationEffects::from(commit)
         .execute(guard, RoomEffectContext::runtime(media_transport))
         .await;
 }

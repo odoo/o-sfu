@@ -393,11 +393,11 @@ fn stored_intent_attaches_before_readiness_then_reserves_setup() {
     let receiver_connection = join_test_user(&mut state, &receiver);
     let intent = source_publish_intent_for_source(TestSourceKind::ScalableVideo);
     let intents = subscription_intents_from_test_states(&scalable_video_states(false));
-    assert!(
-        state
-            .apply_receiver_intent(&receiver, receiver_connection, &publisher, &intents)
-            .is_some()
-    );
+    let stored = state
+        .apply_receiver_intent(&receiver, receiver_connection, &publisher, &intents)
+        .expect("current receiver should store intent");
+    assert!(matches!(stored.origin, ConsumerSetupOrigin::Subscribe));
+    assert!(stored.track_snapshots.is_empty());
     let publisher_connection = join_test_user(&mut state, &publisher);
     assert!(
         state
@@ -440,6 +440,7 @@ fn stored_intent_attaches_before_readiness_then_reserves_setup() {
     let readiness = state
         .refresh_consumer_readiness(&receiver, receiver_connection, &[])
         .expect("receiver should remain current");
+    assert!(matches!(readiness.origin, ConsumerSetupOrigin::Readiness));
     assert_eq!(readiness.work.setups.len(), 1);
 }
 

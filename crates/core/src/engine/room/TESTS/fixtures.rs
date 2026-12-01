@@ -323,10 +323,13 @@ pub(super) async fn setup_two_ready_users_with_media_metrics() -> (
 pub(super) async fn setup_pending_consumer_readiness_scenario() -> (
     Arc<super::super::Room>,
     MediaTransport,
+    Arc<RuntimeMetrics>,
     UserOutboundReceiver,
     UserOutboundReceiver,
 ) {
-    let fixture = setup_joined_users_with_ready_publisher(real_adapter()).await;
+    let metrics = Arc::new(RuntimeMetrics::default());
+    let adapter = real_adapter_with_metrics(Arc::clone(&metrics));
+    let fixture = setup_joined_users_with_ready_publisher(adapter).await;
     try_publish_camera(&fixture.room, &UserId::Integer(1), &fixture.adapter)
         .await
         .expect("camera should publish before the subscriber is ready");
@@ -334,6 +337,7 @@ pub(super) async fn setup_pending_consumer_readiness_scenario() -> (
     (
         fixture.room,
         fixture.adapter,
+        metrics,
         fixture.first_rx,
         fixture.second_rx,
     )

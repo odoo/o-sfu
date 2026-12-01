@@ -29,7 +29,7 @@ and executes its effects after the guard is released.
 let mut state = self.state.write().await;
 if let Some(commit) = state.apply_presence_update(...) {
     // The room-state guard remains held while the effect waits.
-    RoomEffects::from_presence(commit).execute(...).await;
+    RoomEffects::from(commit).execute(...).await;
 }
 ```
 
@@ -42,7 +42,7 @@ let commit = {
 };
 // The block released the room-state guard before the effect can suspend.
 if let Some(commit) = commit {
-    RoomEffects::from_presence(commit).execute(...).await;
+    RoomEffects::from(commit).execute(...).await;
 }
 ```
 
