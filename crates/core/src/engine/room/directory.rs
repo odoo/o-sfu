@@ -26,6 +26,7 @@ use crate::{
 };
 
 #[cfg(any(test, feature = "testing-transport"))]
+#[path = "directory/TESTS/test_support.rs"]
 mod test_support;
 
 fn rfc3339_now() -> String {

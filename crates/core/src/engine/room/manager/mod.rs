@@ -57,6 +57,7 @@ use crate::{
 };
 
 #[cfg(any(test, feature = "testing-transport"))]
+#[path = "TESTS/test_support.rs"]
 mod test_support;
 
 const SOURCE_POLICY_CONCURRENCY: usize = 8;

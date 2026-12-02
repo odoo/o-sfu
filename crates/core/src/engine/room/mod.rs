@@ -27,6 +27,7 @@ mod read_model;
 mod recording;
 mod state;
 #[cfg(any(test, feature = "testing-transport"))]
+#[path = "TESTS/test_support/mod.rs"]
 pub mod test_support;
 mod transition;
 

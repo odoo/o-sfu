@@ -42,6 +42,7 @@ use crate::{
 
 mod staging;
 #[cfg(any(test, feature = "testing-transport"))]
+#[path = "publication/TESTS/test_support.rs"]
 mod test_support;
 
 pub use staging::{StagedPublish, StagedPublishes};

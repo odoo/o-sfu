@@ -165,5 +165,4 @@ impl LocalSendBenchFixture {
 }
 
 #[cfg(test)]
-#[path = "../TESTS/benchmark_support/local_send.rs"]
 mod tests;

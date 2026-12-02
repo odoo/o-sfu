@@ -44,6 +44,7 @@ use crate::{
 };
 
 #[cfg(any(test, feature = "internal-benchmarks"))]
+#[path = "forward_flush/TESTS/test_support.rs"]
 pub(super) mod test_support;
 
 /// Effects produced while forwarding a batch on one RTC worker.

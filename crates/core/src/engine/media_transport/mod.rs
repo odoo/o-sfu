@@ -24,6 +24,7 @@ mod route_control;
 mod rtc;
 mod teardown;
 #[cfg(any(test, feature = "testing-transport"))]
+#[path = "TESTS/test_support/mod.rs"]
 pub mod test_support;
 mod types;
 mod workers;

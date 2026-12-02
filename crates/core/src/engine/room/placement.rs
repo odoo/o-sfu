@@ -21,6 +21,7 @@ use crate::{
 };
 
 #[cfg(any(test, feature = "testing-transport"))]
+#[path = "placement/TESTS/test_support.rs"]
 pub(super) mod test_support;
 
 #[cfg(any(test, feature = "testing-transport"))]

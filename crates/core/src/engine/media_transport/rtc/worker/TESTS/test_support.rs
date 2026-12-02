@@ -497,5 +497,5 @@ impl Default for RtcWorker {
 }
 
 #[cfg(test)]
-#[path = "TESTS/worker_exit.rs"]
+#[path = "worker_exit.rs"]
 mod worker_exit_tests;
