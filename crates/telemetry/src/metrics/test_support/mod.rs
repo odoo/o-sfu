@@ -453,38 +453,3 @@ impl RuntimeMetricsSnapshotTestExt for RuntimeMetricsSnapshot {}
 fn metric_label<L: ExportedMetricLabel>(label: L) -> &'static str {
     label.label_value()
 }
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-    use crate::metrics::{RuntimeMetrics, test_support::snapshot::SnapshotWriter};
-
-    #[test]
-    #[should_panic(expected = "missing gauge sample")]
-    fn missing_gauge_sample_fails() {
-        let snapshot = SnapshotWriter::default().finish();
-        let _ = snapshot.gauge_value(MetricName::HttpInflightRequests, &[]);
-    }
-
-    #[test]
-    #[should_panic(expected = "missing histogram bucket")]
-    fn missing_histogram_bucket_fails() {
-        let snapshot = RuntimeMetrics::default().snapshot();
-        let _ = snapshot.histogram_bucket_value(MetricName::WsAuthDurationSeconds, &[], "missing");
-    }
-
-    #[test]
-    fn transport_lifetime_bucket_boundaries_use_supplied_durations() {
-        let metrics = RuntimeMetrics::default();
-        metrics.record_transport_user_lifetime(Duration::from_secs(1));
-        metrics.record_transport_user_lifetime(Duration::from_secs(1) + Duration::from_micros(1));
-        metrics.record_transport_user_lifetime(Duration::from_secs(10));
-        let snapshot = metrics.snapshot();
-        assert_eq!(snapshot.transport_user_lifetime_le_1_second(), 1);
-        assert_eq!(snapshot.transport_user_lifetime_le_10_seconds(), 3);
-        assert_eq!(snapshot.transport_user_lifetime_count(), 3);
-        assert_eq!(snapshot.transport_user_lifetime_sum_micros(), 12_000_001);
-    }
-}

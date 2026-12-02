@@ -9,7 +9,9 @@ use super::{
     RtcRemotePacketGateConvergence, RtcRouteControlOutcome, RtpDecoderRefreshScope,
     RtpForwardDestinationKind, RtpRelayDropKind, RuntimeMetrics, RuntimeMetricsSnapshot,
     SourceSelectionKind, TransportHealthState, TransportIceState, WsSessionLoopExitReason,
-    test_support::{RuntimeMetricsSnapshotLookup, RuntimeMetricsSnapshotTestExt},
+    test_support::{
+        RuntimeMetricsSnapshotLookup, RuntimeMetricsSnapshotTestExt, snapshot::SnapshotWriter,
+    },
 };
 
 fn assert_recording_metrics(snapshot: &RuntimeMetricsSnapshot) {
@@ -768,4 +770,31 @@ fn rtc_failure_counters_aggregate_with_bounded_labels() {
         ),
         1
     );
+}
+
+#[test]
+#[should_panic(expected = "missing gauge sample")]
+fn missing_gauge_sample_fails() {
+    let snapshot = SnapshotWriter::default().finish();
+    let _ = snapshot.gauge_value(MetricName::HttpInflightRequests, &[]);
+}
+
+#[test]
+#[should_panic(expected = "missing histogram bucket")]
+fn missing_histogram_bucket_fails() {
+    let snapshot = RuntimeMetrics::default().snapshot();
+    let _ = snapshot.histogram_bucket_value(MetricName::WsAuthDurationSeconds, &[], "missing");
+}
+
+#[test]
+fn transport_lifetime_bucket_boundaries_use_supplied_durations() {
+    let metrics = RuntimeMetrics::default();
+    metrics.record_transport_user_lifetime(Duration::from_secs(1));
+    metrics.record_transport_user_lifetime(Duration::from_secs(1) + Duration::from_micros(1));
+    metrics.record_transport_user_lifetime(Duration::from_secs(10));
+    let snapshot = metrics.snapshot();
+    assert_eq!(snapshot.transport_user_lifetime_le_1_second(), 1);
+    assert_eq!(snapshot.transport_user_lifetime_le_10_seconds(), 3);
+    assert_eq!(snapshot.transport_user_lifetime_count(), 3);
+    assert_eq!(snapshot.transport_user_lifetime_sum_micros(), 12_000_001);
 }
