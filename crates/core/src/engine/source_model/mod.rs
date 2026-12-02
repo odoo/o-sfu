@@ -46,6 +46,7 @@ pub use policy::{
 pub use selection::{ConsumerSourceSelection, SourceSelector};
 
 #[cfg(any(test, feature = "testing-transport"))]
+#[path = "TESTS/test_support.rs"]
 pub mod test_support;
 
 #[cfg(test)]

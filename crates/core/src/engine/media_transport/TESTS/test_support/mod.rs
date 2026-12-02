@@ -415,5 +415,4 @@ pub(crate) fn test_media_transport_deps() -> MediaTransportDeps {
 }
 
 #[cfg(test)]
-#[path = "TESTS/test_support.rs"]
 mod tests;

@@ -700,4 +700,5 @@ mod proofs;
 mod tests;
 
 #[cfg(feature = "internal-benchmarks")]
+#[path = "streams/TESTS/benchmark_support.rs"]
 pub(super) mod benchmark_support;

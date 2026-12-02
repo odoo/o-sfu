@@ -35,6 +35,7 @@ use crate::{
     engine::media_transport::{TransportAdapterError, TransportSessionKey},
 };
 #[cfg(any(test, feature = "internal-benchmarks", fuzzing))]
+#[path = "bootstrap/TESTS/test_support.rs"]
 pub(super) mod test_support;
 
 /// bind the shared worker UDP socket and return the advertised candidate tuple

@@ -1,6 +1,7 @@
 mod membership;
 mod shared;
 #[cfg(any(test, feature = "testing-transport"))]
+#[path = "TESTS/test_support.rs"]
 mod test_support;
 
 pub use self::{

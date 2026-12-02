@@ -5,6 +5,7 @@ use str0m::media::Rid;
 use super::PacketLayerGate;
 
 #[cfg(any(test, feature = "internal-benchmarks"))]
+#[path = "decoder_delivery/TESTS/test_support.rs"]
 mod test_support;
 
 /// Decoder readiness and receiver reanchoring generation for one destination.

@@ -41,6 +41,7 @@ pub(super) mod session_drain;
 mod TESTS;
 
 #[cfg(any(test, feature = "internal-benchmarks"))]
+#[path = "TESTS/benchmark_support.rs"]
 mod benchmark_support;
 
 #[cfg(test)]
@@ -48,6 +49,7 @@ mod benchmark_support;
 pub(super) mod session_drain_peer;
 
 #[cfg(any(test, feature = "testing-transport"))]
+#[path = "TESTS/test_support.rs"]
 pub(super) mod test_support;
 
 use std::{

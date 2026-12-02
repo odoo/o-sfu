@@ -6,7 +6,7 @@
 //!
 //! use a probe when a test needs worker-local route, demux, session, bitrate,
 //! relay or route-control state
-//! keep the readable helper method in `worker/test_support.rs`
+//! keep the readable helper method in `worker::test_support`
 //! implement one small [`DebugProbe`] type here with its request fields and
 //! exact [`DebugProbe::Output`] type
 //!
