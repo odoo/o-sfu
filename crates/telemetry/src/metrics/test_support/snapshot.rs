@@ -3,7 +3,7 @@
     reason = "test-support snapshot lookup must fail when a declared bucket is missing"
 )]
 
-use super::{
+use crate::metrics::{
     catalog::RuntimeMetrics,
     descriptor::{MetricLabel, MetricLabelValue, MetricName, build_snapshot},
 };
@@ -80,20 +80,20 @@ impl RuntimeMetricsSnapshot {
 }
 
 #[derive(Default)]
-pub(super) struct SnapshotWriter {
+pub(crate) struct SnapshotWriter {
     samples: Vec<MetricSample>,
 }
 
 impl SnapshotWriter {
-    pub(super) fn counter(&mut self, name: MetricName, labels: Box<[MetricLabel]>, value: u64) {
+    pub(crate) fn counter(&mut self, name: MetricName, labels: Box<[MetricLabel]>, value: u64) {
         self.push(name, labels, MetricValue::Counter(value));
     }
 
-    pub(super) fn gauge(&mut self, name: MetricName, labels: Box<[MetricLabel]>, value: i64) {
+    pub(crate) fn gauge(&mut self, name: MetricName, labels: Box<[MetricLabel]>, value: i64) {
         self.push(name, labels, MetricValue::Gauge(value));
     }
 
-    pub(super) fn histogram(
+    pub(crate) fn histogram(
         &mut self,
         name: MetricName,
         labels: Box<[MetricLabel]>,
@@ -112,7 +112,7 @@ impl SnapshotWriter {
         );
     }
 
-    pub(super) fn finish(self) -> RuntimeMetricsSnapshot {
+    pub(crate) fn finish(self) -> RuntimeMetricsSnapshot {
         RuntimeMetricsSnapshot {
             samples: self.samples.into_boxed_slice(),
         }

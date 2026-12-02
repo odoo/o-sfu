@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use o_sfu_model::WebSocketCloseCode;
 
 #[cfg(any(test, feature = "test-support"))]
-use super::snapshot::{RuntimeMetricsSnapshot, SnapshotWriter};
+use super::test_support::snapshot::{RuntimeMetricsSnapshot, SnapshotWriter};
 use super::{
     catalog::RuntimeMetrics,
     counter::{

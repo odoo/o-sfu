@@ -3,6 +3,8 @@
     reason = "test-support metric lookup must fail when a declared sample is missing"
 )]
 
+pub(super) mod snapshot;
+
 use super::{
     HttpRoute, MetricName, RtcDatagramDropReason, RtcDatagramRoutePath, RtcKeyframeRequestOutcome,
     RtcNackDirection, RtcOutputBudgetLimit, RtcRelayEnqueueResult, RtcRemoteControlDropKind,
@@ -457,7 +459,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::metrics::{RuntimeMetrics, snapshot::SnapshotWriter};
+    use crate::metrics::{RuntimeMetrics, test_support::snapshot::SnapshotWriter};
 
     #[test]
     #[should_panic(expected = "missing gauge sample")]

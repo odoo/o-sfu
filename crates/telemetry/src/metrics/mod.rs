@@ -6,11 +6,6 @@ mod rtc;
 mod rtp;
 
 #[cfg(any(test, feature = "test-support"))]
-#[path = "TESTS/snapshot.rs"]
-mod snapshot;
-
-#[cfg(any(test, feature = "test-support"))]
-#[path = "TESTS/test_support.rs"]
 pub mod test_support;
 
 #[cfg(test)]
@@ -21,7 +16,7 @@ mod TESTS;
 pub(crate) use descriptor::METRIC_FAMILY_COUNT;
 pub(crate) use descriptor::render_prometheus_text;
 #[cfg(any(test, feature = "test-support"))]
-pub use snapshot::RuntimeMetricsSnapshot;
+pub use test_support::snapshot::RuntimeMetricsSnapshot;
 
 pub use self::{
     catalog::RuntimeMetrics,
