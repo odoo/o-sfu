@@ -19,12 +19,13 @@ use std::sync::{Arc, Mutex};
 
 use o_sfu_router::{RouterId, rtp::MediaCapabilities};
 use o_sfu_telemetry::metrics::RuntimeMetrics;
+use o_sfu_transport::MediaTransport;
 use secrecy::SecretSlice;
 
 use super::{Room, RoomRuntimeContext};
 use crate::{
     RoomInstanceId, RoomMediaLimits, RoomWorkerPolicy, RuntimeFeatureFlags, VideoAdaptationTuning,
-    engine::{media_transport::MediaTransport, sync::lock_unpoisoned},
+    engine::sync::lock_unpoisoned,
 };
 
 /// admission limits that stay fixed for one room lifetime

@@ -14,14 +14,14 @@ use o_sfu_router::{
     test_support::rtp_samples::{sample_client_rtp_capabilities, sample_video_rtp_parameters},
 };
 use o_sfu_telemetry::metrics::RuntimeMetrics;
+use o_sfu_transport::{
+    TransportConsumerRoute, TransportMediaId, TransportTeardown, TransportTeardownAction,
+};
 
 use super::*;
 use crate::{
     ConnectionId, MediaWorkerId, RoomInstanceId, RoomMediaLimits, VideoAdaptationTuning,
     engine::{
-        media_transport::{
-            TransportConsumerRoute, TransportMediaId, TransportTeardown, TransportTeardownAction,
-        },
         room::{
             RoomAdmissionPolicy, RoomRuntimeContext, RouterPlacement, UserOutboundSender,
             media_graph::{ConsumerSetupOrigin, ConsumerSetupOutcome, ValidatedPublish},

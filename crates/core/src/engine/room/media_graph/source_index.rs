@@ -1,16 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use o_sfu_model::UserId;
+use o_sfu_transport::TransportMediaId;
 
 use super::{PublishedSource, SourceKey, remove_from_index_set};
 #[cfg(any(test, feature = "testing-transport"))]
 use crate::ConnectionId;
-use crate::engine::{
-    media_transport::TransportMediaId,
-    source_model::{
-        ActiveSpeakerGroup, ActiveSpeakerSourceRole, PublishedSourceId, SourceEncodingId,
-        UserStreamId,
-    },
+use crate::engine::source_model::{
+    ActiveSpeakerGroup, ActiveSpeakerSourceRole, PublishedSourceId, SourceEncodingId, UserStreamId,
 };
 
 #[derive(Debug)]

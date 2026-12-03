@@ -1,6 +1,7 @@
 use o_sfu_telemetry::{diagnostics::DiagnosticsTransportHealth, metrics::SourceSelectionKind};
+use o_sfu_transport::TransportSessionHealth;
 
-use crate::engine::{media_transport::TransportSessionHealth, source_model::SourceSelector};
+use crate::engine::source_model::SourceSelector;
 
 pub(crate) const fn diagnostics_transport_health(
     health: TransportSessionHealth,

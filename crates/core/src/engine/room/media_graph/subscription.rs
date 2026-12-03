@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use o_sfu_model::UserId;
 use o_sfu_router::{MediaKind as RouterMediaKind, negotiation::negotiate_consumer_rtp_parameters};
+use o_sfu_transport::{TransportMediaId, TransportTeardown};
 
 use super::{
     super::state::{ActiveUser, RoomState},
@@ -12,7 +13,6 @@ use crate::{
     ConnectionId,
     engine::{
         director,
-        media_transport::{TransportMediaId, TransportTeardown},
         room::outbound::{OutboundSender, RemoteTrackSnapshot},
         source_model::{
             ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId,

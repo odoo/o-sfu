@@ -25,6 +25,7 @@
 
 use o_sfu_model::UserId;
 use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
+use o_sfu_transport::{AppliedSessionAnswer, TransportAdapterError};
 use tracing::warn;
 
 use super::super::{
@@ -34,10 +35,7 @@ use super::super::{
 };
 use crate::{
     ConnectionId,
-    engine::{
-        media_transport::{AppliedSessionAnswer, TransportAdapterError},
-        source_model::{SourceDeactivateIntent, SourcePublishIntent, UserStreamId},
-    },
+    engine::source_model::{SourceDeactivateIntent, SourcePublishIntent, UserStreamId},
 };
 
 mod staging;

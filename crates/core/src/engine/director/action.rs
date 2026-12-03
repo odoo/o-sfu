@@ -1,13 +1,13 @@
 use std::time::Instant;
 
 use o_sfu_model::UserId;
+use o_sfu_transport::{
+    ConsumerActivity, ConsumerRouteControl, SourcePacketGate, TransportConsumerRoute,
+};
 
 use crate::{
     Bitrate, ConnectionId,
     engine::{
-        media_transport::{
-            ConsumerActivity, ConsumerRouteControl, SourcePacketGate, TransportConsumerRoute,
-        },
         room::{PendingUpgrade, SubscriptionKey},
         source_model::{
             ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId,

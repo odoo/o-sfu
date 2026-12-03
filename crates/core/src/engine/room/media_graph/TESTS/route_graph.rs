@@ -5,6 +5,9 @@
 
 use o_sfu_model::{UserId, VideoLayoutIntent};
 use o_sfu_router::MediaKind;
+use o_sfu_transport::{
+    TransportConsumerRoute, TransportMediaId, TransportSessionKey, TransportSourceKey,
+};
 
 use super::{
     ConsumerSourceSelection, SubscriptionKey,
@@ -13,14 +16,9 @@ use super::{
 };
 use crate::{
     Bitrate, ConnectionId, MediaWorkerId, RoomInstanceId,
-    engine::{
-        media_transport::{
-            TransportConsumerRoute, TransportMediaId, TransportSessionKey, TransportSourceKey,
-        },
-        source_model::{
-            PolicyPauseReason, PublishedSourceId, ReceiverVideoBudgetDiagnostics, SourceEncodingId,
-            SourceSelector, SourceSubscriptionIntent, SourceSyncPolicy, UserStreamId,
-        },
+    engine::source_model::{
+        PolicyPauseReason, PublishedSourceId, ReceiverVideoBudgetDiagnostics, SourceEncodingId,
+        SourceSelector, SourceSubscriptionIntent, SourceSyncPolicy, UserStreamId,
     },
 };
 

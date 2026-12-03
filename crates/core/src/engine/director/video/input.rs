@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 
 use o_sfu_model::{UserId, VideoLayoutIntent};
 use o_sfu_router::MediaKind;
+use o_sfu_transport::TransportConsumerRoute;
 
 use super::{super::input::SourcePolicySnapshot, solver::VideoAdmissionRank};
 use crate::{
     Bitrate,
     engine::{
-        media_transport::TransportConsumerRoute,
         room::{PendingUpgrade, RoomState, SubscriptionKey},
         source_model::{
             ConsumerSourceSelection, PublishedSourceDescriptor, PublishedSourceId,

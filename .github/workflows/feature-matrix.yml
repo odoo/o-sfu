@@ -46,6 +46,11 @@ jobs:
           cargo hack --locked --package o-sfu-core --feature-powerset --depth 2 check --all-targets
           cargo check --locked --package o-sfu-core --all-targets --all-features
 
+      - name: Check transport internal features
+        run: |
+          cargo hack --locked --package o-sfu-transport --feature-powerset --depth 2 check --all-targets
+          cargo check --locked --package o-sfu-transport --all-targets --all-features
+
       - name: Check telemetry optional features
         run: |
           cargo hack --locked --package o-sfu-telemetry --feature-powerset --depth 2 check --all-targets

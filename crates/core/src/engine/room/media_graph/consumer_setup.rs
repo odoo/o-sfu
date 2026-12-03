@@ -1,4 +1,7 @@
 use o_sfu_router::{MediaKind as RouterMediaKind, rtp::MediaStream as RouterRtpParameters};
+use o_sfu_transport::{
+    TransportConsumerRoute, TransportMediaId, TransportSessionKey, TransportSourceKey,
+};
 use tracing::warn;
 
 use super::{
@@ -10,12 +13,7 @@ use super::{
     ConsumerRouteTarget, PublishedSource, SubscriptionKey,
     route_graph::ConsumerRouteReservation,
 };
-use crate::engine::{
-    media_transport::{
-        TransportConsumerRoute, TransportMediaId, TransportSessionKey, TransportSourceKey,
-    },
-    source_model::{PublishedSourceId, SourceSyncPolicy, UserStreamId},
-};
+use crate::engine::source_model::{PublishedSourceId, SourceSyncPolicy, UserStreamId};
 
 #[derive(Debug)]
 pub struct ConsumerSetupTarget {

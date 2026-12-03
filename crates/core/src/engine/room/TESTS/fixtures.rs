@@ -11,6 +11,11 @@ use o_sfu_router::test_support::rtp_samples::{
 pub(super) use o_sfu_telemetry::metrics::{
     RuntimeMetrics, test_support::RuntimeMetricsSnapshotTestExt,
 };
+pub(super) use o_sfu_transport::{
+    AppliedSessionAnswer, MediaTransport, ReceiverBandwidthSnapshot, TransportBitrateSnapshot,
+    TransportMediaId, TransportSessionHealth,
+    test_support::{test_media_transport_config, test_media_transport_deps, test_rtc_port_range},
+};
 
 pub(super) use super::super::{
     JoinUserRequest, Room, RoomAdmissionPolicy, RoomConfig, RoomEventMessage, RoomJoinError,
@@ -22,13 +27,6 @@ pub(super) use crate::{
     ConnectionId, RoomMediaLimits, VideoAdaptationTuning,
     engine::{
         director::SourcePolicyTurn,
-        media_transport::{
-            AppliedSessionAnswer, MediaTransport, ReceiverBandwidthSnapshot,
-            TransportBitrateSnapshot, TransportMediaId, TransportSessionHealth,
-            test_support::{
-                test_media_transport_config, test_media_transport_deps, test_rtc_port_range,
-            },
-        },
         source_model::{
             UserStreamId,
             test_support::{

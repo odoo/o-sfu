@@ -25,7 +25,7 @@ pub mod metrics {
 /// other non-local destinations
 /// the registry keeps that routing concern out of packet-loop callers
 pub mod packet_sinks {
-    pub use crate::engine::packet_sink_registry::{
+    pub use o_sfu_transport::packet_sink_registry::{
         PacketSink, PacketSinkKind, RoomPacketSinkRegistry,
     };
 }
@@ -124,12 +124,12 @@ pub mod session {
 /// code above this module should not branch on RTC worker internals
 pub mod transport {
     #[cfg(feature = "internal-benchmarks")]
-    pub use crate::engine::media_transport::benchmark_support;
-    #[cfg(any(test, fuzzing))]
-    pub use crate::engine::media_transport::fuzz_support;
+    pub use o_sfu_transport::benchmark_support;
+    #[cfg(fuzzing)]
+    pub use o_sfu_transport::fuzz_support;
     #[cfg(any(test, feature = "testing-transport"))]
-    pub use crate::engine::media_transport::test_support;
-    pub use crate::engine::media_transport::{
+    pub use o_sfu_transport::test_support;
+    pub use o_sfu_transport::{
         ActiveSpeakerActivityReason, ActiveSpeakerActivityState, ActiveSpeakerSource,
         ActiveSpeakerSourceDiagnostic, AppliedProducer, AppliedSessionAnswer, MediaTransport,
         MediaTransportBuildError, MediaTransportConfig, MediaTransportDeps,

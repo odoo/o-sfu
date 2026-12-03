@@ -14,14 +14,19 @@ use o_sfu_model::{RecordingState, UserId, UserInfo};
 use o_sfu_rfc::rtp::Ssrc;
 use o_sfu_router::{MediaKind, rtp::MediaFormat};
 use o_sfu_telemetry::diagnostics::{
-    DiagnosticsActiveSpeaker, DiagnosticsActiveSpeakerReason, DiagnosticsActiveSpeakerState,
-    DiagnosticsIncomingBitrate, DiagnosticsMediaKind, DiagnosticsPendingUpgrade,
-    DiagnosticsPolicyPauseReason, DiagnosticsPublication, DiagnosticsQualitySummary,
-    DiagnosticsRouteState, DiagnosticsSource, DiagnosticsSourceEncoding,
+    DiagnosticsActiveSpeaker, DiagnosticsIncomingBitrate, DiagnosticsMediaKind,
+    DiagnosticsPendingUpgrade, DiagnosticsPolicyPauseReason, DiagnosticsPublication,
+    DiagnosticsQualitySummary, DiagnosticsRouteState, DiagnosticsSource, DiagnosticsSourceEncoding,
     DiagnosticsSourceSelection, DiagnosticsSourceSelectionReason, DiagnosticsSourceSelector,
     DiagnosticsSubscription, DiagnosticsTransportCounts, DiagnosticsUserSummary,
     DiagnosticsUserTransport, DiagnosticsUserView, DiagnosticsVideoLayoutRole,
     DiagnosticsVideoRoutePriority, DiagnosticsWorkerSummary,
+};
+use o_sfu_transport::{
+    ActiveSpeakerSourceDiagnostic, TransportBitrateSnapshot, TransportHealthSnapshot,
+    TransportMediaId, TransportQualitySample, TransportQualitySnapshot, TransportRidActivity,
+    TransportSessionHealth, TransportSessionKey, TransportSourceActivity,
+    TransportSourceDiagnosticsSnapshot, TransportSourceKey,
 };
 
 use super::{Room, RoomMediaCounts, media_graph::PendingUpgrade, state::RoomState};
@@ -29,13 +34,6 @@ use crate::{
     Bitrate, ConnectionId, MediaWorkerId,
     engine::{
         director,
-        media_transport::{
-            ActiveSpeakerActivityReason, ActiveSpeakerActivityState, ActiveSpeakerSourceDiagnostic,
-            TransportBitrateSnapshot, TransportHealthSnapshot, TransportMediaId,
-            TransportQualitySample, TransportQualitySnapshot, TransportRidActivity,
-            TransportSessionHealth, TransportSessionKey, TransportSourceActivity,
-            TransportSourceDiagnosticsSnapshot, TransportSourceKey,
-        },
         observability::diagnostics_transport_health,
         source_model::{
             ConsumerSourceSelection, PolicyPauseReason, PublishedSourceDescriptor,
@@ -843,33 +841,6 @@ impl From<SourceRoutePriority> for DiagnosticsVideoRoutePriority {
             SourceRoutePriority::ActiveSpeaker => Self::ActiveSpeaker,
             SourceRoutePriority::VisibleThumbnail => Self::VisibleThumbnail,
             SourceRoutePriority::HiddenOrOverflow => Self::HiddenOrOverflow,
-        }
-    }
-}
-
-impl From<ActiveSpeakerActivityState> for DiagnosticsActiveSpeakerState {
-    fn from(value: ActiveSpeakerActivityState) -> Self {
-        match value {
-            ActiveSpeakerActivityState::Active => Self::Active,
-            ActiveSpeakerActivityState::Idle => Self::Idle,
-            ActiveSpeakerActivityState::Blocked => Self::Blocked,
-            ActiveSpeakerActivityState::RecentlyExpired => Self::RecentlyExpired,
-        }
-    }
-}
-
-impl From<ActiveSpeakerActivityReason> for DiagnosticsActiveSpeakerReason {
-    fn from(value: ActiveSpeakerActivityReason) -> Self {
-        match value {
-            ActiveSpeakerActivityReason::Vad => Self::Vad,
-            ActiveSpeakerActivityReason::AudioLevel => Self::AudioLevel,
-            ActiveSpeakerActivityReason::AudioLevelWarmup => Self::AudioLevelWarmup,
-            ActiveSpeakerActivityReason::VadFalse => Self::VadFalse,
-            ActiveSpeakerActivityReason::LowNoise => Self::LowNoise,
-            ActiveSpeakerActivityReason::BelowSpeechThreshold => Self::BelowSpeechThreshold,
-            ActiveSpeakerActivityReason::MissingAudioMetadata => Self::MissingAudioMetadata,
-            ActiveSpeakerActivityReason::Expired => Self::Expired,
-            ActiveSpeakerActivityReason::NoMetadata => Self::NoMetadata,
         }
     }
 }

@@ -1,12 +1,12 @@
 use o_sfu_router::MediaKind;
+use o_sfu_transport::SourcePacketGate;
 
 use super::{
     super::action::{ConsumerPacketSelectionUpdate, UpgradeChange, VideoRouteTransition},
     solver::{PlannedReceiverRoute, selector_bitrate},
 };
-use crate::engine::{
-    media_transport::SourcePacketGate,
-    source_model::{PublishedSourceDescriptor, ReceiverVideoBudgetDiagnostics, SourceSelector},
+use crate::engine::source_model::{
+    PublishedSourceDescriptor, ReceiverVideoBudgetDiagnostics, SourceSelector,
 };
 
 /// Projects a room selector into a source-worker packet gate.

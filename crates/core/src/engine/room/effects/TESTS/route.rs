@@ -16,22 +16,22 @@ use o_sfu_telemetry::{
     metrics::{RuntimeMetrics, test_support::RuntimeMetricsSnapshotTestExt},
     schema::event as telemetry_event,
 };
+use o_sfu_transport::{
+    ConsumerActivity, MediaTransport, ProducerActivity, SourceActivityRevision,
+    SourceActivityUpdate, TransportAdapterError, TransportMediaId, TransportSessionKey,
+    test_support::{
+        DebugRouteEntry,
+        log_capture::{assert_user_exact, capture},
+        test_media_transport, test_media_transport_config, test_media_transport_deps,
+        test_rtc_port_range,
+    },
+};
 use serde_json::Value;
 
 use super::*;
 use crate::{
     ConnectionId, MediaWorkerId, RoomInstanceId,
     engine::{
-        media_transport::{
-            ConsumerActivity, MediaTransport, ProducerActivity, SourceActivityRevision,
-            SourceActivityUpdate, TransportAdapterError, TransportMediaId, TransportSessionKey,
-            test_support::{
-                DebugRouteEntry,
-                log_capture::{assert_user_exact, capture},
-                test_media_transport, test_media_transport_config, test_media_transport_deps,
-                test_rtc_port_range,
-            },
-        },
         room::{RoomConfig, RoomManager, UserOutboundSender, media_graph::SubscriptionKey},
         source_model::{
             ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId, SourceSyncPolicy,

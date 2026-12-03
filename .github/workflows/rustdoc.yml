@@ -48,6 +48,7 @@ jobs:
           -p o-sfu-rfc
           -p o-sfu-router
           -p o-sfu-telemetry
+          -p o-sfu-transport
 
       - name: Prepare rustdoc site
         run: |

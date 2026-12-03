@@ -30,6 +30,7 @@ allow-dependencies-licenses:
   - pkg:cargo/o-sfu-protocol
   - pkg:cargo/o-sfu-rfc
   - pkg:cargo/o-sfu-router
+  - pkg:cargo/o-sfu-transport
   - pkg:cargo/o-sfu-telemetry
   - pkg:cargo/o-sfu-tests
   - pkg:cargo/tikv-jemalloc-sys

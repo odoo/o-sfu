@@ -5,17 +5,14 @@ use std::{
 
 use o_sfu_model::UserId;
 use o_sfu_router::MediaKind;
+use o_sfu_transport::{
+    ActiveSpeakerSource, ReceiverBandwidthSnapshot, TransportBitrateSnapshot, TransportMediaId,
+};
 
 use super::action::FeaturedUserUpdate;
 use crate::{
     Bitrate, ConnectionId, RoomMediaLimits, VideoAdaptationTuning,
-    engine::{
-        media_transport::{
-            ActiveSpeakerSource, ReceiverBandwidthSnapshot, TransportBitrateSnapshot,
-            TransportMediaId,
-        },
-        room::{ActiveUser, ConsumerRouteView, RoomState},
-    },
+    engine::room::{ActiveUser, ConsumerRouteView, RoomState},
 };
 
 const ACTIVE_SPEAKER_FEATURED_CLEAR_LIMIT: usize = 5;

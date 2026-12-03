@@ -1,14 +1,12 @@
 use o_sfu_model::UserId;
+use o_sfu_transport::TransportMediaId;
 
 use super::shared::RoomState;
 #[cfg(test)]
 use crate::engine::source_model::{PublishedSourceId, SourceEncodingDescriptor, SourceEncodingId};
 use crate::{
     ConnectionId,
-    engine::{
-        media_transport::TransportMediaId,
-        source_model::test_support::{TestSourceKind, stream_id_for_source},
-    },
+    engine::source_model::test_support::{TestSourceKind, stream_id_for_source},
 };
 
 impl RoomState {

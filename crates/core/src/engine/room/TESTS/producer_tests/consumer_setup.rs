@@ -1,8 +1,7 @@
+use o_sfu_transport::{ConsumerActivity, TransportSourceKey};
+
 use super::support::*;
-use crate::engine::{
-    media_transport::{ConsumerActivity, TransportSourceKey},
-    source_model::SourceSyncPolicy,
-};
+use crate::engine::source_model::SourceSyncPolicy;
 
 #[tokio::test]
 async fn initial_answer_sets_up_pending_consumers_once() {

@@ -40,12 +40,12 @@ jobs:
             covers: 11
             timeout_minutes: 30
           - shard: core-vp8-identity
-            package: o-sfu-core
+            package: o-sfu-transport
             harness: vp8_identity_projection_matches_modular_model
             covers: 10
             timeout_minutes: 30
           - shard: core-rtp-projection
-            package: o-sfu-core
+            package: o-sfu-transport
             harness: rtp_projection_matches_affine_model
             covers: 25
             timeout_minutes: 30

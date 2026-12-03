@@ -1,0 +1,47 @@
+[package]
+description = "o-sfu media transport and RTC workers"
+name = "o-sfu-transport"
+
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+# Support for o-sfu-core and the test crates and benchmarks of this
+# workspace. Release builds enable neither. Benchmark fixtures build on the
+# test support.
+internal-benchmarks = ["test-support"]
+test-support = ["dep:serde_json", "dep:tracing-subscriber"]
+
+[dependencies]
+bitflags = "2.6"
+futures-util.workspace = true
+itertools = "0.15"
+o-sfu-model.workspace = true
+o-sfu-rfc.workspace = true
+o-sfu-router.workspace = true
+o-sfu-telemetry.workspace = true
+serde_json = { workspace = true, optional = true }
+str0m.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["default", "json"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.4", features = ["net"] }
+tokio-uring = "0.5"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+o-sfu-router = { workspace = true, features = ["test-support"] }
+o-sfu-telemetry = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true, features = ["default", "json"] }

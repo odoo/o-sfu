@@ -1,6 +1,7 @@
 use o_sfu_model::VideoLayoutIntent;
+use o_sfu_transport::SourceSyncPolicy;
 
-use crate::{Bitrate, engine::media_transport::SourceSyncPolicy};
+use crate::Bitrate;
 
 /// room policy applied to one published source
 ///

@@ -19,6 +19,9 @@ use o_sfu_router::{
     },
 };
 use o_sfu_telemetry::metrics::RuntimeMetrics;
+use o_sfu_transport::{
+    SessionUploadEncoding, TransportConsumerRoute, TransportMediaId, TransportSessionKey,
+};
 
 use super::{
     ConsumerRouteState, ConsumerRouteTarget, ConsumerSetupOrigin, ConsumerSetupOutcome,
@@ -27,9 +30,6 @@ use super::{
 use crate::{
     Bitrate, ConnectionId, MediaWorkerId, RoomInstanceId, RoomMediaLimits, VideoAdaptationTuning,
     engine::{
-        media_transport::{
-            SessionUploadEncoding, TransportConsumerRoute, TransportMediaId, TransportSessionKey,
-        },
         room::{
             RoomAdmissionPolicy, RoomRuntimeContext, RouterPlacement, UserOutboundSender,
             state::{ConnectionCloseCommit, RoomState},

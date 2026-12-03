@@ -14,6 +14,7 @@ on:
       - crates/protocol/**
       - crates/rfc/**
       - crates/router/**
+      - crates/transport/**
       - src/application/**
       - src/config/**
       - src/runtime/**
@@ -32,6 +33,7 @@ on:
       - crates/protocol/**
       - crates/rfc/**
       - crates/router/**
+      - crates/transport/**
       - src/application/**
       - src/config/**
       - src/runtime/**
@@ -89,7 +91,7 @@ jobs:
       - name: Run core runtime tests under ASan
         run: |
           cargo +nightly-2026-08-21 test --locked --target x86_64-unknown-linux-gnu \
-            -p o-sfu-core --lib --tests -- --test-threads=1 --nocapture
+            -p o-sfu-core -p o-sfu-transport --lib --tests -- --test-threads=1 --nocapture
 
       - name: Run server smoke test under ASan
         run: |

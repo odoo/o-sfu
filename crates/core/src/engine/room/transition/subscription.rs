@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use o_sfu_model::UserId;
 use o_sfu_router::rtp::MediaCapabilities;
+use o_sfu_transport::{SessionOffer, TransportAdapterError, TransportMediaId, TransportSessionKey};
 
 use super::super::{
     Room,
@@ -16,12 +17,7 @@ use super::super::{
 };
 use crate::{
     ConnectionId,
-    engine::{
-        media_transport::{
-            SessionOffer, TransportAdapterError, TransportMediaId, TransportSessionKey,
-        },
-        source_model::{SourceSubscriptionIntent, UserStreamId},
-    },
+    engine::source_model::{SourceSubscriptionIntent, UserStreamId},
 };
 
 impl Room {

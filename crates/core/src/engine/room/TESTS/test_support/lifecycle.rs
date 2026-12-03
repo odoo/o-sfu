@@ -2,6 +2,7 @@ use o_sfu_model::{UserId, UserPermissions};
 use o_sfu_router::{
     rtp::MediaCapabilities, test_support::rtp_samples::sample_client_rtp_capabilities,
 };
+use o_sfu_transport::{TransportAdapterError, TransportSessionKey};
 
 use super::{
     super::{
@@ -10,10 +11,7 @@ use super::{
     },
     RoomTestApi,
 };
-use crate::{
-    ConnectionId,
-    engine::media_transport::{TransportAdapterError, TransportSessionKey},
-};
+use crate::ConnectionId;
 
 impl RoomTestApi<'_> {
     /// # Errors

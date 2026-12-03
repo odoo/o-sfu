@@ -2,13 +2,11 @@ use std::{fmt, sync::Arc};
 
 use o_sfu_model::{AvailableFeatures, PeerSnapshot, RecordingState, UserId};
 use o_sfu_telemetry::metrics::RuntimeMetrics;
+use o_sfu_transport::{MediaTransport, TransportSessionKey};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard, RwLock};
 
 use super::{definition::RoomDefinition, factory::RoomInit, state::RoomState};
-use crate::{
-    ConnectionId, MediaWorkerId, RoomInstanceId, RoomWorkerPolicy,
-    engine::media_transport::{MediaTransport, TransportSessionKey},
-};
+use crate::{ConnectionId, MediaWorkerId, RoomInstanceId, RoomWorkerPolicy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RoomJoinError {

@@ -59,6 +59,22 @@ updates:
       - "core"
 
   - package-ecosystem: "cargo"
+    directory: "/crates/transport"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "[DEP] transport:"
+      prefix-development: "[DEP] transport (dev):"
+    labels:
+      - "dependencies"
+      - "cargo"
+      - "AI"
+      - "lang-rust"
+      - "transport"
+
+  - package-ecosystem: "cargo"
     directory: "/crates/telemetry"
     groups:
       opentelemetry:

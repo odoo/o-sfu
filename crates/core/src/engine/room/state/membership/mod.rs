@@ -6,6 +6,7 @@ use std::{
 
 use o_sfu_model::{UserId, UserInfo};
 use o_sfu_router::rtp::MediaCapabilities;
+use o_sfu_transport::{TransportSessionKey, TransportTeardown};
 use tracing::{debug, error, warn};
 
 use super::{
@@ -19,12 +20,9 @@ use super::{
     UserJoinedFanout,
     shared::{ActiveUser, RoomState},
 };
+use crate::ConnectionId;
 #[cfg(test)]
 use crate::MediaWorkerId;
-use crate::{
-    ConnectionId,
-    engine::media_transport::{TransportSessionKey, TransportTeardown},
-};
 
 #[cfg(test)]
 #[expect(non_snake_case, reason = "test modules map to local TESTS directories")]

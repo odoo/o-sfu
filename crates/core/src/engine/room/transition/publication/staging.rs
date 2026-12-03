@@ -3,6 +3,10 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use o_sfu_model::UserId;
 use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
 use o_sfu_telemetry::schema::event as telemetry_event;
+use o_sfu_transport::{
+    AppliedSessionAnswer, SessionUploadEncoding, TransportMediaId, TransportTeardown,
+    TransportTeardownAction,
+};
 use tracing::{info, warn};
 
 #[cfg(test)]
@@ -10,10 +14,6 @@ use crate::engine::source_model::test_support::{TestSourceKind, stream_id_for_so
 use crate::{
     ConnectionId,
     engine::{
-        media_transport::{
-            AppliedSessionAnswer, SessionUploadEncoding, TransportMediaId, TransportTeardown,
-            TransportTeardownAction,
-        },
         obligation::{Obligation, Transfer, TryComplete, Work},
         room::{
             Room, SourcePolicyGuard,
