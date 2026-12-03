@@ -18,9 +18,8 @@ use o_sfu_telemetry::{metrics::RuntimeMetrics, schema::event as telemetry_event}
 use serde_json::Value;
 
 use super::super::super::{
-    Room, RoomAdmissionPolicy, RoomConfig, RoomManager, RoomRuntimePolicy,
-    TESTS::tracing::{assert_user_exact, capture},
-    UserOutbound, UserOutboundReceiver, UserOutboundSender,
+    Room, RoomAdmissionPolicy, RoomConfig, RoomManager, RoomRuntimePolicy, UserOutbound,
+    UserOutboundReceiver, UserOutboundSender,
     media_graph::ConsumerRouteState,
     transition::{PublishIntentOutcome, PublishStageOutcome},
 };
@@ -29,7 +28,10 @@ use crate::{
     engine::{
         media_transport::{
             AppliedSessionAnswer, MediaTransport, TransportMediaId,
-            test_support::{test_media_transport, test_rtc_port_range},
+            test_support::{
+                log_capture::{assert_user_exact, capture},
+                test_media_transport, test_rtc_port_range,
+            },
         },
         source_model::{
             SourceSubscriptionIntent, UserStreamId,

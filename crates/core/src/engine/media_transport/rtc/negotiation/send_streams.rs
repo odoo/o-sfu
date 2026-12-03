@@ -29,10 +29,7 @@ use str0m::{
 
 use crate::{
     ConnectionId, RoomInstanceId,
-    engine::{
-        media_transport::{TransportMediaId, TransportSessionKey},
-        source_model::SourceSyncPolicy,
-    },
+    engine::media_transport::{SourceSyncPolicy, TransportMediaId, TransportSessionKey},
 };
 
 /// Publisher connection whose microphone and camera a receiver plays in sync.

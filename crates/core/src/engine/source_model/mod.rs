@@ -41,9 +41,11 @@ pub use intent::{SourceDeactivateIntent, SourcePublishIntent, SourceSubscription
 pub use policy::{
     ActiveSpeakerGroup, ActiveSpeakerPolicy, ActiveSpeakerSourceRole, PolicyPauseReason,
     SourceAdaptationPolicy, SourceLayoutPolicy, SourcePolicy, SourceRoomPolicySelector,
-    SourceRoutePriority, SourceSyncPolicy, UploadLayerPolicyRole,
+    SourceRoutePriority, UploadLayerPolicyRole,
 };
 pub use selection::{ConsumerSourceSelection, SourceSelector};
+
+pub use crate::engine::media_transport::SourceSyncPolicy;
 
 #[cfg(any(test, feature = "testing-transport"))]
 #[path = "TESTS/test_support.rs"]

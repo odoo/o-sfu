@@ -26,16 +26,13 @@ use crate::{
             ConsumerActivity, MediaTransport, ProducerActivity, SourceActivityRevision,
             SourceActivityUpdate, TransportAdapterError, TransportMediaId, TransportSessionKey,
             test_support::{
-                DebugRouteEntry, test_media_transport, test_media_transport_config,
-                test_media_transport_deps, test_rtc_port_range,
+                DebugRouteEntry,
+                log_capture::{assert_user_exact, capture},
+                test_media_transport, test_media_transport_config, test_media_transport_deps,
+                test_rtc_port_range,
             },
         },
-        room::{
-            RoomConfig, RoomManager,
-            TESTS::tracing::{assert_user_exact, capture},
-            UserOutboundSender,
-            media_graph::SubscriptionKey,
-        },
+        room::{RoomConfig, RoomManager, UserOutboundSender, media_graph::SubscriptionKey},
         source_model::{
             ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId, SourceSyncPolicy,
             UserStreamId, test_support::TestSourceKind,

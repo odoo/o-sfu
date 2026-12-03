@@ -18,9 +18,13 @@ use super::{
         test_support::{JoinPlacementTestGate, NegotiatedPublish},
     },
     fixtures::*,
-    tracing::{assert_exact, assert_no_event, assert_user_exact, capture},
 };
-use crate::{RoomWorkerPolicy, RuntimeFeatureFlags};
+use crate::{
+    RoomWorkerPolicy, RuntimeFeatureFlags,
+    engine::media_transport::test_support::log_capture::{
+        assert_exact, assert_no_event, assert_user_exact, capture,
+    },
+};
 
 type TestRoom = super::super::Room;
 

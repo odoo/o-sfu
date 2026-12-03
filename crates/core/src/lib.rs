@@ -206,8 +206,7 @@
 //! [`MediaTransport::shutdown`](server::transport::MediaTransport::shutdown) cancels RTC
 //! workers and waits for their threads to exit.
 
-use std::fmt::{self, Display, Formatter};
-
+pub use engine::media_transport::RoomInstanceId;
 pub use o_sfu_model::Bitrate;
 pub use o_sfu_router::{ConnectionId, MediaWorkerId};
 
@@ -222,41 +221,3 @@ pub(crate) use options::{
     RtcPortRange, RtcTcpConfig, RtcUdpIoBackend, RuntimeFeatureFlags, SessionBitrateLimits,
     VideoAdaptationTuning, VideoBitrateLimits, VideoCodecPreference,
 };
-
-/// Process-local generation tag for one room lifecycle.
-///
-/// The tag separates one runtime allocation from its application room identity
-/// in transport keys and telemetry. Uniqueness depends on callers sharing one
-/// allocation counter and not exhausting it. [`Self::from_raw`] does not check
-/// uniqueness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomInstanceId(u64);
-
-impl RoomInstanceId {
-    /// Allocates the next room generation tag.
-    ///
-    /// The counter saturates, so repeated calls return `u64::MAX` after
-    /// exhaustion.
-    #[must_use]
-    pub fn allocate(next_room_instance_id: &mut u64) -> Self {
-        let room_instance_id = Self(*next_room_instance_id);
-        *next_room_instance_id = next_room_instance_id.saturating_add(1);
-        room_instance_id
-    }
-
-    #[must_use]
-    pub const fn from_raw(raw: u64) -> Self {
-        Self(raw)
-    }
-
-    #[must_use]
-    pub const fn as_u64(self) -> u64 {
-        self.0
-    }
-}
-
-impl Display for RoomInstanceId {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}

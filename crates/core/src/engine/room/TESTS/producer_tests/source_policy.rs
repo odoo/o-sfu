@@ -13,12 +13,12 @@ use o_sfu_telemetry::{
 use serde_json::json;
 use tokio::time::{Instant as TokioInstant, advance, pause, resume, timeout};
 
-use super::{super::tracing as test_tracing, support::*};
+use super::support::*;
 use crate::engine::{
     director::SourcePolicyTransaction,
     media_transport::{
         ActiveSpeakerSource, ReceiverBandwidthSnapshot, SourcePolicyUpdateSubscription,
-        TransportBitrateSnapshot, TransportMediaId, TransportTeardown,
+        TransportBitrateSnapshot, TransportMediaId, TransportTeardown, test_support::log_capture,
     },
     room::{
         DeactivateIntentOutcome,
@@ -94,7 +94,7 @@ async fn two_party_camera_publish_selects_the_highest_consumer_layer() {
         setup_two_ready_users_with_media_metrics().await;
 
     let transitions_before = route_transition_counts(&room);
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
     publish_simulcast_camera(&room, &UserId::Integer(1)).await;
     assert_no_route_change_event(&room, &UserId::Integer(2));
     drop(capture);
@@ -1306,7 +1306,7 @@ async fn overload_steps_thumbnail_down_one_layer_and_keeps_it_deliverable() {
         TestSourceKind::ScalableVideo,
     )
     .await;
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
     tx.execute(&scenario.room).await;
 
     // The route survives at the middle layer and stays deliverable (no pause),
@@ -1581,7 +1581,7 @@ async fn inactive_route_does_not_report_an_in_flight_degradation() {
     )
     .await;
     let transitions_before = route_transition_counts(&scenario.room);
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
 
     tx.execute(&scenario.room).await;
 
@@ -1706,7 +1706,7 @@ async fn rejected_route_control_reconciles_sibling_budget_to_committed_selection
         )])
         .await;
     let transitions_before = route_transition_counts(&scenario.room);
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
 
     tx.execute(&scenario.room).await;
 
@@ -1865,11 +1865,11 @@ async fn replacing_a_pause_reason_is_not_a_new_pause_transition() {
     )
     .await;
     let transitions_before = route_transition_counts(&scenario.room);
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
 
     scenario.refresh_policy().await;
 
-    test_tracing::assert_no_event(
+    log_capture::assert_no_event(
         telemetry_event::SOURCE_POLICY_ROUTE_CHANGED,
         &[
             ("room_id", json!(scenario.room.uuid())),
@@ -2111,7 +2111,7 @@ async fn rejected_ridless_pause_preserves_observed_committed_bitrate() {
         .teardown([TransportTeardown::close_session(session_key)])
         .await;
     let transitions_before = route_transition_counts(&scenario.room);
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
 
     tx.execute(&scenario.room).await;
 
@@ -2334,7 +2334,7 @@ async fn source_policy_replaced_route_does_not_commit_stale_selector_update() {
     };
     let transitions_before = route_transition_counts(&scenario.room);
     let selection_updates_before = source_selection_update_count(&scenario.room, "encoding");
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
     tx.execute(&scenario.room).await;
     assert_no_route_change_event(&scenario.room, &receiver);
     drop(capture);
@@ -2375,7 +2375,7 @@ async fn source_policy_rejected_transport_gate_does_not_commit_selector_update()
         .await;
     let transitions_before = route_transition_counts(&scenario.room);
     let selection_updates_before = source_selection_update_count(&scenario.room, "encoding");
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
     tx.execute(&scenario.room).await;
     assert_no_route_change_event(&scenario.room, &UserId::Integer(2));
     drop(capture);
@@ -2598,7 +2598,7 @@ async fn assert_budget_pause(
     policy_updates: &SourcePolicyUpdateSubscription,
     previous_transitions: RouteTransitionCounts,
 ) -> RouteTransitionCounts {
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
     apply_policy_turns(scenario, &route.bandwidth(100), 1).await;
     assert_receiver_bwe_target(&scenario.room, &route.receiver, Bitrate::from_kbps(900)).await;
     assert!(policy_updates.take_pending_updates().is_empty());
@@ -2656,7 +2656,7 @@ async fn assert_repeated_pause_is_silent(
     route: &SingleVideoRoute,
     expected_transitions: RouteTransitionCounts,
 ) {
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
     apply_policy_turns(scenario, &route.bandwidth(90), 1).await;
     assert_no_route_change_event(&scenario.room, &route.receiver);
     drop(capture);
@@ -2682,7 +2682,7 @@ async fn assert_resume_dwell(
     paused_transitions: RouteTransitionCounts,
 ) -> RouteTransitionCounts {
     let recovered_bandwidth = route.bandwidth(200);
-    let held_capture = test_tracing::capture().await;
+    let held_capture = log_capture::capture().await;
     apply_policy_turns(scenario, &recovered_bandwidth, 1).await;
     assert_no_route_change_event(&scenario.room, &route.receiver);
     drop(held_capture);
@@ -2698,7 +2698,7 @@ async fn assert_resume_dwell(
     )
     .await;
 
-    let resume_capture = test_tracing::capture().await;
+    let resume_capture = log_capture::capture().await;
     apply_policy_turns(scenario, &recovered_bandwidth, 1).await;
     assert_scalable_video_rid_for_publishers(scenario, &route.receiver, [1], "lo").await;
     let resumed_transitions = RouteTransitionCounts {
@@ -2746,7 +2746,7 @@ async fn assert_upgrade_is_not_degradation(
     route: &SingleVideoRoute,
     expected_transitions: RouteTransitionCounts,
 ) {
-    let capture = test_tracing::capture().await;
+    let capture = log_capture::capture().await;
     apply_policy_turns(scenario, &route.bandwidth(450), 2).await;
     assert_no_route_change_event(&scenario.room, &route.receiver);
     drop(capture);
@@ -2759,7 +2759,7 @@ async fn assert_upgrade_is_not_degradation(
 }
 
 fn assert_no_route_change_event(room: &Room, receiver: &UserId) {
-    test_tracing::assert_no_event(
+    log_capture::assert_no_event(
         telemetry_event::SOURCE_POLICY_ROUTE_CHANGED,
         &[
             ("room_id", json!(room.uuid())),
@@ -2880,7 +2880,7 @@ async fn assert_route_change_event(
     if let Some(reason) = expected.reason {
         fields.push(("reason", json!(reason)));
     }
-    test_tracing::assert_user_exact(
+    log_capture::assert_user_exact(
         telemetry_event::SOURCE_POLICY_ROUTE_CHANGED,
         scenario.room.uuid(),
         receiver_id.as_ref(),

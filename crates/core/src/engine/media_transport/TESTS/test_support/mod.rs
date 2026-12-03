@@ -14,7 +14,7 @@ use str0m::media::Mid;
 use {super::rtc::WorkerMediaControlBatch, crate::engine::sync::lock_unpoisoned, std::sync::Mutex};
 
 pub use super::rtc::test_support::{
-    DebugPacketGate, DebugProbeUnavailable, DebugRouteDestination, DebugRouteEntry,
+    DebugPacketGate, DebugProbeUnavailable, DebugRouteDestination, DebugRouteEntry, log_capture,
 };
 use super::{
     ConsumerActivity, MediaTransport, MediaTransportBuildError, MediaTransportConfig,
@@ -24,7 +24,7 @@ use super::{
 use crate::{
     Bitrate, CodecPreferences, MediaCodecFlags, RtcPortRange, RtcUdpIoBackend,
     SessionBitrateLimits, VideoBitrateLimits,
-    engine::{packet_sink_registry::RoomPacketSinkRegistry, source_model::SourceSyncPolicy},
+    engine::{media_transport::SourceSyncPolicy, packet_sink_registry::RoomPacketSinkRegistry},
 };
 
 #[cfg(test)]

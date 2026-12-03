@@ -45,11 +45,9 @@ use super::{
 use crate::engine::media_transport::rtc::UfragWorkerMap;
 use crate::{
     Bitrate,
-    engine::{
-        media_transport::{
-            TransportMediaId, TransportQualitySample, TransportSessionHealth, TransportSessionKey,
-        },
-        observability,
+    engine::media_transport::{
+        TransportMediaId, TransportQualitySample, TransportSessionHealth, TransportSessionKey,
+        transport_health_state,
     },
 };
 
@@ -127,8 +125,8 @@ impl RtcWorker {
             .expect("test snapshot state must be available")
             .set_transport_health(session_key, health);
         metrics.record_transport_health_transition(
-            previous.map(observability::transport_health_state),
-            Some(observability::transport_health_state(health)),
+            previous.map(transport_health_state),
+            Some(transport_health_state(health)),
         );
     }
 

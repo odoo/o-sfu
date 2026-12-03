@@ -1,7 +1,4 @@
-use o_sfu_telemetry::{
-    diagnostics::DiagnosticsTransportHealth,
-    metrics::{SourceSelectionKind, TransportHealthState},
-};
+use o_sfu_telemetry::{diagnostics::DiagnosticsTransportHealth, metrics::SourceSelectionKind};
 
 use crate::engine::{media_transport::TransportSessionHealth, source_model::SourceSelector};
 
@@ -11,13 +8,6 @@ pub(crate) const fn diagnostics_transport_health(
     match health {
         TransportSessionHealth::Connected => DiagnosticsTransportHealth::Connected,
         TransportSessionHealth::Disconnected => DiagnosticsTransportHealth::Disconnected,
-    }
-}
-
-pub(crate) const fn transport_health_state(health: TransportSessionHealth) -> TransportHealthState {
-    match health {
-        TransportSessionHealth::Connected => TransportHealthState::Connected,
-        TransportSessionHealth::Disconnected => TransportHealthState::Disconnected,
     }
 }
 

@@ -1,3 +1,4 @@
+pub mod log_capture;
 #[cfg(test)]
 mod media_routes;
 #[cfg(any(test, feature = "internal-benchmarks"))]
