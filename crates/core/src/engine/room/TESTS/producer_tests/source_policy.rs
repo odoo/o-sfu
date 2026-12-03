@@ -2222,7 +2222,6 @@ async fn default_screen_layout_restores_readable_detail_after_hiding() {
         &UserId::Integer(1),
         TestSourceKind::ReadableVideo,
         test_video_rtp_parameters(),
-        &scenario.adapter,
     )
     .await;
 
@@ -2273,7 +2272,7 @@ async fn default_layout_keeps_an_inactive_subscription_inactive_for_a_later_rout
         .set_scalable_video_layout(2, 1, VideoLayoutIntent::Default)
         .await;
 
-    publish_simulcast_camera(&scenario.room, &UserId::Integer(1), &scenario.adapter).await;
+    publish_simulcast_camera(&scenario.room, &UserId::Integer(1)).await;
 
     let subscription =
         diagnostics_subscription(&scenario, 2, 1, TestSourceKind::ScalableVideo).await;
@@ -2918,7 +2917,7 @@ async fn diagnostics_subscription(
     publisher: i64,
     stream_type: TestSourceKind,
 ) -> DiagnosticsSubscription {
-    let (users, _) = diagnostics_room_views(&scenario.room, &scenario.adapter).await;
+    let (users, _) = diagnostics_room_views(&scenario.room).await;
     users
         .into_iter()
         .find(|view| view.user_id == UserId::Integer(receiver))
