@@ -9,14 +9,13 @@ use o_sfu_router::rtp::{MediaCapabilities, MediaCapabilities as RouterRtpCapabil
 use o_sfu_transport::TransportSessionKey;
 
 use super::super::{
-    RoomAdmissionPolicy, RoomMediaCounts,
+    RoomAdmissionPolicy,
     media_graph::{ConsumerRouteView, RoomTopology},
     outbound::{OutboundSender, RemoteTrack, RemoteTrackSnapshot},
     transition::StagedPublishes,
 };
 use crate::{
-    ConnectionId, MediaWorkerId, RoomMediaLimits, VideoAdaptationTuning,
-    engine::{room::placement::PlacementSnapshot, source_model::UserStreamId},
+    ConnectionId, RoomMediaLimits, VideoAdaptationTuning, engine::source_model::UserStreamId,
 };
 
 #[derive(Debug)]
@@ -137,11 +136,6 @@ impl RoomState {
         self.recording_state.clone()
     }
 
-    #[cfg(any(test, feature = "testing-transport"))]
-    pub fn router_rtp_capabilities(&self) -> MediaCapabilities {
-        self.topology.router().rtp_capabilities().clone()
-    }
-
     pub fn transport_user_entries(&self) -> impl Iterator<Item = (&UserId, ConnectionId)> {
         self.users
             .iter()
@@ -185,14 +179,6 @@ impl RoomState {
             .committed_transport_user_key(user_id.clone(), connection_id)
     }
 
-    pub fn placement_usage_snapshot(&self) -> PlacementSnapshot {
-        self.topology.router().placement_snapshot()
-    }
-
-    pub fn assigned_primary_media_worker_id(&self) -> Option<MediaWorkerId> {
-        self.topology.router().primary_worker()
-    }
-
     pub(in crate::engine) fn committed_consumer_routes(
         &self,
     ) -> impl Iterator<Item = ConsumerRouteView<'_>> {
@@ -204,10 +190,6 @@ impl RoomState {
 
     pub fn user_connection_id(&self, user_id: &UserId) -> Option<ConnectionId> {
         self.users.get(user_id).map(|user| user.connection_id)
-    }
-
-    pub fn user_count(&self) -> usize {
-        self.users.len()
     }
 
     pub fn user_snapshots_except(&self, excluded_user_id: &UserId) -> Vec<PeerSnapshot> {
@@ -300,13 +282,5 @@ impl RoomState {
             u64::try_from(self.users.len()).unwrap_or(u64::MAX),
             self.topology.active_stream_user_counts(),
         )
-    }
-
-    pub fn media_counts(&self) -> RoomMediaCounts {
-        self.topology.media_counts()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.users.is_empty()
     }
 }

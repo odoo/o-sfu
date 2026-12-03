@@ -13,7 +13,6 @@
 #[cfg(test)]
 #[expect(non_snake_case, reason = "test modules map to local TESTS directories")]
 pub(crate) mod TESTS;
-mod definition;
 mod directory;
 mod effects;
 mod factory;

@@ -252,7 +252,7 @@ impl RoomState {
                 user.parsed_client_rtp_capabilities.as_ref()?,
             )
         };
-        let source = self.topology.published_source(target.source_id)?;
+        let source = self.topology.sources().source(target.source_id)?;
         if !target.matches_identity(source) {
             return None;
         }
@@ -270,11 +270,13 @@ impl RoomState {
         let key = target.subscription_key();
         let selection = self
             .topology
-            .consumer_source_selection(&key, target.source_id)
+            .route_graph()
+            .selection(&key, target.source_id)
             .unwrap_or_else(|| {
                 ConsumerSourceSelection::open(
                     self.topology
-                        .subscription_intent(&key)
+                        .route_graph()
+                        .intent(&key)
                         .active()
                         .unwrap_or(true),
                 )

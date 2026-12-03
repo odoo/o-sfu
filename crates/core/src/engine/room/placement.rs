@@ -105,6 +105,13 @@ impl JoinAdmissionTurn {
 }
 
 impl<A: FnOnce() -> RouterId> JoinAdmissionTurn<A> {
+    /// Commits the admission turn with the room router.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RoomJoinError::RoomFull`] when a new user exceeds capacity.
+    /// Returns [`RoomJoinError::NoUsableWorker`] when no configured worker is usable.
+    /// Returns [`RoomJoinError::RouterState`] when router placement cannot commit.
     pub(super) async fn commit(
         self,
         room: &Room,
@@ -121,8 +128,8 @@ impl<A: FnOnce() -> RouterId> JoinAdmissionTurn<A> {
         let worker_count = worker_states.len().max(1);
         let start_worker = room_worker_start(room.instance_id(), worker_count);
         let placement = choose_placement(
-            &state.placement_usage_snapshot(),
-            room.room_worker_policy(),
+            &state.topology.router().placement_snapshot(),
+            room.worker_policy(),
             &worker_states,
             start_worker,
             self.allocate_spillover_router,

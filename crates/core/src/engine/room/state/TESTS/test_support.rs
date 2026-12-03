@@ -23,11 +23,11 @@ impl RoomState {
     }
 
     pub fn producer_count(&self) -> usize {
-        self.media_counts().publications
+        self.topology.media_counts().publications
     }
 
     pub fn consumer_count(&self) -> usize {
-        self.topology.consumer_count()
+        self.topology.route_graph().consumer_count()
     }
 
     pub fn has_session(&self, user_id: &UserId) -> bool {
@@ -39,7 +39,8 @@ impl RoomState {
     }
 
     pub fn first_published_transport_media_id(&self) -> Option<TransportMediaId> {
-        self.topology.first_published_transport_media_id()
+        let source = self.topology.sources().iter().next()?;
+        Some(source.transport.transport_media_id())
     }
 
     pub fn producer_transport_media_id(
@@ -48,11 +49,13 @@ impl RoomState {
         connection_id: ConnectionId,
         stream_type: TestSourceKind,
     ) -> Option<TransportMediaId> {
-        self.topology.producer_transport_media_id(
+        let source_id = self.topology.published_source_id(
             user_id,
             connection_id,
             &stream_id_for_source(stream_type),
-        )
+        )?;
+        let source = self.topology.sources().source(source_id)?;
+        Some(source.transport.transport_media_id())
     }
 
     #[cfg(test)]
@@ -61,7 +64,8 @@ impl RoomState {
         transport_media_id: TransportMediaId,
     ) -> Option<PublishedSourceId> {
         self.topology
-            .source_for_transport_media(transport_media_id)
+            .sources()
+            .source_for_transport(transport_media_id)
             .map(|source| source.descriptor.source_id())
     }
 
@@ -72,7 +76,8 @@ impl RoomState {
         stream_type: TestSourceKind,
     ) -> Option<PublishedSourceId> {
         self.topology
-            .source_id_for_owner_stream(owner_user_id, &stream_id_for_source(stream_type))
+            .sources()
+            .id_for_owner_stream(owner_user_id, &stream_id_for_source(stream_type))
     }
 
     #[cfg(test)]
@@ -81,7 +86,8 @@ impl RoomState {
         transport_media_id: TransportMediaId,
     ) -> Option<Vec<SourceEncodingId>> {
         self.topology
-            .source_for_transport_media(transport_media_id)
+            .sources()
+            .source_for_transport(transport_media_id)
             .map(|source| {
                 source
                     .descriptor

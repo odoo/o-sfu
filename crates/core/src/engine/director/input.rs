@@ -74,7 +74,7 @@ impl<'a> SourcePolicySnapshot<'a> {
         }
         let featured_user_updates = featured_user_updates(room, desired_featured_user_id.as_ref());
         // Reserve the committed-route bound to avoid copying growing snapshots.
-        let mut routes = Vec::with_capacity(room.topology.consumer_count());
+        let mut routes = Vec::with_capacity(room.topology.route_graph().consumer_count());
         // Include policy-paused routes so later turns can resume them. Filtering
         // on `delivery_active()` would make a policy pause self-perpetuating.
         routes.extend(
@@ -102,7 +102,7 @@ impl<'a> SourcePolicySnapshot<'a> {
             featured_source_user_ids,
             active_speaker_rank_by_user,
             featured_user_updates,
-            user_count: room.user_count(),
+            user_count: room.users.len(),
             media_limits,
             video_adaptation_tuning: tuning,
             audio_reserve_by_connection,
@@ -176,7 +176,8 @@ fn rank_room_active_speakers(
             .iter()
             .filter(|source| {
                 room.topology
-                    .source_for_transport_media(source.transport_media_id())
+                    .sources()
+                    .source_for_transport(source.transport_media_id())
                     .is_some_and(|source| source.active)
             })
             .copied(),
@@ -196,7 +197,8 @@ fn user_for_source<'a>(
     source: &ActiveSpeakerSource,
 ) -> Option<&'a ActiveUser> {
     room.topology
-        .source_for_transport_media(source.transport_media_id())
+        .sources()
+        .source_for_transport(source.transport_media_id())
         .and_then(|published_source| {
             room.users
                 .get(published_source.descriptor.owner().user_id())

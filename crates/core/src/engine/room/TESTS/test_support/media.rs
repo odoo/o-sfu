@@ -64,7 +64,10 @@ impl RoomTestApi<'_> {
             let state = self.room.state.read().await;
             let user = state.users.get(user_id)?;
             user.parsed_client_rtp_capabilities.as_ref()?;
-            (user.connection_id, state.router_rtp_capabilities())
+            (
+                user.connection_id,
+                state.topology.router().rtp_capabilities().clone(),
+            )
         };
         let consumable_rtp_parameters =
             derive_consumable_rtp_parameters(&producer_rtp_parameters, &capabilities)

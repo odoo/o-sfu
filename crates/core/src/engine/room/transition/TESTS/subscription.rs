@@ -241,7 +241,7 @@ async fn setup_subscription_room_with_sender(
     let publisher_id = UserId::Integer(1);
     let subscriber_id = UserId::Integer(2);
     let publisher_connection_id = join_negotiated_user(&room, &publisher_id, true).await;
-    let packet_loop_delays_ms = if room.room_worker_policy().max_local_routers() > 1 {
+    let packet_loop_delays_ms = if room.worker_policy().max_local_routers() > 1 {
         let primary_worker = room
             .transport_user_key(&publisher_id, publisher_connection_id)
             .await

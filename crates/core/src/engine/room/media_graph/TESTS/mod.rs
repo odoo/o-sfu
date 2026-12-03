@@ -257,7 +257,7 @@ fn commit_test_video_publication(
         .expect("publisher should have a connection id");
     let consumable_rtp_parameters = derive_consumable_rtp_parameters(
         &sample_video_rtp_parameters(None, ssrc),
-        &state.router_rtp_capabilities(),
+        state.topology.router().rtp_capabilities(),
     )
     .expect("publisher RTP parameters should derive consumable router parameters");
     commit_test_publication_with_rtp(
@@ -373,13 +373,14 @@ fn stale_replaced_connection_cannot_update_download_state() {
     assert!(
         state
             .topology
-            .subscription_intent(&route_key)
+            .route_graph()
+            .intent(&route_key)
             .active()
             .unwrap_or(true),
         "stale subscription updates must not overwrite the replacement user's stored preferences"
     );
     assert_eq!(
-        state.media_counts().subscriptions,
+        state.topology.media_counts().subscriptions,
         0,
         "replacement join should clear stale consumer routes"
     );
@@ -413,7 +414,7 @@ fn stored_intent_attaches_before_readiness_then_reserves_setup() {
         .expect("ready publisher should validate");
     let rtp = derive_consumable_rtp_parameters(
         &sample_video_rtp_parameters(None, 22_222),
-        &state.router_rtp_capabilities(),
+        state.topology.router().rtp_capabilities(),
     )
     .expect("publisher RTP parameters should be consumable");
     let commit = state
@@ -421,6 +422,7 @@ fn stored_intent_attaches_before_readiness_then_reserves_setup() {
         .expect("publication should commit");
     assert!(commit.receiver_route_work.setups.is_empty());
     let source_id = state
+        .topology
         .published_source_id(&publisher, publisher_connection, intent.stream_id())
         .expect("publication should be current");
     assert_eq!(
@@ -514,6 +516,7 @@ fn consumer_setup_commit_uses_latest_room_state() {
         .user_connection_id(&publisher_user_id)
         .expect("publisher should have a connection id");
     let source_id = state
+        .topology
         .published_source_id(&publisher_user_id, publisher_connection_id, &stream_id)
         .expect("published source should exist");
     assert!(
@@ -560,7 +563,7 @@ fn consumer_setup_commit_releases_stale_receiver_plan() {
         _stream_id,
         setup,
     ) = pending_consumer_setup();
-    assert_eq!(state.media_counts().subscriptions, 1);
+    assert_eq!(state.topology.media_counts().subscriptions, 1);
 
     state
         .users
@@ -571,7 +574,7 @@ fn consumer_setup_commit_releases_stale_receiver_plan() {
         panic!("stale receiver setup should be released");
     };
 
-    assert_eq!(state.media_counts().subscriptions, 0);
+    assert_eq!(state.topology.media_counts().subscriptions, 0);
 }
 
 #[test]
@@ -584,18 +587,19 @@ fn consumer_setup_commit_releases_stale_publication_plan() {
         stream_id,
         setup,
     ) = pending_consumer_setup();
-    assert_eq!(state.media_counts().subscriptions, 1);
+    assert_eq!(state.topology.media_counts().subscriptions, 1);
 
     let source_id = state
         .topology
-        .source_id_for_owner_stream(&publisher_user_id, &stream_id)
+        .sources()
+        .id_for_owner_stream(&publisher_user_id, &stream_id)
         .expect("publisher source should exist");
     assert!(state.topology.remove_source_for_test(source_id));
     let ConsumerSetupOutcome::Released(..) = commit_setup(&mut state, setup) else {
         panic!("stale producer setup should be released");
     };
 
-    assert_eq!(state.media_counts().subscriptions, 0);
+    assert_eq!(state.topology.media_counts().subscriptions, 0);
 }
 
 #[test]
@@ -608,7 +612,7 @@ fn commit_publish_reservation_registers_all_source_encodings() {
 
     let consumable_rtp_parameters = derive_consumable_rtp_parameters(
         &sample_simulcast_video_rtp_parameters(Some("camera-0")),
-        &state.router_rtp_capabilities(),
+        state.topology.router().rtp_capabilities(),
     )
     .expect("simulcast RTP parameters should derive consumable router parameters");
     let validated_publish = state
@@ -637,7 +641,9 @@ fn commit_publish_reservation_registers_all_source_encodings() {
         .expect("transport media should resolve to the committed source");
     let source = state
         .topology
-        .source_descriptor(source_id)
+        .sources()
+        .source(source_id)
+        .map(|source| &source.descriptor)
         .expect("source registry should own the committed source");
     assert_eq!(source.owner().user_id(), &user_id);
     assert_eq!(
@@ -700,9 +706,11 @@ fn publication_preserves_negotiated_upload_roles() {
                 .cloned()
                 .collect(),
         );
-        let parameters =
-            derive_consumable_rtp_parameters(&parameters, &state.router_rtp_capabilities())
-                .expect("accepted RID publication should negotiate");
+        let parameters = derive_consumable_rtp_parameters(
+            &parameters,
+            state.topology.router().rtp_capabilities(),
+        )
+        .expect("accepted RID publication should negotiate");
         let publish = state
             .validate_publish(
                 &user_id,
@@ -724,7 +732,12 @@ fn publication_preserves_negotiated_upload_roles() {
         let source_id = state
             .inspect_source_id_for_transport_media_id(media)
             .unwrap();
-        let source = state.topology.source_descriptor(source_id).unwrap();
+        let source = &state
+            .topology
+            .sources()
+            .source(source_id)
+            .unwrap()
+            .descriptor;
         let metadata = source
             .selectable_encodings()
             .map(|encoding| {
@@ -763,12 +776,12 @@ fn absent_publisher_intent_is_bounded_by_room_capacity() {
     let retained = (0..10_000)
         .filter(|publisher| {
             let key = SubscriptionKey::new(&receiver, &UserId::Integer(*publisher), &stream);
-            !state.topology.subscription_intent(&key).is_empty()
+            !state.topology.route_graph().intent(&key).is_empty()
         })
         .count();
     assert_eq!(retained, 4);
     assert_eq!(evictions, 9_996);
-    assert_eq!(state.media_counts().subscriptions, 0);
+    assert_eq!(state.topology.media_counts().subscriptions, 0);
 }
 
 #[test]
@@ -786,7 +799,7 @@ fn pending_intent_follows_join_departure_and_receiver_replacement() {
         state.apply_receiver_intent(&receiver, connection, &UserId::Integer(publisher), &intents);
     }
     let member_key = SubscriptionKey::new(&receiver, &member, &stream);
-    assert_eq!(state.topology.subscription_intent(&member_key), pause);
+    assert_eq!(state.topology.route_graph().intent(&member_key), pause);
     let oldest_key = SubscriptionKey::new(&receiver, &UserId::Integer(10), &stream);
     state.apply_receiver_intent(
         &receiver,
@@ -795,23 +808,23 @@ fn pending_intent_follows_join_departure_and_receiver_replacement() {
         &BTreeMap::from([(stream.clone(), pin)]),
     );
     assert_eq!(
-        state.topology.subscription_intent(&oldest_key).active(),
+        state.topology.route_graph().intent(&oldest_key).active(),
         Some(false)
     );
     assert_eq!(
-        state.topology.subscription_intent(&oldest_key).layout(),
+        state.topology.route_graph().intent(&oldest_key).layout(),
         pin.layout()
     );
     let eviction = state
         .apply_receiver_intent(&receiver, connection, &UserId::Integer(14), &intents)
         .unwrap();
     assert_eq!(eviction.work.evictions, 1);
-    assert!(state.topology.subscription_intent(&oldest_key).is_empty());
-    assert_eq!(state.topology.subscription_intent(&member_key), pause);
+    assert!(state.topology.route_graph().intent(&oldest_key).is_empty());
+    assert_eq!(state.topology.route_graph().intent(&member_key), pause);
     join_test_user(&mut state, &UserId::Integer(11));
     state.apply_receiver_intent(&receiver, connection, &UserId::Integer(15), &intents);
     let promoted_key = SubscriptionKey::new(&receiver, &UserId::Integer(11), &stream);
-    assert_eq!(state.topology.subscription_intent(&promoted_key), pause);
+    assert_eq!(state.topology.route_graph().intent(&promoted_key), pause);
     let close = state.close_connection(&member, member_connection).unwrap();
     let ConnectionCloseCommit::Current { evictions, .. } = &close else {
         panic!("expected current member close");
@@ -822,14 +835,15 @@ fn pending_intent_follows_join_departure_and_receiver_replacement() {
     assert!(
         state
             .topology
-            .subscription_intent(&displaced_key)
+            .route_graph()
+            .intent(&displaced_key)
             .is_empty()
     );
-    assert_eq!(state.topology.subscription_intent(&member_key), pause);
+    assert_eq!(state.topology.route_graph().intent(&member_key), pause);
     join_test_user(&mut state, &member);
     let replacement = join_test_user(&mut state, &receiver);
     state.apply_receiver_intent(&receiver, replacement, &UserId::Integer(16), &intents);
-    assert_eq!(state.topology.subscription_intent(&member_key), pause);
+    assert_eq!(state.topology.route_graph().intent(&member_key), pause);
     let eviction = state
         .apply_receiver_intent(&receiver, replacement, &UserId::Integer(17), &intents)
         .unwrap();
@@ -838,13 +852,14 @@ fn pending_intent_follows_join_departure_and_receiver_replacement() {
     assert!(
         state
             .topology
-            .subscription_intent(&evicted_after_replacement)
+            .route_graph()
+            .intent(&evicted_after_replacement)
             .is_empty()
     );
     let close = state.close_connection(&receiver, replacement);
     assert!(close.is_some());
-    assert!(state.topology.subscription_intent(&member_key).is_empty());
-    assert_eq!(state.media_counts().subscriptions, 0);
+    assert!(state.topology.route_graph().intent(&member_key).is_empty());
+    assert_eq!(state.topology.media_counts().subscriptions, 0);
     discard_close_commit(close.expect("departed receiver should have a close commit"));
 }
 
@@ -889,7 +904,7 @@ fn each_receiver_counts_pending_publishers_not_sparse_stream_updates() {
     for publisher in 0..4 {
         for stream in [&camera, &screen] {
             let key = SubscriptionKey::new(&receiver, &UserId::Integer(publisher), stream);
-            assert_eq!(state.topology.subscription_intent(&key), pause);
+            assert_eq!(state.topology.route_graph().intent(&key), pause);
         }
     }
     let empty = state
@@ -917,7 +932,7 @@ fn each_receiver_counts_pending_publishers_not_sparse_stream_updates() {
         .evictions;
     for stream in [&camera, &screen] {
         let key = SubscriptionKey::new(&receiver, &UserId::Integer(0), stream);
-        assert!(state.topology.subscription_intent(&key).is_empty());
+        assert!(state.topology.route_graph().intent(&key).is_empty());
     }
     assert_eq!(last_evictions, 1);
 }

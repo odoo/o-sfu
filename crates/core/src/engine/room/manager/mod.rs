@@ -44,6 +44,7 @@ use super::{
     factory::RoomFactory,
     membership::JoinUserRequest,
     placement::JoinAdmissionTurn,
+    state::UserJoinedFanout,
 };
 use crate::{
     ConnectionId, RoomInstanceId,
@@ -111,7 +112,7 @@ fn retrieve_room_reservation(
     let Some(entry) = directory.entry_by_reservation(remote_address, issuer) else {
         return Ok(None);
     };
-    if !entry.room.definition.matches_reservation(key, config) {
+    if !entry.room.matches_reservation(key, config) {
         warn!(
             event = telemetry_event::ROOM_RESERVATION_CONFLICT,
             room_id = entry.room.uuid(),
@@ -299,8 +300,8 @@ impl RoomManager {
         };
         for room in rooms {
             let state = room.state.read().await;
-            let media = state.media_counts();
-            gauges.users = gauges.users.saturating_add(state.user_count());
+            let media = state.topology.media_counts();
+            gauges.users = gauges.users.saturating_add(state.users.len());
             gauges.publications = gauges.publications.saturating_add(media.publications);
             gauges.subscriptions = gauges.subscriptions.saturating_add(media.subscriptions);
             gauges.recording_rooms = gauges
@@ -406,7 +407,8 @@ impl RoomManager {
                         let state = room.state.read().await;
                         state
                             .topology
-                            .published_sources()
+                            .sources()
+                            .iter()
                             .map(|source| source.transport.transport_media_id().as_u64())
                             .collect::<Vec<_>>()
                     };
@@ -446,10 +448,7 @@ impl RoomManager {
         let admission = JoinAdmissionTurn::from_factory(request, &self.factory);
         #[cfg(any(test, feature = "testing-transport"))]
         let admission = admission.with_gate(self.join_placement_gate_for_test());
-        let join_commit = match room
-            .commit_admission(admission, RoomEffectContext::Runtime)
-            .await
-        {
+        let join_commit = match admission.commit(&room, UserJoinedFanout::Emit).await {
             Ok(commit) => commit,
             Err(err) => {
                 self.finish_session_mutation(room_id, mutation, None).await;
@@ -489,7 +488,10 @@ impl RoomManager {
         let Some(did_remove_active_session) = self
             .run_current_room_mutation(
                 room_id,
-                |room| async move { room.remove_user(user_id, connection_id).await },
+                |room| async move {
+                    room.remove_user(user_id, connection_id, RoomEffectContext::Runtime)
+                        .await
+                },
                 Some(RoomRemovalPolicy::AfterGrace),
             )
             .await
@@ -507,7 +509,10 @@ impl RoomManager {
         let result = self
             .run_current_room_mutation(
                 room_id,
-                |room| async move { room.disconnect_users(user_ids).await },
+                |room| async move {
+                    room.disconnect_users(user_ids, RoomEffectContext::Runtime)
+                        .await
+                },
                 Some(RoomRemovalPolicy::Immediately),
             )
             .await;
@@ -578,7 +583,8 @@ impl RoomManager {
         // Read emptiness after this mutation. A later accepted mutation can
         // supply the final removal proof. Dropping the final lease supplies no
         // proof and cancels the pending claim.
-        if lease.finish(on_empty, room.is_empty().await)
+        let empty = room.state.read().await.users.is_empty();
+        if lease.finish(on_empty, empty)
             && self
                 .directory
                 .write()

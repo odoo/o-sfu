@@ -32,9 +32,8 @@ use crate::{
             effects::transport::RoomTransportPlan, outbound::OutboundSender,
         },
         source_model::{
-            ActiveSpeakerSourceRole, ConsumerSourceSelection, PolicyPauseReason,
-            PublishedSourceDescriptor, PublishedSourceId, SourceModelError,
-            SourceSubscriptionIntent, UserStreamId,
+            ActiveSpeakerSourceRole, ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId,
+            SourceModelError, SourceSubscriptionIntent, UserStreamId,
         },
     },
 };
@@ -45,6 +44,11 @@ mod topology_support;
 
 /// Keeps source records and route realization beside [`Router`] so transport
 /// effects resolve from the same committed placement.
+///
+/// Only `RoomTopology` mutates `router`, `sources` and `route_graph`, so it
+/// alone decides which changes advance the video allocation revision and
+/// keeps routes attached to current sources and placements. Readers borrow
+/// them through [`Self::router`], [`Self::sources`] and [`Self::route_graph`].
 ///
 /// Transport-facing mutations return resolved work for execution after the room
 /// state lock is released.
@@ -115,6 +119,14 @@ impl RoomTopology {
 
     pub(in crate::engine::room) fn router(&self) -> &Router {
         &self.router
+    }
+
+    pub(in crate::engine) fn sources(&self) -> &PublishedSources {
+        &self.sources
+    }
+
+    pub(in crate::engine) fn route_graph(&self) -> &RouteGraph {
+        &self.route_graph
     }
 
     /// Returns `None` unless the exact user connection remains committed.
@@ -189,56 +201,6 @@ impl RoomTopology {
         }
     }
 
-    /// Counts committed consumers, including inactive selections.
-    pub(in crate::engine) fn consumer_count(&self) -> usize {
-        self.route_graph.count()
-    }
-
-    #[cfg(any(test, feature = "testing-transport"))]
-    pub(in crate::engine::room) fn first_published_transport_media_id(
-        &self,
-    ) -> Option<TransportMediaId> {
-        self.sources.first_transport_media_id()
-    }
-
-    #[cfg(any(test, feature = "testing-transport"))]
-    pub(in crate::engine::room) fn producer_transport_media_id(
-        &self,
-        user_id: &UserId,
-        connection_id: ConnectionId,
-        stream_id: &UserStreamId,
-    ) -> Option<TransportMediaId> {
-        self.sources
-            .transport_media_id(user_id, connection_id, stream_id)
-    }
-
-    #[must_use]
-    pub(in crate::engine) fn source_descriptor(
-        &self,
-        source_id: PublishedSourceId,
-    ) -> Option<&PublishedSourceDescriptor> {
-        self.sources
-            .source(source_id)
-            .map(|source| &source.descriptor)
-    }
-
-    #[must_use]
-    pub(in crate::engine) fn source_for_transport_media(
-        &self,
-        transport_media_id: TransportMediaId,
-    ) -> Option<&PublishedSource> {
-        self.sources.source_for_transport(transport_media_id)
-    }
-
-    #[must_use]
-    pub(in crate::engine::room) fn source_id_for_owner_stream(
-        &self,
-        owner_user_id: &UserId,
-        stream_id: &UserStreamId,
-    ) -> Option<PublishedSourceId> {
-        self.sources.id_for_owner_stream(owner_user_id, stream_id)
-    }
-
     /// Returns the source ID only when owner, connection and stream remain current.
     #[must_use]
     pub(in crate::engine::room) fn published_source_id(
@@ -250,11 +212,6 @@ impl RoomTopology {
         let id = self.sources.id_for_owner_stream(owner, stream_id)?;
         let source = self.sources.source(id)?;
         (source.transport.session_key().connection_id() == connection).then_some(id)
-    }
-
-    /// Iterates committed sources in source-ID order.
-    pub(in crate::engine) fn published_sources(&self) -> impl Iterator<Item = &PublishedSource> {
-        self.sources.iter()
     }
 
     /// Counts distinct users with active publications for each logical stream.
@@ -278,7 +235,7 @@ impl RoomTopology {
         &self,
         transport_media_id: TransportMediaId,
     ) -> Option<UserId> {
-        let source = self.source_for_transport_media(transport_media_id)?;
+        let source = self.sources.source_for_transport(transport_media_id)?;
         let detector_policy = source.descriptor.policy().active_speaker()?;
         if detector_policy.role() != ActiveSpeakerSourceRole::Detector {
             return None;
@@ -338,25 +295,6 @@ impl RoomTopology {
             })
     }
 
-    /// Returns `None` when the attached source differs from `source_id`.
-    #[must_use]
-    pub(in crate::engine::room) fn consumer_source_selection(
-        &self,
-        key: &SubscriptionKey,
-        source_id: PublishedSourceId,
-    ) -> Option<ConsumerSourceSelection> {
-        self.route_graph.selection(key, source_id)
-    }
-
-    /// Returns merged receiver intent or the default for a missing subscription.
-    #[must_use]
-    pub(in crate::engine) fn subscription_intent(
-        &self,
-        key: &SubscriptionKey,
-    ) -> SourceSubscriptionIntent {
-        self.route_graph.intent(key)
-    }
-
     pub(in crate::engine::room) fn committed_consumer_user_ids_for_source(
         &self,
         source_id: PublishedSourceId,
@@ -388,14 +326,6 @@ impl RoomTopology {
     ) -> Option<ConsumerRouteView<'_>> {
         let (key, current) = self.route_graph.current(key)?;
         self.consumer_route(key, current)
-    }
-
-    #[must_use]
-    pub(in crate::engine::room) fn published_source(
-        &self,
-        source_id: PublishedSourceId,
-    ) -> Option<&PublishedSource> {
-        self.sources.source(source_id)
     }
 
     /// Attaches `source_id` to each eligible receiver lacking a route realization.
@@ -765,15 +695,19 @@ impl RoomTopology {
         let Some(active) = intent.active() else {
             return commit;
         };
-        let Some(source_id) = self.source_id_for_owner_stream(&key.publisher, &key.stream) else {
+        let Some(source_id) = self
+            .sources
+            .id_for_owner_stream(&key.publisher, &key.stream)
+        else {
             return commit;
         };
         // Deafening pauses audio delivery without replacing explicit receiver intent.
         let policy_pause_reason = (active
             && receiver_deafened
             && self
-                .source_descriptor(source_id)
-                .is_some_and(|source| source.media_kind() == MediaKind::Audio))
+                .sources
+                .source(source_id)
+                .is_some_and(|source| source.descriptor.media_kind() == MediaKind::Audio))
         .then_some(PolicyPauseReason::ReceiverDeafened);
         if !self.route_graph.set_activity(
             key,

@@ -4,14 +4,12 @@ use o_sfu_model::UserId;
 use o_sfu_transport::TransportMediaId;
 
 use super::{PublishedSource, SourceKey, remove_from_index_set};
-#[cfg(any(test, feature = "testing-transport"))]
-use crate::ConnectionId;
 use crate::engine::source_model::{
     ActiveSpeakerGroup, ActiveSpeakerSourceRole, PublishedSourceId, SourceEncodingId, UserStreamId,
 };
 
 #[derive(Debug)]
-pub(super) struct PublishedSources {
+pub(in crate::engine) struct PublishedSources {
     records: BTreeMap<PublishedSourceId, PublishedSource>,
     id_by_key: BTreeMap<SourceKey, PublishedSourceId>,
     ids_by_owner: BTreeMap<UserId, BTreeSet<PublishedSourceId>>,
@@ -46,11 +44,12 @@ impl PublishedSources {
         self.records.len()
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = &PublishedSource> {
+    /// Iterates committed sources in source-ID order.
+    pub(in crate::engine) fn iter(&self) -> impl Iterator<Item = &PublishedSource> {
         self.records.values()
     }
 
-    pub(super) fn source(&self, id: PublishedSourceId) -> Option<&PublishedSource> {
+    pub(in crate::engine) fn source(&self, id: PublishedSourceId) -> Option<&PublishedSource> {
         self.records.get(&id)
     }
 
@@ -58,31 +57,14 @@ impl PublishedSources {
         self.records.get_mut(&id)
     }
 
-    pub(super) fn source_for_transport(&self, media: TransportMediaId) -> Option<&PublishedSource> {
+    pub(in crate::engine) fn source_for_transport(
+        &self,
+        media: TransportMediaId,
+    ) -> Option<&PublishedSource> {
         self.source(*self.id_by_transport.get(&media)?)
     }
 
-    #[cfg(any(test, feature = "testing-transport"))]
-    pub(super) fn first_transport_media_id(&self) -> Option<TransportMediaId> {
-        self.records
-            .values()
-            .next()
-            .map(|source| source.transport.transport_media_id())
-    }
-
-    #[cfg(any(test, feature = "testing-transport"))]
-    pub(super) fn transport_media_id(
-        &self,
-        user: &UserId,
-        connection: ConnectionId,
-        stream: &UserStreamId,
-    ) -> Option<TransportMediaId> {
-        let source = self.source(*self.id_by_key.get(&SourceKey::new(user, stream))?)?;
-        (source.transport.session_key().connection_id() == connection)
-            .then(|| source.transport.transport_media_id())
-    }
-
-    pub(super) fn id_for_owner_stream(
+    pub(in crate::engine::room) fn id_for_owner_stream(
         &self,
         owner: &UserId,
         stream: &UserStreamId,

@@ -64,6 +64,7 @@ impl RoomTestApi<'_> {
             .state
             .read()
             .await
+            .topology
             .published_source_id(
                 owner_user_id,
                 owner_connection_id,
@@ -129,7 +130,7 @@ impl RoomTestApi<'_> {
 
     #[must_use]
     pub fn recording_address(&self) -> Option<&str> {
-        self.room.definition.recording_address()
+        self.room.config.recording_address.as_deref()
     }
 
     pub async fn home_media_worker_id(self, user_id: &UserId) -> Option<usize> {

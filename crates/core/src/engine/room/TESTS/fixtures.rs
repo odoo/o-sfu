@@ -182,7 +182,11 @@ impl StagedPublishScenario {
 
     pub(super) async fn close_user(&self) {
         self.room
-            .remove_user(&self.user_id, self.connection_id)
+            .remove_user(
+                &self.user_id,
+                self.connection_id,
+                RoomEffectContext::Runtime,
+            )
             .await;
     }
 

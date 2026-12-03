@@ -89,6 +89,7 @@ impl RoomState {
             return PublishIntentPlan::Noop;
         }
         if self
+            .topology
             .published_source_id(user_id, publisher_connection_id, intent.stream_id())
             .is_some()
         {
@@ -223,7 +224,8 @@ impl RoomState {
         }
         if self
             .topology
-            .source_id_for_owner_stream(user_id, publish.intent.stream_id())
+            .sources()
+            .id_for_owner_stream(user_id, publish.intent.stream_id())
             .is_some()
         {
             warn!(
@@ -244,18 +246,9 @@ impl RoomState {
         transport_media_id: TransportMediaId,
     ) -> Option<UserStreamId> {
         self.topology
-            .source_for_transport_media(transport_media_id)
+            .sources()
+            .source_for_transport(transport_media_id)
             .map(|source| source.descriptor.stream_id().clone())
-    }
-
-    #[must_use]
-    pub fn published_source_id(
-        &self,
-        owner: &UserId,
-        connection: ConnectionId,
-        stream: &UserStreamId,
-    ) -> Option<PublishedSourceId> {
-        self.topology.published_source_id(owner, connection, stream)
     }
 
     #[cfg(any(test, feature = "testing-transport"))]
@@ -264,7 +257,8 @@ impl RoomState {
         user: &UserId,
         stream: &UserStreamId,
     ) -> Option<PublishedSourceId> {
-        self.published_source_id(user, self.user_connection_id(user)?, stream)
+        self.topology
+            .published_source_id(user, self.user_connection_id(user)?, stream)
     }
 
     pub fn apply_publication_activity(
@@ -276,6 +270,7 @@ impl RoomState {
         presence: Option<&UserInfo>,
     ) -> Result<ProducerActivityCommit, ProducerActivityRejection> {
         let source_id = self
+            .topology
             .published_source_id(user_id, connection_id, stream_id)
             .ok_or(ProducerActivityRejection::MissingPublication)?;
         let revision = self
@@ -287,7 +282,8 @@ impl RoomState {
             .committed_consumer_user_ids_for_source(source_id);
         let source = self
             .topology
-            .published_source(source_id)
+            .sources()
+            .source(source_id)
             .ok_or(ProducerActivityRejection::StalePublication)?
             .transport
             .clone();

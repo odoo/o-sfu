@@ -112,7 +112,8 @@ pub(in crate::engine) async fn policy_worker_indices(room: &Room) -> Vec<usize> 
     let state = room.state.read().await;
     let mut indices = state
         .topology
-        .published_sources()
+        .sources()
+        .iter()
         .map(|source| source.transport.session_key().media_worker_id().as_usize())
         .filter(|&worker| room.media_transport.worker_is_usable(worker))
         .collect::<Vec<_>>();

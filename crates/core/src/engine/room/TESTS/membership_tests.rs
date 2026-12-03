@@ -83,7 +83,7 @@ async fn reconnection_bypasses_capacity_and_replaces_existing_connection() {
     ));
     assert!(
         !room
-            .remove_user_with_teardown(&user_id, first_connection, RoomEffectContext::StateOnly,)
+            .remove_user(&user_id, first_connection, RoomEffectContext::StateOnly,)
             .await
     );
     assert_eq!(
@@ -109,7 +109,7 @@ async fn leave_user_sends_departure_to_remaining_peers() {
     join_user_with_sender(&room, UserId::Integer(1), tx1).await;
     let bob_connection = join_user_with_sender(&room, UserId::Integer(2), tx2).await;
 
-    room.remove_user_with_teardown(
+    room.remove_user(
         &UserId::Integer(2),
         bob_connection,
         RoomEffectContext::StateOnly,
@@ -123,7 +123,7 @@ async fn leave_user_sends_departure_to_remaining_peers() {
             user_id: UserId::Integer(2)
         }))
     ));
-    assert_eq!(room.user_count().await, 1);
+    assert_eq!(room.state.read().await.users.len(), 1);
 }
 
 #[tokio::test]
@@ -147,7 +147,7 @@ async fn mismatched_stale_close_keeps_other_user_routing() {
 
     assert!(
         !room
-            .remove_user_with_teardown(&alice_id, bob_connection, RoomEffectContext::StateOnly,)
+            .remove_user(&alice_id, bob_connection, RoomEffectContext::StateOnly,)
             .await
     );
 
@@ -267,7 +267,7 @@ async fn removing_publisher_clears_media_state_and_transport_routes() {
     );
 
     assert!(
-        room.remove_user_with_teardown(
+        room.remove_user(
             &UserId::Integer(1),
             connection_id,
             RoomEffectContext::Runtime,
