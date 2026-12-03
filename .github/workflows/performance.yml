@@ -12,10 +12,9 @@ on:
       - crates/core/Cargo.toml
       - crates/core/src/engine/room/**
       - crates/core/src/engine/source_model/**
-      - crates/core/src/engine/media_transport/**
-      - crates/core/src/engine/packet_sink_registry.rs
       - crates/core/src/engine/recording/**
-      - crates/core/src/engine/media_transport/rtc/**
+      - crates/transport/Cargo.toml
+      - crates/transport/src/**
       - crates/router/Cargo.toml
       - crates/router/src/model/*.rs
       - crates/router/src/model/topology/**
@@ -31,10 +30,9 @@ on:
       - crates/core/Cargo.toml
       - crates/core/src/engine/room/**
       - crates/core/src/engine/source_model/**
-      - crates/core/src/engine/media_transport/**
-      - crates/core/src/engine/packet_sink_registry.rs
       - crates/core/src/engine/recording/**
-      - crates/core/src/engine/media_transport/rtc/**
+      - crates/transport/Cargo.toml
+      - crates/transport/src/**
       - crates/router/Cargo.toml
       - crates/router/src/model/*.rs
       - crates/router/src/model/topology/**

@@ -17,8 +17,10 @@ cargo test --locked -p o-sfu -p o-sfu-tests -p o-sfu-core-room-tests -p o-sfu-pr
 npm --prefix crates/client run verify
 ```
 
-The debug test run exercises lifecycle obligation assertions in dependency
-crates. Release tests only log unfinished obligations in those crates.
+Unfinished lifecycle obligations fail debug builds and builds with the
+`test-support` feature of `o-sfu-transport`, which core unit tests and the
+room and integration test crates enable. Release builds without it only log
+them.
 
 ## Browser suites
 

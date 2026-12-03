@@ -6,6 +6,7 @@ members = [
     "crates/rfc",
     "crates/router",
     "crates/telemetry",
+    "crates/transport",
     "tests",
     "tests/core-room",
     "tests/fuzz",
@@ -20,6 +21,7 @@ default-members = [
     "crates/rfc",
     "crates/router",
     "crates/telemetry",
+    "crates/transport",
     "tests",
     "tests/core-room",
     "tests/proofs",
@@ -49,6 +51,7 @@ o-sfu-model = { path = "crates/model" }
 o-sfu-rfc = { path = "crates/rfc" }
 o-sfu-router = { path = "crates/router" }
 o-sfu-telemetry = { path = "crates/telemetry", default-features = false }
+o-sfu-transport = { path = "crates/transport" }
 secrecy = "0.10.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

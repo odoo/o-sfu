@@ -38,14 +38,13 @@ pub use descriptor::{
 pub use diagnostics::ReceiverVideoBudgetDiagnostics;
 pub use ids::{PublishedSourceId, PublishedSourceOwner, SourceEncodingId, UserStreamId};
 pub use intent::{SourceDeactivateIntent, SourcePublishIntent, SourceSubscriptionIntent};
+pub use o_sfu_transport::SourceSyncPolicy;
 pub use policy::{
     ActiveSpeakerGroup, ActiveSpeakerPolicy, ActiveSpeakerSourceRole, PolicyPauseReason,
     SourceAdaptationPolicy, SourceLayoutPolicy, SourcePolicy, SourceRoomPolicySelector,
     SourceRoutePriority, UploadLayerPolicyRole,
 };
 pub use selection::{ConsumerSourceSelection, SourceSelector};
-
-pub use crate::engine::media_transport::SourceSyncPolicy;
 
 #[cfg(any(test, feature = "testing-transport"))]
 #[path = "TESTS/test_support.rs"]

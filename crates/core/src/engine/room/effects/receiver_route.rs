@@ -1,13 +1,11 @@
 use o_sfu_telemetry::schema::event as telemetry_event;
+use o_sfu_transport::TransportTeardown;
 use tracing::info;
 
 use super::transport::RoomRouteEffects;
-use crate::engine::{
-    media_transport::TransportTeardown,
-    room::{
-        Room,
-        media_graph::{ConsumerSetupOrigin, ConsumerSetupOutcome, PendingConsumerSetup},
-    },
+use crate::engine::room::{
+    Room,
+    media_graph::{ConsumerSetupOrigin, ConsumerSetupOutcome, PendingConsumerSetup},
 };
 
 #[derive(Debug)]

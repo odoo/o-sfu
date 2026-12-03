@@ -12,10 +12,8 @@
 //! RTC workers or room-state internals.
 
 pub(crate) mod director;
-pub mod media_transport;
-pub(crate) mod obligation;
 mod observability;
-pub mod packet_sink_registry;
 pub mod room;
 pub mod source_model;
-pub mod sync;
+
+pub(crate) use o_sfu_transport::{obligation, sync};

@@ -39,6 +39,7 @@ jobs:
               -p o-sfu-rfc
               -p o-sfu-router
               -p o-sfu-telemetry
+              -p o-sfu-transport
           - id: root-tests
             name: root tests
             nextest: false
@@ -150,6 +151,7 @@ jobs:
           --package o-sfu-rfc
           --package o-sfu-router
           --package o-sfu-telemetry
+          --package o-sfu-transport
           --package o-sfu-tests
           --package o-sfu-core-room-tests
           --package o-sfu-proofs
@@ -165,6 +167,7 @@ jobs:
           --package o-sfu-rfc
           --package o-sfu-router
           --package o-sfu-telemetry
+          --package o-sfu-transport
           --package o-sfu-tests
           --package o-sfu-core-room-tests
           --package o-sfu-proofs

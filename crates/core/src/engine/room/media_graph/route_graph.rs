@@ -40,17 +40,15 @@ use std::{
 };
 
 use o_sfu_model::UserId;
+use o_sfu_transport::{
+    ConsumerActivity, TransportConsumerRoute, TransportMediaId, TransportSessionKey,
+};
 
 use super::{ConsumerSourceSelection, SubscriptionKey, remove_from_index_set};
 use crate::{
     ConnectionId,
-    engine::{
-        media_transport::{
-            ConsumerActivity, TransportConsumerRoute, TransportMediaId, TransportSessionKey,
-        },
-        source_model::{
-            PolicyPauseReason, PublishedSourceId, SourceSelector, SourceSubscriptionIntent,
-        },
+    engine::source_model::{
+        PolicyPauseReason, PublishedSourceId, SourceSelector, SourceSubscriptionIntent,
     },
 };
 

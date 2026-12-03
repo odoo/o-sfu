@@ -1,0 +1,260 @@
+//! Answer-side producer parameter projection.
+//!
+//! Producers are declared inside the worker before the remote answer confirms
+//! the effective RTP bindings. This module projects the accepted answer back
+//! into router-native RTP parameters and rebinds producer encodings to those
+//! negotiated bindings.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use o_sfu_router::{
+    MediaKind as RouterMediaKind,
+    rtp::{
+        HeaderExtension as RouterHeaderExtension, MediaFormat as RouterMediaFormat,
+        MediaStream as RouterRtpParameters, PayloadType, StreamBinding,
+    },
+};
+use str0m::{
+    change::SdpAnswer,
+    format::PayloadParams,
+    media::{Direction, MediaKind as Str0mMediaKind, Mid, Rid},
+};
+
+use super::{
+    super::{
+        codec,
+        state::{PacketLoopState, RtcSessionState},
+    },
+    recv_stream::{RecvStreamRepair, StaleSsrcPolicy, apply_recv_stream},
+};
+use crate::{Bitrate, SessionUploadEncoding, TransportAdapterError, TransportSessionKey};
+
+pub(crate) struct AnswerProducerProjection {
+    mid: Mid,
+    direction: Direction,
+    payload_params: Vec<PayloadParams>,
+    header_extensions: Vec<RouterHeaderExtension>,
+    signaled_ssrcs: Vec<(u32, Option<u32>)>,
+}
+
+pub(crate) fn answer_producer_projection(
+    answer: &SdpAnswer,
+    producer_mids: &[Mid],
+) -> Result<Vec<AnswerProducerProjection>, TransportAdapterError> {
+    answer
+        .media_lines
+        .iter()
+        .filter(|media_line| producer_mids.contains(&media_line.mid()))
+        .map(|media_line| {
+            let ssrc_info = media_line.ssrc_info();
+            // Each FID group associates an RTX SSRC with its primary SSRC.
+            // https://www.rfc-editor.org/rfc/rfc5576.html#section-7
+            let signaled_ssrcs = ssrc_info
+                .iter()
+                .filter(|info| info.repairs.is_none())
+                .map(|info| {
+                    let primary = *info.ssrc;
+                    let repair = ssrc_info.iter().find_map(|candidate| {
+                        (candidate.repairs == Some(info.ssrc)).then_some(*candidate.ssrc)
+                    });
+                    (primary, repair)
+                })
+                .collect::<Vec<_>>();
+            Ok(AnswerProducerProjection {
+                mid: media_line.mid(),
+                direction: media_line.direction(),
+                payload_params: codec::answer_payload_params(media_line.rtp_params()),
+                header_extensions: media_line
+                    .extmaps()
+                    .into_iter()
+                    .map(codec::header_extension)
+                    .collect::<Result<Vec<_>, _>>()?,
+                signaled_ssrcs,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn refresh_negotiated_producer_parameters(
+    state: &mut PacketLoopState,
+    session_key: &TransportSessionKey,
+    producer_mids: &[Mid],
+    answer_projection: Vec<AnswerProducerProjection>,
+    encodings_by_mid: &BTreeMap<Mid, Vec<SessionUploadEncoding>>,
+    max_bitrate_in: Bitrate,
+) -> Result<Vec<(Mid, RouterRtpParameters)>, TransportAdapterError> {
+    let mut refreshed_parameters = Vec::with_capacity(producer_mids.len());
+    let producer_mid_set = producer_mids.iter().copied().collect::<BTreeSet<_>>();
+    {
+        let Some(session_state) = state.users.get_mut(session_key) else {
+            return Ok(refreshed_parameters);
+        };
+        session_state
+            .sdp_negotiation
+            .negotiated_producer_parameters
+            .retain(|mid, _parameters| !producer_mid_set.contains(mid));
+        for media_line in answer_projection {
+            // Only answer directions where the remote sends can establish a producer.
+            // https://www.rfc-editor.org/rfc/rfc3264.html#section-6.1
+            if !matches!(
+                media_line.direction,
+                Direction::SendOnly | Direction::SendRecv
+            ) {
+                continue;
+            }
+            let mid = media_line.mid;
+            let Some(media_kind) = session_state
+                .rtc
+                .media(mid)
+                .map(|media| to_router_media_kind(media.kind()))
+            else {
+                continue;
+            };
+            let Some(primary_payload) = media_line.payload_params.first() else {
+                continue;
+            };
+            let primary_payload_type = codec::router_payload_type(*primary_payload.pt())?;
+            let formats = project_media_formats(media_kind, &media_line.payload_params)?;
+            let encodings = encodings_by_mid
+                .get(&mid)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let bindings = project_bindings(
+                session_state,
+                mid,
+                primary_payload_type,
+                encodings,
+                &media_line.signaled_ssrcs,
+            );
+            if bindings.is_empty() {
+                continue;
+            }
+            let parameters =
+                RouterRtpParameters::new(formats, media_line.header_extensions, bindings)
+                    .with_mid(mid.to_string());
+            apply_projected_recv_streams(session_state, mid, &parameters, max_bitrate_in);
+            session_state
+                .sdp_negotiation
+                .negotiated_producer_parameters
+                .insert(mid, parameters.clone());
+            refreshed_parameters.push((mid, parameters));
+        }
+    }
+    state.refresh_answer_producer_ssrcs(session_key, producer_mids, &refreshed_parameters);
+    Ok(refreshed_parameters)
+}
+
+fn apply_projected_recv_streams(
+    session_state: &mut RtcSessionState,
+    mid: Mid,
+    parameters: &RouterRtpParameters,
+    max_bitrate_in: Bitrate,
+) {
+    let nack_enabled = codec::repair_enabled(parameters);
+    {
+        let mut api = session_state.rtc.direct_api();
+        for binding in parameters.bindings() {
+            let Some(ssrc) = binding.ssrc() else {
+                continue;
+            };
+            apply_recv_stream(
+                &mut api,
+                mid,
+                binding.rid().map(Rid::from),
+                ssrc.into(),
+                RecvStreamRepair {
+                    ssrc: binding.repair_ssrc().map(Into::into),
+                    nack_enabled,
+                },
+                max_bitrate_in,
+                StaleSsrcPolicy::KeepExisting,
+            );
+        }
+    }
+    #[cfg(test)]
+    {
+        session_state.max_bitrate_in = Some(max_bitrate_in);
+    }
+}
+
+fn project_media_formats(
+    media_kind: RouterMediaKind,
+    payload_params: &[PayloadParams],
+) -> Result<Vec<RouterMediaFormat>, TransportAdapterError> {
+    let mut formats = Vec::with_capacity(payload_params.len() * 2);
+    for payload in payload_params {
+        formats.push(codec::media_format(media_kind, payload)?);
+        if let Some(rtx) = codec::rtx_format(media_kind, payload)? {
+            formats.push(rtx);
+        }
+    }
+    Ok(formats)
+}
+
+fn project_bindings(
+    session_state: &mut RtcSessionState,
+    mid: Mid,
+    primary_payload_type: PayloadType,
+    encodings: &[SessionUploadEncoding],
+    signaled_ssrcs: &[(u32, Option<u32>)],
+) -> Vec<StreamBinding> {
+    if !encodings.is_empty() {
+        // RepairedRtpStreamId associates each repair stream with its source RID.
+        // https://www.rfc-editor.org/rfc/rfc8852.html#section-3
+        return encodings
+            .iter()
+            .map(|encoding| {
+                let mut binding = StreamBinding::new()
+                    .with_rid(encoding.rid.clone())
+                    .with_payload_type(primary_payload_type);
+                if let Some(max_bitrate) = encoding.max_bitrate {
+                    binding = binding.with_max_bitrate(max_bitrate.as_bps());
+                }
+                let rid = Rid::from(encoding.rid.as_str());
+                if let Some((ssrc, repair_ssrc)) = stream_rx_ssrcs(session_state, mid, Some(rid)) {
+                    binding = binding.with_ssrc(ssrc);
+                    if let Some(repair_ssrc) = repair_ssrc {
+                        binding = binding.with_repair_ssrc(repair_ssrc);
+                    }
+                }
+                binding
+            })
+            .collect();
+    }
+
+    // A RID-less answer admits one stream even if its SSRC arrives only in RTP.
+    // https://www.rfc-editor.org/rfc/rfc8834.html#section-4.8
+    let ssrcs = signaled_ssrcs
+        .first()
+        .copied()
+        .filter(|_| signaled_ssrcs.len() == 1)
+        .or_else(|| stream_rx_ssrcs(session_state, mid, None));
+    if ssrcs.is_none() && !signaled_ssrcs.is_empty() {
+        return Vec::new();
+    }
+    let mut binding = StreamBinding::new().with_payload_type(primary_payload_type);
+    if let Some((ssrc, repair_ssrc)) = ssrcs {
+        binding = binding.with_ssrc(ssrc);
+        if let Some(repair_ssrc) = repair_ssrc {
+            binding = binding.with_repair_ssrc(repair_ssrc);
+        }
+    }
+    vec![binding]
+}
+
+fn stream_rx_ssrcs(
+    session_state: &mut RtcSessionState,
+    mid: Mid,
+    rid: Option<Rid>,
+) -> Option<(u32, Option<u32>)> {
+    let mut api = session_state.rtc.direct_api();
+    let stream_rx = api.stream_rx_by_mid(mid, rid)?;
+    Some((*stream_rx.ssrc(), stream_rx.rtx().map(|ssrc| *ssrc)))
+}
+
+fn to_router_media_kind(media_kind: Str0mMediaKind) -> RouterMediaKind {
+    match media_kind {
+        Str0mMediaKind::Audio => RouterMediaKind::Audio,
+        Str0mMediaKind::Video => RouterMediaKind::Video,
+    }
+}

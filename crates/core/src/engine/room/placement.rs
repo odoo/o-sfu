@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use o_sfu_router::RouterId;
 pub use o_sfu_router::topology::{PlacementSnapshot, RouterPlacement, RouterPlacements};
+use o_sfu_transport::WorkerPlacementState;
 
 use super::{
     Room, RoomJoinError,
@@ -16,9 +17,7 @@ use super::{
     membership::JoinUserRequest,
     state::{JoinCommit, UserJoinedFanout},
 };
-use crate::{
-    MediaWorkerId, RoomInstanceId, RoomWorkerPolicy, engine::media_transport::WorkerPlacementState,
-};
+use crate::{MediaWorkerId, RoomInstanceId, RoomWorkerPolicy};
 
 #[cfg(any(test, feature = "testing-transport"))]
 #[path = "placement/TESTS/test_support.rs"]

@@ -1,8 +1,8 @@
 use o_sfu_telemetry::metrics::RuntimeMetrics;
+use o_sfu_transport::TransportMediaId;
 
 use super::fixtures::*;
 use crate::engine::{
-    media_transport::TransportMediaId,
     room::{
         RemoteTrack, RemoteTrackSnapshot, UserOutboundOverflowKind, UserOutboundQueueLimits,
         UserOutboundSendError,

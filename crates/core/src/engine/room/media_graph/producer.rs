@@ -2,6 +2,10 @@ use itertools::Itertools;
 use o_sfu_model::{UserId, UserInfo};
 use o_sfu_rfc::rtp::{Mid, Rid, Ssrc};
 use o_sfu_router::rtp::{MediaFormat, MediaStream as RouterRtpParameters};
+use o_sfu_transport::{
+    ProducerActivity, SessionUploadEncoding, SourceActivityUpdate, TransportMediaId,
+    TransportSessionKey, TransportSourceKey,
+};
 use tracing::{error, warn};
 
 use super::{
@@ -15,16 +19,10 @@ use super::{
 };
 use crate::{
     Bitrate, ConnectionId,
-    engine::{
-        media_transport::{
-            ProducerActivity, SessionUploadEncoding, SourceActivityUpdate, TransportMediaId,
-            TransportSessionKey, TransportSourceKey,
-        },
-        source_model::{
-            PublishedSourceDescriptor, PublishedSourceDescriptorParts, PublishedSourceId,
-            PublishedSourceOwner, SourceEncodingDescriptor, SourceEncodingDescriptorParts,
-            SourceModelError, SourcePublishIntent, UploadLayerPolicyRole, UserStreamId,
-        },
+    engine::source_model::{
+        PublishedSourceDescriptor, PublishedSourceDescriptorParts, PublishedSourceId,
+        PublishedSourceOwner, SourceEncodingDescriptor, SourceEncodingDescriptorParts,
+        SourceModelError, SourcePublishIntent, UploadLayerPolicyRole, UserStreamId,
     },
 };
 

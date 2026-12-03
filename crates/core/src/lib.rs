@@ -206,9 +206,9 @@
 //! [`MediaTransport::shutdown`](server::transport::MediaTransport::shutdown) cancels RTC
 //! workers and waits for their threads to exit.
 
-pub use engine::media_transport::RoomInstanceId;
 pub use o_sfu_model::Bitrate;
 pub use o_sfu_router::{ConnectionId, MediaWorkerId};
+pub use o_sfu_transport::RoomInstanceId;
 
 mod engine;
 mod options;
@@ -217,7 +217,5 @@ pub mod server;
 mod sfu;
 
 pub(crate) use options::{
-    AudioCodecPreference, CodecPreferences, MediaCodecFlags, RoomMediaLimits, RoomWorkerPolicy,
-    RtcPortRange, RtcTcpConfig, RtcUdpIoBackend, RuntimeFeatureFlags, SessionBitrateLimits,
-    VideoAdaptationTuning, VideoBitrateLimits, VideoCodecPreference,
+    RoomMediaLimits, RoomWorkerPolicy, RuntimeFeatureFlags, VideoAdaptationTuning,
 };

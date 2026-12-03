@@ -24,16 +24,16 @@ use o_sfu_model::{
     AvailableFeatures, JsonPayload, PeerSnapshot, RecordingOptions, RecordingState, UserId,
     UserInfo,
 };
-
-pub use crate::engine::media_transport::{
+pub use o_sfu_transport::{
     SessionUploadEncoding as UploadEncoding, SessionUploadSlot as UploadSlot,
 };
+use o_sfu_transport::{
+    TransportAdapterError, TransportMediaId, TransportSessionHealth, TransportSessionKey,
+};
+
 use crate::{
     ConnectionId,
     engine::{
-        media_transport::{
-            TransportAdapterError, TransportMediaId, TransportSessionHealth, TransportSessionKey,
-        },
         room::{
             BroadcastPayloadError, DeactivateIntentOutcome, JoinUserRequest, PublishIntentOutcome,
             RemoteTrackSnapshot, Room, RoomManager, RoomManagerJoinError,

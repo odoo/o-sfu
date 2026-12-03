@@ -12,33 +12,26 @@ version.workspace = true
 [features]
 # Support for the test crates and benchmarks of this workspace. Release builds
 # enable neither. Benchmark fixtures build on the test support.
-internal-benchmarks = ["testing-transport"]
-testing-transport = ["o-sfu-router/test-support", "dep:tracing-subscriber"]
+internal-benchmarks = ["testing-transport", "o-sfu-transport/internal-benchmarks"]
+testing-transport = ["o-sfu-router/test-support", "o-sfu-transport/test-support"]
 
 [dependencies]
-bitflags = "2.6"
 futures-util.workspace = true
 itertools = "0.15"
 o-sfu-rfc.workspace = true
 o-sfu-model.workspace = true
 o-sfu-router.workspace = true
 o-sfu-telemetry.workspace = true
+o-sfu-transport.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-str0m.workspace = true
 subtle = "2.6"
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["json"], optional = true }
 uuid = { version = "1.18", features = ["v4"] }
 secrecy = { workspace = true, features = ["serde"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1.4", features = ["net"] }
-tokio-uring = "0.5"
 
 [lints]
 workspace = true
@@ -46,5 +39,6 @@ workspace = true
 [dev-dependencies]
 o-sfu-telemetry = { workspace = true, features = ["test-support"] }
 o-sfu-router = { workspace = true, features = ["test-support"] }
+o-sfu-transport = { workspace = true, features = ["test-support"] }
+str0m.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber = { version = "0.3", features = ["json"] }

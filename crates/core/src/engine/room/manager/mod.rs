@@ -27,6 +27,9 @@ use o_sfu_telemetry::{
     metrics::{RoomGaugeValues, RuntimeMetrics},
     schema::event as telemetry_event,
 };
+use o_sfu_transport::{
+    ActiveSpeakerSource, MediaTransport, TransportAdapterError, TransportSessionKey,
+};
 use secrecy::SecretSlice;
 use tokio::sync::{RwLock, Semaphore};
 use tracing::{info, warn};
@@ -45,10 +48,8 @@ use super::{
 use crate::{
     ConnectionId, RoomInstanceId,
     engine::{
-        director::{self, SourcePolicyTurn},
-        media_transport::{
-            ActiveSpeakerSource, MediaTransport, TransportAdapterError, TransportSessionKey,
-        },
+        director,
+        director::SourcePolicyTurn,
         room::{
             directory::{ExpiryReason, RoomRemovalPolicy},
             instance::RoomManagerServeError,

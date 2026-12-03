@@ -10,16 +10,16 @@ use o_sfu_telemetry::{
     metrics::{MetricName, test_support::RuntimeMetricsSnapshotLookup},
     schema::event as telemetry_event,
 };
+use o_sfu_transport::{
+    ActiveSpeakerSource, ReceiverBandwidthSnapshot, SourcePolicyUpdateSubscription,
+    TransportBitrateSnapshot, TransportMediaId, TransportTeardown, test_support::log_capture,
+};
 use serde_json::json;
 use tokio::time::{Instant as TokioInstant, advance, pause, resume, timeout};
 
 use super::support::*;
 use crate::engine::{
     director::SourcePolicyTransaction,
-    media_transport::{
-        ActiveSpeakerSource, ReceiverBandwidthSnapshot, SourcePolicyUpdateSubscription,
-        TransportBitrateSnapshot, TransportMediaId, TransportTeardown, test_support::log_capture,
-    },
     room::{
         DeactivateIntentOutcome,
         media_graph::{PendingUpgrade, ReceiverRouteActivity, SubscriptionKey},

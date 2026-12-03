@@ -10,6 +10,10 @@ use o_sfu_router::{
     MediaKind, Router, RouterError,
     rtp::{MediaCapabilities, MediaStream as RouterRtpParameters},
 };
+use o_sfu_transport::{
+    SessionUploadEncoding, SourceActivityRevision, TransportConsumerRoute, TransportMediaId,
+    TransportSessionKey, TransportSourceKey, TransportTeardown,
+};
 use tracing::error;
 
 use super::{
@@ -23,10 +27,6 @@ use super::{
 use crate::{
     ConnectionId, MediaWorkerId, RoomInstanceId,
     engine::{
-        media_transport::{
-            SessionUploadEncoding, SourceActivityRevision, TransportConsumerRoute,
-            TransportMediaId, TransportSessionKey, TransportSourceKey, TransportTeardown,
-        },
         room::{
             RoomMediaCounts, RoomRuntimeContext, RouterPlacement,
             effects::transport::RoomTransportPlan, outbound::OutboundSender,

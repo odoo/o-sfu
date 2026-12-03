@@ -1,0 +1,432 @@
+//! a probe is a cfg-gated command that runs on the packet-loop worker and
+//! returns one typed observation or setup outcome
+//! it is the test-support
+//! boundary for facts that live inside [`PacketLoopState`] and cannot be read
+//! from snapshots without losing ordering against worker commands
+//!
+//! use a probe when a test needs worker-local route, demux, session, bitrate,
+//! relay or route-control state
+//! keep the readable helper method in `worker::test_support`
+//! implement one small [`DebugProbe`] type here with its request fields and
+//! exact [`DebugProbe::Output`] type
+//!
+//! ```text
+//! rtc test helper
+//!   -> RtcWorkerCommand::DebugProbe(P)
+//!   -> packet-loop command mailbox
+//!   -> P::inspect(PacketLoopState, WorkerCommandContext)
+//!   -> typed response
+//! ```
+//!
+//! prefer read-only probes
+//! a mutating probe is only appropriate when the test
+//! needs deterministic packet-loop setup that cannot be expressed through the
+//! production transport API, such as seeding demux state or injecting an
+//! audio activity observation
+
+#[cfg(test)]
+use std::net::SocketAddr;
+use std::{error::Error, fmt, time::Instant};
+
+use str0m::media::Mid;
+use tokio::sync::oneshot;
+
+use super::super::{
+    control::WorkerCommandContext,
+    state::{PacketLoopState, route_control::PacketLayerGate},
+};
+use crate::{Bitrate, TransportMediaId, TransportSessionKey};
+#[cfg(test)]
+use crate::{
+    control::SessionCloseDisposition, control::worker_close_session,
+    state::demux::RemoteTransportAddr,
+};
+
+/// A test probe did not complete its mailbox round trip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugProbeUnavailable;
+
+impl fmt::Display for DebugProbeUnavailable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RTC debug probe worker is unavailable")
+    }
+}
+
+impl Error for DebugProbeUnavailable {}
+
+/// contract implemented by one packet-loop probe
+///
+/// a probe owns the request data needed for one inspection or setup action
+/// [`Self::Output`] is the typed response returned to the test helper
+///
+/// [`Self::inspect`] runs on the packet-loop worker with exclusive access to
+/// [`PacketLoopState`]
+/// it may also use [`WorkerCommandContext`] for shared
+/// cold-path side stores such as snapshots or bitrate registries
+pub(crate) trait DebugProbe: Send + 'static {
+    type Output: Send + 'static;
+
+    /// reads or prepares worker-local state for one test probe
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        context: &WorkerCommandContext<'_>,
+    ) -> Self::Output;
+}
+
+impl<F, Output> DebugProbe for F
+where
+    F: FnOnce(&PacketLoopState, &WorkerCommandContext<'_>) -> Output + Send + 'static,
+    Output: Send + 'static,
+{
+    type Output = Output;
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        self(state, context)
+    }
+}
+
+/// object-safe wrapper for carrying different probe types through one mailbox
+///
+/// type erasure is confined to the mailbox edge
+/// the call site and the concrete probe implementation keep the exact response
+/// type through [`DebugProbe::Output`]
+trait ErasedDebugProbe: Send {
+    fn inspect(self: Box<Self>, state: &mut PacketLoopState, context: &WorkerCommandContext<'_>);
+}
+
+struct DebugProbeEnvelope<P>
+where
+    P: DebugProbe,
+{
+    probe: P,
+    response: oneshot::Sender<P::Output>,
+}
+
+impl<P> ErasedDebugProbe for DebugProbeEnvelope<P>
+where
+    P: DebugProbe,
+{
+    fn inspect(self: Box<Self>, state: &mut PacketLoopState, context: &WorkerCommandContext<'_>) {
+        let Self { probe, response } = *self;
+        let _ = response.send(probe.inspect(state, context));
+    }
+}
+
+/// erased probe envelope carried by `RtcWorkerCommand::DebugProbe`
+pub struct DebugProbeRequest {
+    probe: Box<dyn ErasedDebugProbe>,
+}
+
+impl DebugProbeRequest {
+    pub(crate) fn new<P>(probe: P, response: oneshot::Sender<P::Output>) -> Self
+    where
+        P: DebugProbe,
+    {
+        Self {
+            probe: Box::new(DebugProbeEnvelope { probe, response }),
+        }
+    }
+
+    pub(crate) fn inspect(self, state: &mut PacketLoopState, context: &WorkerCommandContext<'_>) {
+        self.probe.inspect(state, context);
+    }
+}
+
+#[cfg(test)]
+pub struct RememberRemoteAddrProbe {
+    pub source_addr: SocketAddr,
+    pub session_key: TransportSessionKey,
+}
+
+#[cfg(test)]
+impl DebugProbe for RememberRemoteAddrProbe {
+    type Output = ();
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        _context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        let _ = state.remote_addr_demux.remember_remote_addr(
+            RemoteTransportAddr::udp(self.source_addr),
+            &self.session_key,
+        );
+    }
+}
+
+#[cfg(test)]
+pub struct SessionStreamRxSsrcProbe {
+    pub session_key: TransportSessionKey,
+    pub mid: Mid,
+}
+
+#[cfg(test)]
+impl DebugProbe for SessionStreamRxSsrcProbe {
+    type Output = Option<u32>;
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        _context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        state
+            .users
+            .get_mut(&self.session_key)
+            .and_then(|session_state| {
+                let mut direct_api = session_state.rtc.direct_api();
+                direct_api
+                    .stream_rx_by_mid(self.mid, None)
+                    .map(|stream_rx| *stream_rx.ssrc())
+            })
+    }
+}
+
+pub struct SessionStreamTxSsrcProbe {
+    pub session_key: TransportSessionKey,
+    pub mid: Mid,
+}
+
+impl DebugProbe for SessionStreamTxSsrcProbe {
+    type Output = Option<(u32, Option<u32>)>;
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        _context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        state
+            .users
+            .get_mut(&self.session_key)
+            .and_then(|session_state| {
+                let mut direct_api = session_state.rtc.direct_api();
+                direct_api
+                    .stream_tx_by_mid(self.mid, None)
+                    .map(|stream_tx| (*stream_tx.ssrc(), stream_tx.rtx().map(|ssrc| *ssrc)))
+            })
+    }
+}
+
+pub struct RouteEntryProbe {
+    pub src_key: TransportSessionKey,
+    pub source_mid: Mid,
+}
+
+impl DebugProbe for RouteEntryProbe {
+    type Output = Option<DebugRouteEntry>;
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        _context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        state
+            .src_media_for_mid(&self.src_key, self.source_mid)
+            .and_then(|src_media| debug_route_entry(state, src_media))
+    }
+}
+
+pub struct RouteEntryByConsumerMidProbe {
+    pub consumer_key: TransportSessionKey,
+    pub consumer_mid: Mid,
+}
+
+impl DebugProbe for RouteEntryByConsumerMidProbe {
+    type Output = Option<DebugRouteEntry>;
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        _context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        state
+            .consumer_src_media_for_mid(&self.consumer_key, self.consumer_mid)
+            .and_then(|src_media| debug_route_entry(state, src_media))
+    }
+}
+
+pub struct RouteEntryByMediaIdProbe {
+    pub src_media: TransportMediaId,
+}
+
+impl DebugProbe for RouteEntryByMediaIdProbe {
+    type Output = Option<DebugRouteEntry>;
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        _context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        debug_route_entry(state, self.src_media)
+    }
+}
+
+pub struct ReceiverBweTargetProbe {
+    pub session_key: TransportSessionKey,
+}
+
+impl DebugProbe for ReceiverBweTargetProbe {
+    type Output = Option<Bitrate>;
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        _context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        state
+            .users
+            .get(&self.session_key)
+            .and_then(|session_state| session_state.receiver_bwe_target)
+    }
+}
+
+pub struct RecordIncomingMediaProbe {
+    pub transport_media_id: TransportMediaId,
+    pub payload_bytes: usize,
+    pub now: Instant,
+}
+
+impl DebugProbe for RecordIncomingMediaProbe {
+    type Output = bool;
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        _context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        // Publication must register the counter before synthetic media reaches it.
+        state
+            .record_incoming_bitrate(self.transport_media_id, self.now, self.payload_bytes)
+            .is_some()
+    }
+}
+
+pub struct ObserveAudioActivityProbe {
+    pub transport_media_id: TransportMediaId,
+    pub voice_activity: Option<bool>,
+    pub audio_level_dbov: Option<i8>,
+    pub now: Instant,
+}
+
+impl DebugProbe for ObserveAudioActivityProbe {
+    type Output = ();
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        _context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        state.routes.observe_audio_activity(
+            self.transport_media_id,
+            self.voice_activity,
+            self.audio_level_dbov,
+            self.now,
+        );
+    }
+}
+
+/// Closes a session as a terminal drain failure does, without an owner command.
+#[cfg(test)]
+pub struct FailSessionProbe {
+    pub session_key: TransportSessionKey,
+}
+
+#[cfg(test)]
+impl DebugProbe for FailSessionProbe {
+    type Output = ();
+
+    fn inspect(
+        self,
+        state: &mut PacketLoopState,
+        context: &WorkerCommandContext<'_>,
+    ) -> Self::Output {
+        worker_close_session(
+            state,
+            context.bitrate_registry,
+            context.snapshot_state,
+            &self.session_key,
+            SessionCloseDisposition::TerminalFailure,
+            context.runtime_metrics,
+        );
+    }
+}
+
+/// one downstream destination in a route snapshot
+///
+/// the snapshot is copied out of the packet-loop route index so tests can
+/// assert ownership, negotiated media identity and route activity without
+/// borrowing worker state after the probe returns
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugRouteDestination {
+    pub dest_session: TransportSessionKey,
+    pub dest_transport_media_id: TransportMediaId,
+    pub dest_mid: Option<Mid>,
+    pub active: bool,
+}
+
+/// route-control snapshot for one source media route
+///
+/// tests use this value to assert the source route, destination fanout and
+/// effective packet gate chosen by the packet loop
+/// it is a snapshot DTO so assertions cannot mutate worker-local
+/// route state
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugRouteEntry {
+    pub source_transport_media_id: TransportMediaId,
+    pub source_active: bool,
+    pub active_destination_count: usize,
+    pub effective_packet_gate: DebugPacketGate,
+    pub destinations: Vec<DebugRouteDestination>,
+}
+
+/// packet-gate shape exposed by route probes
+///
+/// this mirrors the gate semantics that matter to tests while keeping the
+/// packet-loop route-control type private to the transport implementation
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DebugPacketGate {
+    Open,
+    Block,
+    Rid(String),
+}
+
+fn debug_route_entry(
+    state: &PacketLoopState,
+    src_media: TransportMediaId,
+) -> Option<DebugRouteEntry> {
+    state
+        .routes
+        .local_route(src_media)
+        .map(|entry| DebugRouteEntry {
+            source_transport_media_id: src_media,
+            source_active: state.routes.source_is_active(src_media),
+            active_destination_count: entry.active_destination_count(),
+            effective_packet_gate: state
+                .routes
+                .effective_packet_gate(src_media)
+                .as_ref()
+                .map_or(DebugPacketGate::Open, debug_packet_gate),
+            destinations: entry
+                .destinations()
+                .iter()
+                .map(|destination| DebugRouteDestination {
+                    dest_session: destination.dest_session.clone(),
+                    dest_transport_media_id: destination.dest_transport_media_id,
+                    dest_mid: destination.dest_mid,
+                    active: destination.active,
+                })
+                .collect(),
+        })
+}
+
+fn debug_packet_gate(packet_gate: &PacketLayerGate) -> DebugPacketGate {
+    match packet_gate {
+        PacketLayerGate::Open => DebugPacketGate::Open,
+        PacketLayerGate::Block => DebugPacketGate::Block,
+        PacketLayerGate::Rid(rid) => DebugPacketGate::Rid(rid.to_string()),
+    }
+}

@@ -6,6 +6,7 @@ use std::{
 
 use o_sfu_model::{PeerSnapshot, RecordingState, UserId, UserInfo};
 use o_sfu_router::rtp::{MediaCapabilities, MediaCapabilities as RouterRtpCapabilities};
+use o_sfu_transport::TransportSessionKey;
 
 use super::super::{
     RoomAdmissionPolicy, RoomMediaCounts,
@@ -15,10 +16,7 @@ use super::super::{
 };
 use crate::{
     ConnectionId, MediaWorkerId, RoomMediaLimits, VideoAdaptationTuning,
-    engine::{
-        media_transport::TransportSessionKey, room::placement::PlacementSnapshot,
-        source_model::UserStreamId,
-    },
+    engine::{room::placement::PlacementSnapshot, source_model::UserStreamId},
 };
 
 #[derive(Debug)]

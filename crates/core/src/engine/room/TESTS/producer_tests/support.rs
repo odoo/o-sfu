@@ -10,20 +10,16 @@ pub(super) use o_sfu_telemetry::diagnostics::{
     DiagnosticsSourceSelector, DiagnosticsSubscription, DiagnosticsUserView,
     DiagnosticsVideoLayoutRole, DiagnosticsVideoRoutePriority,
 };
+pub(super) use o_sfu_transport::{
+    SessionOffer, TransportAdapterError, TransportMediaId, TransportSessionKey,
+    test_support::{test_media_transport_config, test_media_transport_deps, test_rtc_port_range},
+};
 pub(super) use str0m::{Candidate, Rtc, change::SdpOffer, media::Mid};
 
 pub(super) use super::super::{super::test_support::NegotiatedPublish, fixtures::*};
 pub(super) use crate::{
     Bitrate, RoomMediaLimits,
-    engine::{
-        media_transport::{
-            SessionOffer, TransportAdapterError, TransportMediaId, TransportSessionKey,
-            test_support::{
-                test_media_transport_config, test_media_transport_deps, test_rtc_port_range,
-            },
-        },
-        room::{PublishIntentOutcome, RemoteTrackSnapshot, Room},
-    },
+    engine::room::{PublishIntentOutcome, RemoteTrackSnapshot, Room},
 };
 
 pub(super) async fn diagnostics_room_views(

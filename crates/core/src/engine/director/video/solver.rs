@@ -6,6 +6,7 @@
 use std::{cmp::Reverse, time::Instant};
 
 use itertools::Itertools;
+use o_sfu_transport::ReceiverBweTargetUpdate;
 
 use super::{
     super::{
@@ -22,7 +23,6 @@ use super::{
 use crate::{
     Bitrate, VideoAdaptationTuning,
     engine::{
-        media_transport::ReceiverBweTargetUpdate,
         room::{PendingUpgrade, RoomState},
         source_model::{
             PolicyPauseReason, PublishedSourceDescriptor, PublishedSourceId,

@@ -4,6 +4,7 @@ use o_sfu_model::UserId;
 use o_sfu_router::{
     negotiation::derive_consumable_rtp_parameters, rtp::MediaStream as RouterRtpParameters,
 };
+use o_sfu_transport::TransportMediaId;
 use tracing::warn;
 
 use super::{
@@ -12,12 +13,9 @@ use super::{
 };
 use crate::{
     ConnectionId,
-    engine::{
-        media_transport::TransportMediaId,
-        source_model::{
-            SourceDeactivateIntent, SourcePublishIntent, SourceSubscriptionIntent, UserStreamId,
-            test_support::{TestSourceKind, source_publish_intent_for_source},
-        },
+    engine::source_model::{
+        SourceDeactivateIntent, SourcePublishIntent, SourceSubscriptionIntent, UserStreamId,
+        test_support::{TestSourceKind, source_publish_intent_for_source},
     },
 };
 

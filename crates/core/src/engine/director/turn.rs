@@ -4,6 +4,10 @@ use std::{borrow::Cow, collections::BTreeMap, time::Instant};
 
 use o_sfu_router::MediaKind;
 use o_sfu_telemetry::{metrics::BudgetSolverOutcome, schema::event as telemetry_event};
+use o_sfu_transport::{
+    ActiveSpeakerSource, ReceiverBandwidthSnapshot, ReceiverBweTargetUpdate,
+    TransportBitrateSnapshot,
+};
 use tracing::info;
 
 use super::{
@@ -18,10 +22,6 @@ use super::{
 use crate::{
     ConnectionId,
     engine::{
-        media_transport::{
-            ActiveSpeakerSource, ReceiverBandwidthSnapshot, ReceiverBweTargetUpdate,
-            TransportBitrateSnapshot,
-        },
         observability,
         room::{
             MessageFanout, Room, RoomEventMessage, RoomRouteEffects, RoomState, SourcePolicyGuard,

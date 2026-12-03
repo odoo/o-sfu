@@ -6,9 +6,8 @@ pub use features::RuntimeFeatureFlags;
 pub use media::{
     RoomMediaLimits, RoomMediaLimitsError, VideoAdaptationTuning, VideoAdaptationTuningError,
 };
-pub use routing::RoomWorkerPolicy;
-
-pub use crate::engine::media_transport::{
+pub use o_sfu_transport::{
     AudioCodecPreference, CodecPreferences, MediaCodecFlags, RtcPortRange, RtcPortRangeError,
     RtcTcpConfig, RtcUdpIoBackend, SessionBitrateLimits, VideoBitrateLimits, VideoCodecPreference,
 };
+pub use routing::RoomWorkerPolicy;

@@ -7,6 +7,7 @@
 
 use o_sfu_model::{UserId, UserInfo, UserPermissions};
 use o_sfu_telemetry::schema::event as telemetry_event;
+use o_sfu_transport::TransportSessionKey;
 use tracing::{info, warn};
 
 use super::{
@@ -15,10 +16,7 @@ use super::{
     placement::JoinAdmissionTurn,
     state::ConnectionCloseCommit,
 };
-use crate::{
-    ConnectionId, MediaWorkerId,
-    engine::{media_transport::TransportSessionKey, room::state::JoinCommit},
-};
+use crate::{ConnectionId, MediaWorkerId, engine::room::state::JoinCommit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserCloseReason {

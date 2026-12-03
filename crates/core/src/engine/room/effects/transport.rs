@@ -2,6 +2,11 @@ use std::iter;
 
 use o_sfu_router::MediaKind;
 use o_sfu_telemetry::schema::event as telemetry_event;
+use o_sfu_transport::{
+    ConsumerActivity, ConsumerRouteControl, ConsumerRouteControlOutcome, MediaControlPlan,
+    ProducerActivity, ReceiverBweTargetUpdate, SourceActivityUpdate, TransportConsumerRoute,
+    TransportSourceKey, TransportTeardown,
+};
 use tracing::{info, warn};
 
 use super::receiver_route::ReceiverSetupTurn;
@@ -9,11 +14,6 @@ use super::receiver_route::ReceiverSetupTurn;
 use crate::engine::obligation::Simulate;
 use crate::engine::{
     director::ConsumerPacketSelectionUpdate,
-    media_transport::{
-        ConsumerActivity, ConsumerRouteControl, ConsumerRouteControlOutcome, MediaControlPlan,
-        ProducerActivity, ReceiverBweTargetUpdate, SourceActivityUpdate, TransportConsumerRoute,
-        TransportSourceKey, TransportTeardown,
-    },
     obligation::{Execute, Obligation, Work},
     room::{
         Room,

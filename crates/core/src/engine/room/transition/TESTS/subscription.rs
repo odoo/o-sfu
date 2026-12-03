@@ -15,6 +15,13 @@ use o_sfu_router::test_support::rtp_samples::{
     sample_client_rtp_capabilities, sample_simulcast_video_rtp_parameters,
 };
 use o_sfu_telemetry::{metrics::RuntimeMetrics, schema::event as telemetry_event};
+use o_sfu_transport::{
+    AppliedSessionAnswer, MediaTransport, TransportMediaId,
+    test_support::{
+        log_capture::{assert_user_exact, capture},
+        test_media_transport, test_rtc_port_range,
+    },
+};
 use serde_json::Value;
 
 use super::super::super::{
@@ -25,20 +32,9 @@ use super::super::super::{
 };
 use crate::{
     ConnectionId, RoomWorkerPolicy, RuntimeFeatureFlags,
-    engine::{
-        media_transport::{
-            AppliedSessionAnswer, MediaTransport, TransportMediaId,
-            test_support::{
-                log_capture::{assert_user_exact, capture},
-                test_media_transport, test_rtc_port_range,
-            },
-        },
-        source_model::{
-            SourceSubscriptionIntent, UserStreamId,
-            test_support::{
-                TestSourceKind, source_publish_intent_for_source, stream_id_for_source,
-            },
-        },
+    engine::source_model::{
+        SourceSubscriptionIntent, UserStreamId,
+        test_support::{TestSourceKind, source_publish_intent_for_source, stream_id_for_source},
     },
 };
 

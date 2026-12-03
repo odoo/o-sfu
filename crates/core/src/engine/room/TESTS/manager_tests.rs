@@ -9,6 +9,9 @@ use std::{
 
 use futures_util::StreamExt;
 use o_sfu_telemetry::{metrics::RoomGaugeValues, schema::event as telemetry_event};
+use o_sfu_transport::test_support::log_capture::{
+    assert_exact, assert_no_event, assert_user_exact, capture,
+};
 use serde_json::Value;
 use tokio::{sync::Notify, task::yield_now, time::timeout};
 
@@ -19,12 +22,7 @@ use super::{
     },
     fixtures::*,
 };
-use crate::{
-    RoomWorkerPolicy, RuntimeFeatureFlags,
-    engine::media_transport::test_support::log_capture::{
-        assert_exact, assert_no_event, assert_user_exact, capture,
-    },
-};
+use crate::{RoomWorkerPolicy, RuntimeFeatureFlags};
 
 type TestRoom = super::super::Room;
 

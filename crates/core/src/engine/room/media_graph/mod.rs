@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use o_sfu_model::UserId;
 use o_sfu_router::{MediaKind, rtp};
+use o_sfu_transport::{
+    SourceActivityRevision, TransportConsumerRoute, TransportMediaId, TransportSourceKey,
+};
 
-use crate::engine::{
-    media_transport::{
-        SourceActivityRevision, TransportConsumerRoute, TransportMediaId, TransportSourceKey,
-    },
-    source_model::{ConsumerSourceSelection, PublishedSourceDescriptor, UserStreamId},
+use crate::engine::source_model::{
+    ConsumerSourceSelection, PublishedSourceDescriptor, UserStreamId,
 };
 
 mod consumer_setup;

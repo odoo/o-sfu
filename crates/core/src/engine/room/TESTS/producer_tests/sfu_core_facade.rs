@@ -6,14 +6,12 @@ use std::{
 };
 
 use o_sfu_rfc::webrtc::sdp;
+use o_sfu_transport::{TransportAdapterError, TransportSourceKey};
 use tokio::time::timeout;
 
 use super::support::*;
 use crate::{
-    engine::{
-        media_transport::{TransportAdapterError, TransportSourceKey},
-        room::{RoomRuntimePolicy, media_graph::ConsumerRouteState},
-    },
+    engine::room::{RoomRuntimePolicy, media_graph::ConsumerRouteState},
     prelude::{
         MediaSession, NegotiationOffer, RoomWorkerPolicy, RuntimeFeatureFlags, SessionError,
         SfuCore, SourceDeactivateIntent,
