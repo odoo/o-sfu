@@ -15,7 +15,9 @@ use o_sfu_router::{
 };
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use o_sfu_transport::{
-    TransportConsumerRoute, TransportMediaId, TransportTeardown, TransportTeardownAction,
+    MediaTransport, TransportConsumerRoute, TransportMediaId, TransportTeardown,
+    TransportTeardownAction,
+    test_support::{test_media_transport, test_rtc_port_range},
 };
 
 use super::*;
@@ -33,15 +35,10 @@ use crate::{
     },
 };
 
+const PRIMARY_ROUTER: RouterId = RouterId(1);
+
 fn test_state() -> RoomState {
-    let runtime_context = RoomRuntimeContext::new(
-        RoomInstanceId::from_raw(0),
-        RouterPlacement {
-            router: RouterId(1),
-            media_worker: MediaWorkerId::from_raw(0),
-        },
-        Vec::new(),
-    );
+    let runtime_context = RoomRuntimeContext::new(RoomInstanceId::from_raw(0), PRIMARY_ROUTER);
     RoomState::new(
         &runtime_context,
         RoomAdmissionPolicy::new(4),
@@ -55,12 +52,20 @@ fn test_sender() -> UserOutboundSender {
     UserOutboundSender::channel(128, Arc::new(RuntimeMetrics::default())).0
 }
 
+fn teardown_transport() -> MediaTransport {
+    test_media_transport(2, test_rtc_port_range()).expect("test transport config should be valid")
+}
+
+/// Joins a new user on the primary router, whose join plan holds no teardown.
 fn join_test_user(state: &mut RoomState, user_id: &UserId) -> ConnectionId {
-    let commit = state
-        .apply_join(user_id, test_sender())
-        .expect("test user should join");
-    commit.transport_plan.discard_for_test();
-    commit.transport_session_key.connection_id()
+    join_test_user_on_placement(
+        state,
+        user_id,
+        RouterPlacement {
+            router: PRIMARY_ROUTER,
+            media_worker: MediaWorkerId::from_raw(0),
+        },
+    )
 }
 
 fn join_test_user_on_placement(
@@ -68,34 +73,11 @@ fn join_test_user_on_placement(
     user_id: &UserId,
     placement: RouterPlacement,
 ) -> ConnectionId {
-    let commit = state
-        .apply_join_on_placement(
-            user_id,
-            test_sender(),
-            UserJoinedFanout::Suppress,
-            placement,
-        )
-        .expect("test user should join on placement");
-    commit.transport_plan.discard_for_test();
-    commit.transport_session_key.connection_id()
-}
-
-fn discard_close_commit(commit: ConnectionCloseCommit) {
-    match commit {
-        ConnectionCloseCommit::Current {
-            session_teardown,
-            transport_plan,
-            ..
-        } => {
-            if let Some(teardown) = session_teardown {
-                teardown.discard_for_test();
-            }
-            transport_plan.discard_for_test();
-        }
-        ConnectionCloseCommit::StalePlacement { session_teardown } => {
-            session_teardown.discard_for_test();
-        }
-    }
+    state
+        .apply_join_on_placement(user_id, test_sender(), placement)
+        .expect("test user should join on placement")
+        .transport_session_key
+        .connection_id()
 }
 
 fn commit_test_publication(
@@ -191,8 +173,8 @@ fn removes_relayed_consumer(teardown: &[TransportTeardown], relay: &RelayedSourc
     })
 }
 
-#[test]
-fn disconnect_sessions_removes_current_members_and_fanouts_departures() {
+#[tokio::test]
+async fn disconnect_sessions_removes_current_members_and_fanouts_departures() {
     let mut state = test_state();
     let user_a = UserId::Integer(1);
     let user_b = UserId::Integer(2);
@@ -211,21 +193,23 @@ fn disconnect_sessions_removes_current_members_and_fanouts_departures() {
     }));
     assert_eq!(outcome.effects.close_requests.len(), 2);
     assert_eq!(outcome.effects.fanouts.len(), 2);
-    for teardown in outcome.session_teardowns {
-        teardown.discard_for_test();
-    }
-    outcome.transport_plan.discard_for_test();
+    let media_transport = teardown_transport();
+    media_transport.teardown(outcome.session_teardowns).await;
+    outcome
+        .transport_plan
+        .execute_teardown(&media_transport)
+        .await;
 }
 
-#[test]
-fn stale_close_unregisters_committed_placement_and_returns_teardown() {
+#[tokio::test]
+async fn stale_close_unregisters_committed_placement_and_returns_teardown() {
     let mut state = test_state();
     let user_id = UserId::Integer(1);
     let connection_id = join_test_user_on_placement(
         &mut state,
         &user_id,
         RouterPlacement {
-            router: RouterId(2),
+            router: PRIMARY_ROUTER,
             media_worker: MediaWorkerId::from_raw(1),
         },
     );
@@ -251,11 +235,11 @@ fn stale_close_unregisters_committed_placement_and_returns_teardown() {
         state.committed_transport_user_key(&user_id, connection_id),
         None
     );
-    discard_close_commit(commit);
+    commit.execute_teardown(&teardown_transport()).await;
 }
 
-#[test]
-fn leave_removes_consumer_routes_for_departed_session() {
+#[tokio::test]
+async fn leave_removes_consumer_routes_for_departed_session() {
     let mut state = test_state();
     let producer_connection_id = join_test_user(&mut state, &UserId::Integer(1));
     let consumer_connection_id = join_test_user(&mut state, &UserId::Integer(2));
@@ -292,7 +276,10 @@ fn leave_removes_consumer_routes_for_departed_session() {
     assert_eq!(state.consumer_count(), 0);
     assert_eq!(state.producer_count(), 1);
     assert!(state.topology.sources().source(source_id).is_some());
-    discard_close_commit(outcome.expect("departed consumer should have a close commit"));
+    outcome
+        .expect("departed consumer should have a close commit")
+        .execute_teardown(&teardown_transport())
+        .await;
 }
 
 #[test]
@@ -332,15 +319,14 @@ fn disconnect_sessions_ignores_missing_members() {
     assert!(outcome.effects.fanouts.is_empty());
 }
 
-#[test]
-fn replacement_join_removes_relayed_consumers_of_displaced_source_session() {
+#[tokio::test]
+async fn replacement_join_removes_relayed_consumers_of_displaced_source_session() {
     let mut state = test_state();
     let relay = install_relayed_source(&mut state);
     let outcome = state
         .apply_join_on_placement(
             relay.route.source_session_key().user_id(),
             test_sender(),
-            UserJoinedFanout::Suppress,
             RouterPlacement {
                 router: RouterId(2),
                 media_worker: relay.target_media_worker_id,
@@ -372,11 +358,14 @@ fn replacement_join_removes_relayed_consumers_of_displaced_source_session() {
                 if session_key == relay.route.source_session_key()
         )
     }));
-    outcome.transport_plan.discard_for_test();
+    outcome
+        .transport_plan
+        .execute_teardown(&teardown_transport())
+        .await;
 }
 
-#[test]
-fn leave_removes_relayed_consumers_of_source_session() {
+#[tokio::test]
+async fn leave_removes_relayed_consumers_of_source_session() {
     let mut state = test_state();
     let relay = install_relayed_source(&mut state);
     let outcome = state
@@ -389,11 +378,11 @@ fn leave_removes_relayed_consumers_of_source_session() {
         panic!("publisher leave should remove the current user");
     };
     assert!(removes_relayed_consumer(transport_plan.teardown(), &relay));
-    discard_close_commit(outcome);
+    outcome.execute_teardown(&teardown_transport()).await;
 }
 
-#[test]
-fn disconnect_removes_relayed_consumers_of_source_session() {
+#[tokio::test]
+async fn disconnect_removes_relayed_consumers_of_source_session() {
     let mut state = test_state();
     let relay = install_relayed_source(&mut state);
     let outcome =
@@ -402,8 +391,10 @@ fn disconnect_removes_relayed_consumers_of_source_session() {
         outcome.transport_plan.teardown(),
         &relay
     ));
-    for teardown in outcome.session_teardowns {
-        teardown.discard_for_test();
-    }
-    outcome.transport_plan.discard_for_test();
+    let media_transport = teardown_transport();
+    media_transport.teardown(outcome.session_teardowns).await;
+    outcome
+        .transport_plan
+        .execute_teardown(&media_transport)
+        .await;
 }

@@ -72,7 +72,7 @@ impl SourcePolicyTurn {
             .await;
     }
 
-    async fn execute_observed(
+    pub(super) async fn execute_observed(
         self,
         guard: &SourcePolicyGuard<'_>,
         active_speaker_sources: Option<&[ActiveSpeakerSource]>,
@@ -121,20 +121,6 @@ pub(in crate::engine) async fn policy_worker_indices(room: &Room) -> Vec<usize> 
     indices.sort_unstable();
     indices.dedup();
     indices
-}
-
-/// Runs policy with injected bandwidth and optional prebuilt speaker observations.
-#[cfg(feature = "internal-benchmarks")]
-pub async fn run_source_policy_turn_for_benchmark(
-    room: &Room,
-    bandwidth: &ReceiverBandwidthSnapshot,
-    active_speakers: Option<&[ActiveSpeakerSource]>,
-    now: Instant,
-) -> bool {
-    let guard = room.lock_source_policy().await;
-    SourcePolicyTurn::packet_selection()
-        .execute_observed(&guard, active_speakers, Some(bandwidth), now)
-        .await
 }
 
 async fn run_packet_selection(
@@ -241,7 +227,7 @@ impl SourcePolicyTransaction {
         self.route_effects.set_receiver_bwe_targets(targets);
     }
 
-    async fn commit(self, room: &Room) {
+    pub(super) async fn commit(self, room: &Room) {
         let media_transport = &room.media_transport;
         let Self {
             route_effects,
@@ -297,11 +283,6 @@ impl SourcePolicyTransaction {
             info_fanout.emit();
         }
         media_transport.set_source_policy_deadline(room.instance_id(), deadline);
-    }
-
-    #[cfg(test)]
-    pub(in crate::engine) async fn execute(self, room: &Room) {
-        self.commit(room).await;
     }
 
     fn is_empty(&self) -> bool {

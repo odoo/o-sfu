@@ -19,7 +19,7 @@ use o_sfu_transport::{
 };
 use tokio::{task, time};
 
-use super::{PublicationEffects, RoomEffectContext, RoomEffects};
+use super::{PublicationEffects, RoomEffects};
 use crate::{
     ConnectionId,
     engine::room::{
@@ -54,9 +54,7 @@ async fn dropping_signaling_or_policy_only_batch_diagnoses_unfinished_room_effec
             track_snapshots: Vec::new(),
         });
         if start_execution {
-            assert_unfinished_room_effects(
-                effects.execute(&fixture.room, RoomEffectContext::StateOnly),
-            );
+            assert_unfinished_room_effects(effects.execute(&fixture.room));
         } else {
             assert_unfinished_room_effects(effects);
         }
@@ -77,7 +75,7 @@ fn empty_room_effects_have_no_completion_obligation() {
 }
 
 #[tokio::test]
-async fn state_only_simulation_completes_batch_and_teardown_obligations() {
+async fn close_batch_completes_output_and_teardown_obligations() {
     let mut fixture = BatchFixture::new().await;
     let commit = fixture
         .room
@@ -86,9 +84,7 @@ async fn state_only_simulation_completes_batch_and_teardown_obligations() {
         .await
         .close_connection(&fixture.user_id, fixture.connection_id)
         .expect("current connection should close");
-    RoomEffects::from(commit)
-        .execute(&fixture.room, RoomEffectContext::StateOnly)
-        .await;
+    RoomEffects::from(commit).execute(&fixture.room).await;
     assert!(matches!(
         fixture.outbound.try_recv(),
         Ok(UserOutbound::Close(UserCloseReason::RemovedByRuntime))
@@ -124,8 +120,7 @@ async fn cancelling_after_transport_teardown_keeps_room_effects_obligation() {
         .close_connection(&fixture.user_id, fixture.connection_id)
         .expect("current connection should close");
     let _policy_guard = fixture.room.lock_source_policy().await;
-    let mut execution =
-        Box::pin(RoomEffects::from(commit).execute(&fixture.room, RoomEffectContext::Runtime));
+    let mut execution = Box::pin(RoomEffects::from(commit).execute(&fixture.room));
     time::timeout(Duration::from_secs(5), async {
         tokio::select! {
             () = execution.as_mut() => panic!("the policy lock should keep room effects pending"),

@@ -6,8 +6,6 @@
 //! it before room work begins. Empty-room removal waits for every accepted
 //! lease to finish.
 
-#[cfg(any(test, feature = "testing-transport"))]
-use std::sync::Mutex;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
@@ -34,17 +32,12 @@ use secrecy::SecretSlice;
 use tokio::sync::{RwLock, Semaphore};
 use tracing::{info, warn};
 
-#[cfg(any(test, feature = "testing-transport"))]
-use super::placement::test_support::JoinPlacementTestGate;
 use super::{
     Room, RoomConfig, RoomJoinError, RoomManagerJoinError, RoomRuntimePolicy,
     RoomUserStatsSnapshot,
     directory::{RoomDirectory, RoomDirectoryEntry, RoomLifecycleLease},
-    effects::batch::RoomEffectContext,
     factory::RoomFactory,
     membership::JoinUserRequest,
-    placement::JoinAdmissionTurn,
-    state::UserJoinedFanout,
 };
 use crate::{
     ConnectionId, RoomInstanceId,
@@ -135,8 +128,6 @@ pub struct RoomManager {
     reservation_ttl: Duration,
     departure_grace: Duration,
     policy_permits: Semaphore,
-    #[cfg(any(test, feature = "testing-transport"))]
-    join_placement_gate: Mutex<Option<Arc<JoinPlacementTestGate>>>,
 }
 
 fn room_active_speaker_sources(
@@ -196,8 +187,6 @@ impl RoomManager {
             reservation_ttl,
             departure_grace,
             policy_permits: Semaphore::new(SOURCE_POLICY_CONCURRENCY),
-            #[cfg(any(test, feature = "testing-transport"))]
-            join_placement_gate: Mutex::new(None),
         }
     }
 
@@ -445,10 +434,10 @@ impl RoomManager {
             .ok_or(RoomManagerJoinError::MissingRoom)?;
         let room = Arc::clone(&mutation.room);
 
-        let admission = JoinAdmissionTurn::from_factory(request, &self.factory);
-        #[cfg(any(test, feature = "testing-transport"))]
-        let admission = admission.with_gate(self.join_placement_gate_for_test());
-        let join_commit = match admission.commit(&room, UserJoinedFanout::Emit).await {
+        let join_commit = match room
+            .commit_join(request, || self.factory.allocate_spillover_router())
+            .await
+        {
             Ok(commit) => commit,
             Err(err) => {
                 self.finish_session_mutation(room_id, mutation, None).await;
@@ -462,9 +451,7 @@ impl RoomManager {
         // Retire the reservation only after membership commits. Failed admission
         // must leave its deadline intact for the reaper.
         mutation.lease.clear_expiration();
-        let transport_session_key = room
-            .finalize_admission(join_commit, RoomEffectContext::Runtime)
-            .await;
+        let transport_session_key = room.finalize_admission(join_commit).await;
 
         self.finish_session_mutation(room_id, mutation, None).await;
         Ok(RoomUserAdmission {
@@ -488,10 +475,7 @@ impl RoomManager {
         let Some(did_remove_active_session) = self
             .run_current_room_mutation(
                 room_id,
-                |room| async move {
-                    room.remove_user(user_id, connection_id, RoomEffectContext::Runtime)
-                        .await
-                },
+                |room| async move { room.remove_user(user_id, connection_id).await },
                 Some(RoomRemovalPolicy::AfterGrace),
             )
             .await
@@ -509,10 +493,7 @@ impl RoomManager {
         let result = self
             .run_current_room_mutation(
                 room_id,
-                |room| async move {
-                    room.disconnect_users(user_ids, RoomEffectContext::Runtime)
-                        .await
-                },
+                |room| async move { room.disconnect_users(user_ids).await },
                 Some(RoomRemovalPolicy::Immediately),
             )
             .await;

@@ -83,8 +83,8 @@ pub mod room {
     pub mod test_support {
         pub use crate::engine::{
             room::test_support::{
-                ConsumerRouteState, JoinPlacementTestGate, NegotiatedPublish, RoomManagerTestApi,
-                RoomTestApi,
+                CommittedJoin, ConsumerRouteState, NegotiatedPublish, RoomManagerTestApi,
+                RoomStateHold, RoomTestApi,
             },
             source_model::test_support::{
                 TestSourceKind, TestSubscriptionStates, stream_id_for_source,
@@ -95,7 +95,7 @@ pub mod room {
 
     #[cfg(feature = "internal-benchmarks")]
     pub mod benchmark_support {
-        pub use crate::engine::director::run_source_policy_turn_for_benchmark;
+        pub use crate::engine::director::benchmark_support::run_source_policy_turn_for_benchmark;
     }
 
     pub use crate::engine::room::{

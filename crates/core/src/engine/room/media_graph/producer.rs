@@ -20,9 +20,9 @@ use super::{
 use crate::{
     Bitrate, ConnectionId,
     engine::source_model::{
-        PublishedSourceDescriptor, PublishedSourceDescriptorParts, PublishedSourceId,
-        PublishedSourceOwner, SourceEncodingDescriptor, SourceEncodingDescriptorParts,
-        SourceModelError, SourcePublishIntent, UploadLayerPolicyRole, UserStreamId,
+        PublishedSourceDescriptor, PublishedSourceDescriptorParts, PublishedSourceOwner,
+        SourceEncodingDescriptor, SourceEncodingDescriptorParts, SourceModelError,
+        SourcePublishIntent, UploadLayerPolicyRole, UserStreamId,
     },
 };
 
@@ -249,16 +249,6 @@ impl RoomState {
             .sources()
             .source_for_transport(transport_media_id)
             .map(|source| source.descriptor.stream_id().clone())
-    }
-
-    #[cfg(any(test, feature = "testing-transport"))]
-    pub fn published_source_id_for_user(
-        &self,
-        user: &UserId,
-        stream: &UserStreamId,
-    ) -> Option<PublishedSourceId> {
-        self.topology
-            .published_source_id(user, self.user_connection_id(user)?, stream)
     }
 
     pub fn apply_publication_activity(

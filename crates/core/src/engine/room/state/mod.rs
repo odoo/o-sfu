@@ -10,10 +10,3 @@ pub use self::{
     },
     shared::{ActiveUser, RoomState},
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::engine) enum UserJoinedFanout {
-    Emit,
-    #[cfg(any(test, feature = "testing-transport"))]
-    Suppress,
-}

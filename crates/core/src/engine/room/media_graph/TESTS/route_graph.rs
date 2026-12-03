@@ -10,9 +10,8 @@ use o_sfu_transport::{
 };
 
 use super::{
-    ConsumerSourceSelection, SubscriptionKey,
-    consumer_setup::ConsumerSetupTarget,
-    route_graph::{ConsumerRouteReservation, RouteGraph},
+    super::{ConsumerSourceSelection, SubscriptionKey, consumer_setup::ConsumerSetupTarget},
+    ConsumerRouteReservation, RouteGraph,
 };
 use crate::{
     Bitrate, ConnectionId, MediaWorkerId, RoomInstanceId,
@@ -173,7 +172,7 @@ fn detach_prunes_default_record_and_full_leave_deletes_intent() {
     let default_key = key(2);
     assert!(graph.attach_for_setup(default_key, SOURCE_ONE));
     graph.detach_source(SOURCE_ONE);
-    assert_eq!(graph.record_count(), 0);
+    assert_eq!(graph.entries.len(), 0);
 
     let explicit_key = key(3);
     graph.merge_intent(
@@ -183,7 +182,7 @@ fn detach_prunes_default_record_and_full_leave_deletes_intent() {
     );
     assert!(graph.attach_for_setup(explicit_key, SOURCE_TWO));
     graph.remove_receiver(&UserId::Integer(3));
-    assert_eq!(graph.record_count(), 0);
+    assert_eq!(graph.entries.len(), 0);
 }
 
 #[test]

@@ -192,11 +192,6 @@ impl RouteGraph {
             .count()
     }
 
-    #[cfg(test)]
-    pub(super) fn record_count(&self) -> usize {
-        self.entries.len()
-    }
-
     pub(super) fn merge_intent(
         &mut self,
         key: &SubscriptionKey,
@@ -592,3 +587,7 @@ impl CurrentPublication {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "TESTS/route_graph.rs"]
+mod tests;

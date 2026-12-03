@@ -66,12 +66,6 @@ impl PublishedSourceId {
         source_id
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub const fn from_raw(raw: u64) -> Self {
-        Self(raw)
-    }
-
     #[must_use]
     pub const fn as_u64(self) -> u64 {
         self.0
@@ -99,12 +93,6 @@ impl SourceEncodingId {
         let encoding_id = Self(*next_encoding_id);
         *next_encoding_id = next_encoding_id.saturating_add(1);
         encoding_id
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub const fn from_raw(raw: u64) -> Self {
-        Self(raw)
     }
 
     #[must_use]
@@ -140,3 +128,7 @@ impl PublishedSourceOwner {
         &self.user_id
     }
 }
+
+#[cfg(test)]
+#[path = "TESTS/ids_support.rs"]
+mod ids_support;

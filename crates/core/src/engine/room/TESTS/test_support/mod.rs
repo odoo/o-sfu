@@ -8,8 +8,11 @@ mod inspect;
 mod lifecycle;
 mod media;
 
-pub use self::media::NegotiatedPublish;
-pub use super::{media_graph::ConsumerRouteState, placement::test_support::JoinPlacementTestGate};
+pub use self::{
+    inspect::ConsumerRouteState,
+    lifecycle::{CommittedJoin, RoomStateHold},
+    media::NegotiatedPublish,
+};
 
 #[derive(Clone, Copy)]
 pub struct RoomTestApi<'a> {

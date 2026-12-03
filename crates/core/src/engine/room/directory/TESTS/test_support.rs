@@ -11,6 +11,11 @@ impl RoomLifecycle {
     }
 
     #[must_use]
+    pub(crate) fn active_mutations_for_test(&self) -> usize {
+        lock_unpoisoned(&self.state).active_mutations
+    }
+
+    #[must_use]
     pub(crate) fn has_reservation_deadline_for_test(&self) -> bool {
         matches!(
             lock_unpoisoned(&self.state).phase,

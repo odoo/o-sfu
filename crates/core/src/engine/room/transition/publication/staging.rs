@@ -9,8 +9,6 @@ use o_sfu_transport::{
 };
 use tracing::{info, warn};
 
-#[cfg(test)]
-use crate::engine::source_model::test_support::{TestSourceKind, stream_id_for_source};
 use crate::{
     ConnectionId,
     engine::{
@@ -27,10 +25,10 @@ use crate::{
 
 #[derive(Debug, Default)]
 pub struct StagedPublishes {
-    staged: BTreeMap<StagedPublishKey, StagedPublish>,
+    pub(super) staged: BTreeMap<StagedPublishKey, StagedPublish>,
 }
 
-type StagedPublishKey = (UserId, ConnectionId, UserStreamId);
+pub(super) type StagedPublishKey = (UserId, ConnectionId, UserStreamId);
 
 #[derive(Debug)]
 pub struct StagedPublish {
@@ -108,27 +106,6 @@ impl StagedPublishes {
             })
             .map(|(_key, publish)| publish)
             .collect()
-    }
-
-    #[cfg(test)]
-    pub fn staged_count(&self, user_id: &UserId, connection_id: ConnectionId) -> usize {
-        self.staged
-            .keys()
-            .filter(|(user, connection, _stream)| user == user_id && *connection == connection_id)
-            .count()
-    }
-
-    #[cfg(test)]
-    pub fn staged_media_id(
-        &self,
-        user_id: &UserId,
-        connection_id: ConnectionId,
-        stream_type: TestSourceKind,
-    ) -> Option<TransportMediaId> {
-        let stream_id = stream_id_for_source(stream_type);
-        self.staged
-            .get(&staged_publish_key(user_id, connection_id, &stream_id))
-            .map(StagedPublish::media)
     }
 }
 

@@ -2,14 +2,14 @@ use std::{fmt, sync::Arc};
 
 use o_sfu_model::{AvailableFeatures, PeerSnapshot, RecordingState, UserId};
 use o_sfu_telemetry::metrics::RuntimeMetrics;
-use o_sfu_transport::{MediaTransport, TransportSessionKey};
+use o_sfu_transport::MediaTransport;
 use secrecy::{ExposeSecret, SecretSlice};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard, RwLock};
 use uuid::Uuid;
 
 use super::{RoomConfig, RoomRuntimeContext, RoomRuntimePolicy, state::RoomState};
-use crate::{ConnectionId, MediaWorkerId, RoomInstanceId, RoomWorkerPolicy, RuntimeFeatureFlags};
+use crate::{MediaWorkerId, RoomInstanceId, RoomWorkerPolicy, RuntimeFeatureFlags};
 
 /// Central gate for exposing recording as a production room capability.
 ///
@@ -192,24 +192,6 @@ impl Room {
     #[must_use]
     pub const fn web_rtc_enabled(&self) -> bool {
         self.config.web_rtc_enabled
-    }
-
-    /// Returns the transport key for an exact committed router placement.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `user_id` and `connection_id` have no committed router
-    /// placement.
-    #[must_use]
-    pub async fn transport_user_key(
-        &self,
-        user_id: &UserId,
-        connection_id: ConnectionId,
-    ) -> TransportSessionKey {
-        self.state
-            .read()
-            .await
-            .transport_user_key(user_id, connection_id)
     }
 
     pub fn worker_policy(&self) -> RoomWorkerPolicy {

@@ -217,20 +217,6 @@ impl<W: Work> Obligation<W> {
         self.work.extend(iter::once(work));
         guard.disarm();
     }
-
-    /// Discards work deliberately skipped by a test.
-    ///
-    /// The work's [`Simulate`] implementation must handle any nested obligations
-    /// before this guard is disarmed. This does not run [`Execute::execute`].
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn simulate(self)
-    where
-        W: Simulate,
-    {
-        let Self { work, guard } = self;
-        work.simulate();
-        guard.disarm();
-    }
 }
 
 impl<W: Work + Default> Default for Obligation<W> {
@@ -281,15 +267,6 @@ pub trait Transfer: Work {
     type Target: Work;
 
     fn transfer(self) -> Self::Target;
-}
-
-/// Discards work that a test deliberately does not execute.
-///
-/// Implementations must also discard any nested obligations. This does not
-/// replace tests of the real execution path.
-#[cfg(any(test, feature = "test-support"))]
-pub trait Simulate: Work {
-    fn simulate(self);
 }
 
 /// Reports unfinished work on drop while its label is armed.

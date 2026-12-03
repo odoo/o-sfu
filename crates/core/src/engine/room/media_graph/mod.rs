@@ -20,13 +20,8 @@ mod topology;
 #[cfg(test)]
 #[expect(non_snake_case, reason = "test modules map to local TESTS directories")]
 mod TESTS;
-#[cfg(test)]
-#[path = "TESTS/route_graph.rs"]
-mod route_graph_tests;
 
 pub(in crate::engine) use self::route_graph::PendingUpgrade;
-#[cfg(any(test, feature = "testing-transport"))]
-pub use self::subscription::ConsumerRouteState;
 pub(super) use self::{
     consumer_setup::{
         CommittedConsumerSetup, ConsumerSetupOrigin, ConsumerSetupOutcome, ConsumerSetupTarget,

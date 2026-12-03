@@ -45,7 +45,7 @@ pub(super) use crate::{
         media_transport::MediaTransport,
         room::{
             JoinUserRequest, Room, RoomConfig, RoomManager, UserOutboundQueueLimits,
-            UserOutboundReceiver, UserOutboundSender, test_support::JoinPlacementTestGate,
+            UserOutboundReceiver, UserOutboundSender,
         },
         test_support::{RuntimeMetricsSnapshotTestExt, RuntimeTestBuilder},
     },

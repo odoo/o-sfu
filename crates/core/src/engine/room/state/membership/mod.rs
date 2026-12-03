@@ -17,12 +17,9 @@ use super::{
         media_graph::{SessionPlacementCommit, SessionPlacementRejection},
         outbound::{MessageFanout, OutboundSender, RemoteTrackSnapshot, fanout_all},
     },
-    UserJoinedFanout,
     shared::{ActiveUser, RoomState},
 };
 use crate::ConnectionId;
-#[cfg(test)]
-use crate::MediaWorkerId;
 
 #[cfg(test)]
 #[expect(non_snake_case, reason = "test modules map to local TESTS directories")]
@@ -145,14 +142,6 @@ impl RoomState {
             })
     }
 
-    #[cfg(test)]
-    fn fallback_join_placement(&self) -> RouterPlacement {
-        RouterPlacement {
-            router: self.topology.router().placement_snapshot().primary(),
-            media_worker: MediaWorkerId::from_raw(0),
-        }
-    }
-
     fn install_joined_session(
         &mut self,
         user_id: &UserId,
@@ -182,25 +171,10 @@ impl RoomState {
         None
     }
 
-    #[cfg(test)]
-    pub fn apply_join(
-        &mut self,
-        user_id: &UserId,
-        sender: OutboundSender,
-    ) -> Result<JoinCommit, RoomJoinError> {
-        self.apply_join_on_placement(
-            user_id,
-            sender,
-            UserJoinedFanout::Suppress,
-            self.fallback_join_placement(),
-        )
-    }
-
     pub fn apply_join_on_placement(
         &mut self,
         user_id: &UserId,
         sender: OutboundSender,
-        joined_fanout: UserJoinedFanout,
         home_placement: RouterPlacement,
     ) -> Result<JoinCommit, RoomJoinError> {
         let previous_connection = self.users.get(user_id).map(|user| user.connection_id);
@@ -246,7 +220,7 @@ impl RoomState {
                 user_id,
             )
         }));
-        effects.push_fanout(if joined_fanout == UserJoinedFanout::Emit {
+        effects.push_fanout(
             self.user_info_snapshot(user_id)
                 .map(|(joined_user_id, info)| {
                     self.fanout_all_except(
@@ -256,10 +230,8 @@ impl RoomState {
                         },
                         user_id,
                     )
-                })
-        } else {
-            None
-        });
+                }),
+        );
         Ok(JoinCommit {
             effects,
             transport_session_key,

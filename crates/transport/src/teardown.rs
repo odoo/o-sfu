@@ -3,8 +3,6 @@ use tracing::warn;
 use super::{
     MediaTransport, RtcWorkerCommand, TransportAdapterError, TransportMediaId, TransportSessionKey,
 };
-#[cfg(any(test, feature = "test-support"))]
-use crate::obligation::Simulate;
 use crate::obligation::{Execute, Obligation, Work};
 
 #[derive(Debug)]
@@ -52,12 +50,6 @@ impl TransportTeardown {
     #[must_use]
     pub fn action(&self) -> &TransportTeardownAction {
         self.obligation.work()
-    }
-
-    /// Discards cleanup that a state-only test skips, without sending a worker command.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn discard_for_test(self) {
-        self.obligation.simulate();
     }
 
     #[must_use]
@@ -163,9 +155,4 @@ impl Execute<&MediaTransport> for TransportTeardownAction {
             }
         }
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Simulate for TransportTeardownAction {
-    fn simulate(self) {}
 }

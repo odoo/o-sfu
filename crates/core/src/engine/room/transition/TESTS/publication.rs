@@ -31,8 +31,10 @@ use crate::{
     },
 };
 
+/// Join placement samples live worker delays, so a single worker keeps every
+/// session on the worker that `pause_first_worker` pauses.
 fn media_transport() -> MediaTransport {
-    test_media_transport(4, test_rtc_port_range())
+    test_media_transport(1, test_rtc_port_range())
         .expect("test media transport config should be valid")
 }
 
@@ -261,7 +263,17 @@ async fn stale_connection_commit_rejects_and_releases_reserved_publish() {
         let session_key = room.transport_user_key(&user_id, stale_connection_id).await;
         // Reconnect drains staged publishes, so retain the reservation to exercise commit rejection.
         let staged = take_staged_publish(&room, &user_id, stale_connection_id).await;
-        let _new_connection_id = prepare_publish_session(&room, &user_id).await;
+        // The stale session and its reserved media last until the reconnect effects run.
+        let reconnect = room
+            .test_api()
+            .commit_join(
+                user_id.clone(),
+                None,
+                UserPermissions::default(),
+                test_sender(),
+            )
+            .await
+            .expect("reconnect should commit");
         assert!(
             media_transport
                 .transport_media_mid(&session_key, transport_media_id)
@@ -308,6 +320,7 @@ async fn stale_connection_commit_rejects_and_releases_reserved_publish() {
                 .expect("rejection cleanup should precede MID observation")
                 .is_none()
         );
+        reconnect.execute_effects().await;
     }
 }
 
