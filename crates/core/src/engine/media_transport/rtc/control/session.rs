@@ -20,11 +20,9 @@ use super::super::{
     egress::TcpEgress,
     state::{PacketLoopState, RtcSnapshotState, bitrate::BitrateRegistry},
 };
-use crate::engine::{
-    media_transport::{
-        TransportAdapterError, TransportResult, TransportSessionHealth, TransportSessionKey,
-    },
-    observability,
+use crate::engine::media_transport::{
+    TransportAdapterError, TransportResult, TransportSessionHealth, TransportSessionKey,
+    transport_health_state,
 };
 
 #[derive(Clone, Copy)]
@@ -57,8 +55,8 @@ pub(in crate::engine::media_transport::rtc) fn worker_close_session(
             }
         };
         metrics.record_transport_health_transition(
-            previous.map(observability::transport_health_state),
-            next.map(observability::transport_health_state),
+            previous.map(transport_health_state),
+            next.map(transport_health_state),
         );
     }
     if let Ok(mut bitrate) = bitrate_registry.lock() {

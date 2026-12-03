@@ -18,12 +18,10 @@ use tokio::sync::{
     oneshot,
 };
 
-use crate::engine::{
-    media_transport::{
-        TransportSessionHealth,
-        rtc::{egress::TcpEgress, state::demux::RemoteTransportAddr},
-    },
-    observability,
+use crate::engine::media_transport::{
+    TransportSessionHealth,
+    rtc::{egress::TcpEgress, state::demux::RemoteTransportAddr},
+    transport_health_state,
 };
 
 #[path = "session_clock_mapping.rs"]
@@ -763,10 +761,8 @@ impl NackDrainFixture {
                 .map_err(|_error| "snapshot state should lock")?
                 .set_transport_health(session_key, TransportSessionHealth::Connected);
             metrics.record_transport_health_transition(
-                previous.map(observability::transport_health_state),
-                Some(observability::transport_health_state(
-                    TransportSessionHealth::Connected,
-                )),
+                previous.map(transport_health_state),
+                Some(transport_health_state(TransportSessionHealth::Connected)),
             );
         }
 

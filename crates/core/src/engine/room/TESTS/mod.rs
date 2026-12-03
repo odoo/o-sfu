@@ -10,5 +10,3 @@ mod outbound_tests;
 mod producer_tests;
 #[path = "reservation_tests.rs"]
 mod reservation_tests;
-#[path = "tracing.rs"]
-pub(crate) mod tracing;

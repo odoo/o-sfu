@@ -1,13 +1,14 @@
-mod codecs;
 mod features;
 mod media;
 mod routing;
 
-pub use codecs::{AudioCodecPreference, CodecPreferences, MediaCodecFlags, VideoCodecPreference};
 pub use features::RuntimeFeatureFlags;
 pub use media::{
-    RoomMediaLimits, RoomMediaLimitsError, RtcPortRange, RtcPortRangeError, RtcTcpConfig,
-    RtcUdpIoBackend, SessionBitrateLimits, VideoAdaptationTuning, VideoAdaptationTuningError,
-    VideoBitrateLimits,
+    RoomMediaLimits, RoomMediaLimitsError, VideoAdaptationTuning, VideoAdaptationTuningError,
 };
 pub use routing::RoomWorkerPolicy;
+
+pub use crate::engine::media_transport::{
+    AudioCodecPreference, CodecPreferences, MediaCodecFlags, RtcPortRange, RtcPortRangeError,
+    RtcTcpConfig, RtcUdpIoBackend, SessionBitrateLimits, VideoBitrateLimits, VideoCodecPreference,
+};

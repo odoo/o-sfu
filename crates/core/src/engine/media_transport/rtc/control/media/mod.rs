@@ -20,10 +20,7 @@ use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
 use str0m::media::MediaKind;
 
 use super::super::commands::RemoteSourceControl;
-use crate::engine::{
-    media_transport::{TransportSessionKey, TransportSourceKey},
-    source_model::SourceSyncPolicy,
-};
+use crate::engine::media_transport::{SourceSyncPolicy, TransportSessionKey, TransportSourceKey};
 
 pub(super) struct AddSendMediaRequest<'a> {
     pub consumer_key: &'a TransportSessionKey,

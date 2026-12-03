@@ -27,9 +27,8 @@ use tracing::{debug, info, trace};
 use super::super::state::{RtcNackTotals, RtcSnapshotState};
 use crate::{
     Bitrate,
-    engine::{
-        media_transport::{SourcePolicySignal, TransportSessionHealth, TransportSessionKey},
-        observability,
+    engine::media_transport::{
+        SourcePolicySignal, TransportSessionHealth, TransportSessionKey, transport_health_state,
     },
 };
 
@@ -134,8 +133,8 @@ pub(in super::super) fn observe_rtc_event(context: RtcEventContext<'_>) {
         snapshot_state.set_transport_health(session_key, health)
     };
     metrics.record_transport_health_transition(
-        previous.map(observability::transport_health_state),
-        Some(observability::transport_health_state(health)),
+        previous.map(transport_health_state),
+        Some(transport_health_state(health)),
     );
     if previous == Some(health) {
         return;

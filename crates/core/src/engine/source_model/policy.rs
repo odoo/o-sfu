@@ -1,6 +1,6 @@
 use o_sfu_model::VideoLayoutIntent;
 
-use crate::Bitrate;
+use crate::{Bitrate, engine::media_transport::SourceSyncPolicy};
 
 /// room policy applied to one published source
 ///
@@ -77,16 +77,6 @@ impl SourcePolicy {
     pub const fn video_bitrate_cap(self) -> Option<Bitrate> {
         self.video_bitrate_cap
     }
-}
-
-/// Receiver playback synchronization within one publisher connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceSyncPolicy {
-    /// Separate SDP stream, without delaying another source for this one.
-    Independent,
-    /// Shared SDP stream for one audio/video pair, such as microphone and camera.
-    /// Additional videos must stay independent because browsers sync only one pair.
-    Publisher,
 }
 
 /// default receiver-layout role for one source

@@ -8,8 +8,8 @@ use str0m::media::MediaKind;
 use {
     super::super::{commands::ParsedSessionAnswer, negotiation::QueuedChange},
     crate::engine::{
+        media_transport::SourceSyncPolicy,
         media_transport::{AppliedSessionAnswer, TransportMediaId, TransportSourceKey},
-        source_model::SourceSyncPolicy,
     },
 };
 

@@ -106,12 +106,12 @@ use crate::{
             ProducerActivity, SourceActivityRevision, SourceActivityUpdate, SourcePolicySignal,
             TransportMediaId, TransportSessionKey, TransportSourceKey,
             rtc::state::demux::RemoteTransportAddr,
+            test_support::log_capture::{assert_exact, capture},
         },
         packet_sink_registry::{
             PacketSink as MediaPacketSink, PacketSinkKind, PacketSinkRouteCache,
             RegisteredPacketSink, RoomPacketSinkRegistry,
         },
-        room::TESTS::tracing::{assert_exact, capture},
     },
 };
 

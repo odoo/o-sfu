@@ -25,9 +25,8 @@ use super::{
 };
 use crate::{
     AudioCodecPreference, RtcTcpConfig, VideoCodecPreference,
-    engine::{
-        media_transport::{AppliedSessionAnswer, SessionUploadSlot, TransportMediaId},
-        source_model::SourceSyncPolicy,
+    engine::media_transport::{
+        AppliedSessionAnswer, SessionUploadSlot, SourceSyncPolicy, TransportMediaId,
     },
 };
 

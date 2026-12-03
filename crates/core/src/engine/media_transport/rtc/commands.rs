@@ -30,15 +30,12 @@ use super::{
         route_control::PacketLayerGate,
     },
 };
-use crate::engine::{
-    media_transport::{
-        ActiveSpeakerSource, AppliedSessionAnswer, ConsumerRouteControl,
-        ConsumerRouteControlOutcome, ProducerRouteControl, ReceiverBweTargetUpdate, SessionOffer,
-        SessionUploadSlot, SourceActivityUpdate, TransportAdapterError, TransportConsumerRoute,
-        TransportMediaId, TransportResult, TransportSessionKey, TransportSourceDiagnosticsSnapshot,
-        TransportSourceKey,
-    },
-    source_model::SourceSyncPolicy,
+use crate::engine::media_transport::{
+    ActiveSpeakerSource, AppliedSessionAnswer, ConsumerRouteControl, ConsumerRouteControlOutcome,
+    ProducerRouteControl, ReceiverBweTargetUpdate, SessionOffer, SessionUploadSlot,
+    SourceActivityUpdate, SourceSyncPolicy, TransportAdapterError, TransportConsumerRoute,
+    TransportMediaId, TransportResult, TransportSessionKey, TransportSourceDiagnosticsSnapshot,
+    TransportSourceKey,
 };
 
 /// Consumer-worker handles a source worker uses to relay one source there.

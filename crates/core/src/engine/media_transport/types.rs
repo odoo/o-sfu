@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::{self, Display, Formatter},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -9,9 +10,48 @@ use std::{
 use o_sfu_model::UserId;
 use o_sfu_rfc::webrtc::MediaKind;
 use o_sfu_router::rtp::{MediaCapabilities, MediaStream as RouterRtpParameters};
+use o_sfu_telemetry::metrics::TransportHealthState;
 use thiserror::Error;
 
-use crate::{Bitrate, ConnectionId, MediaWorkerId, RoomInstanceId};
+use crate::{Bitrate, ConnectionId, MediaWorkerId};
+
+/// Process-local generation tag for one room lifecycle.
+///
+/// The tag separates one runtime allocation from its application room identity
+/// in transport keys and telemetry. Uniqueness depends on callers sharing one
+/// allocation counter and not exhausting it. [`Self::from_raw`] does not check
+/// uniqueness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomInstanceId(u64);
+
+impl RoomInstanceId {
+    /// Allocates the next room generation tag.
+    ///
+    /// The counter saturates, so repeated calls return `u64::MAX` after
+    /// exhaustion.
+    #[must_use]
+    pub fn allocate(next_room_instance_id: &mut u64) -> Self {
+        let room_instance_id = Self(*next_room_instance_id);
+        *next_room_instance_id = next_room_instance_id.saturating_add(1);
+        room_instance_id
+    }
+
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl Display for RoomInstanceId {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
 
 /// Exact identity of one committed transport session.
 ///
@@ -83,6 +123,23 @@ pub enum TransportAdapterError {
 pub enum TransportSessionHealth {
     Connected,
     Disconnected,
+}
+
+pub(crate) const fn transport_health_state(health: TransportSessionHealth) -> TransportHealthState {
+    match health {
+        TransportSessionHealth::Connected => TransportHealthState::Connected,
+        TransportSessionHealth::Disconnected => TransportHealthState::Disconnected,
+    }
+}
+
+/// Receiver playback synchronization within one publisher connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceSyncPolicy {
+    /// Separate SDP stream, without delaying another source for this one.
+    Independent,
+    /// Shared SDP stream for one audio/video pair, such as microphone and camera.
+    /// Additional videos must stay independent because browsers sync only one pair.
+    Publisher,
 }
 
 /// producer-side transport activity state

@@ -19,6 +19,7 @@
 
 mod build;
 mod config;
+mod options;
 mod policy_invalidation;
 mod route_control;
 mod rtc;
@@ -40,6 +41,10 @@ use o_sfu_router::{
     rtp::{MediaCapabilities, MediaStream as RouterRtpParameters},
 };
 use o_sfu_telemetry::metrics::RuntimeMetrics;
+pub use options::{
+    AudioCodecPreference, CodecPreferences, MediaCodecFlags, RtcPortRange, RtcPortRangeError,
+    RtcTcpConfig, RtcUdpIoBackend, SessionBitrateLimits, VideoBitrateLimits, VideoCodecPreference,
+};
 pub use policy_invalidation::{SourcePolicySignal, SourcePolicyUpdateSubscription};
 pub(crate) use route_control::{
     ConsumerRouteControl, ConsumerRouteControlOutcome, MediaControlPlan,
@@ -60,18 +65,19 @@ use tracing::warn;
 pub use types::{
     ActiveSpeakerActivityReason, ActiveSpeakerActivityState, ActiveSpeakerSource,
     ActiveSpeakerSourceDiagnostic, AppliedProducer, AppliedSessionAnswer, ConsumerActivity,
-    ProducerActivity, ReceiverBandwidthSnapshot, ReceiverBweTargetUpdate, SessionOffer,
-    SessionUploadEncoding, SessionUploadSlot, SourcePacketGate, TransportAdapterError,
-    TransportBitrateSnapshot, TransportConsumerRoute, TransportHealthSnapshot, TransportMediaId,
-    TransportQualitySample, TransportQualitySnapshot, TransportResult, TransportRidActivity,
-    TransportSessionHealth, TransportSessionKey, TransportSourceActivity,
-    TransportSourceDiagnosticsSnapshot, TransportSourceKey, TransportWorkerPressureSnapshot,
+    ProducerActivity, ReceiverBandwidthSnapshot, ReceiverBweTargetUpdate, RoomInstanceId,
+    SessionOffer, SessionUploadEncoding, SessionUploadSlot, SourcePacketGate, SourceSyncPolicy,
+    TransportAdapterError, TransportBitrateSnapshot, TransportConsumerRoute,
+    TransportHealthSnapshot, TransportMediaId, TransportQualitySample, TransportQualitySnapshot,
+    TransportResult, TransportRidActivity, TransportSessionHealth, TransportSessionKey,
+    TransportSourceActivity, TransportSourceDiagnosticsSnapshot, TransportSourceKey,
+    TransportWorkerPressureSnapshot,
 };
-pub(crate) use types::{SourceActivityRevision, SourceActivityUpdate};
+pub(crate) use types::{SourceActivityRevision, SourceActivityUpdate, transport_health_state};
 
 pub(crate) use self::workers::WorkerPlacementState;
 use self::workers::signaling_to_str0m_media_kind;
-use crate::engine::{media_transport::rtc::TcpAcceptor, source_model::SourceSyncPolicy};
+use crate::engine::media_transport::rtc::TcpAcceptor;
 
 /// Opaque runtime media transport handle.
 ///

@@ -21,16 +21,15 @@ use crate::{
         media_transport::{
             ActiveSpeakerSource, ConsumerActivity, ConsumerRouteControl, MediaControlPlan,
             ProducerActivity, ReceiverBweTargetUpdate, SessionOffer, SourceActivityRevision,
-            SourceActivityUpdate, SourcePacketGate, TransportAdapterError, TransportConsumerRoute,
-            TransportMediaId, TransportResult, TransportSessionHealth, TransportSessionKey,
-            TransportSourceKey,
+            SourceActivityUpdate, SourcePacketGate, SourceSyncPolicy, TransportAdapterError,
+            TransportConsumerRoute, TransportMediaId, TransportResult, TransportSessionHealth,
+            TransportSessionKey, TransportSourceKey,
             rtc::{RtcWorker, WorkerMediaControlBatchOutcome},
             test_support::{
                 DebugPacketGate, test_media_transport as build_test_media_transport,
                 test_media_transport_config, test_media_transport_deps, test_rtc_port_range,
             },
         },
-        source_model::SourceSyncPolicy,
         sync::lock_unpoisoned,
     },
 };

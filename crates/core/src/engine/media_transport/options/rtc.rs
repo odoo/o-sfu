@@ -1,0 +1,194 @@
+use std::{fmt, net::SocketAddr};
+
+use crate::Bitrate;
+
+/// RTC packet-loop UDP I/O backend.
+///
+/// [`TokioBatch`](Self::TokioBatch) and [`IoUring`](Self::IoUring) are available
+/// only on Linux. Selecting either on another target makes transport
+/// construction return
+/// [`MediaTransportBuildError::UnsupportedUdpIoBackend`].
+///
+/// [`MediaTransportBuildError::UnsupportedUdpIoBackend`]:
+///     crate::engine::media_transport::MediaTransportBuildError::UnsupportedUdpIoBackend
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RtcUdpIoBackend {
+    #[default]
+    Tokio,
+    /// Tokio UDP receives with `sendmmsg` batches for outgoing datagrams.
+    TokioBatch,
+    IoUring,
+}
+
+impl RtcUdpIoBackend {
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Tokio => "tokio",
+            Self::TokioBatch => "tokio_batch",
+            Self::IoUring => "io_uring",
+        }
+    }
+}
+
+impl fmt::Display for RtcUdpIoBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.wire_name())
+    }
+}
+
+/// Invalid RTC port range bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RtcPortRangeError {
+    #[error("RTC port range minimum must be greater than zero")]
+    MinZero,
+    #[error("RTC port range maximum must be greater than or equal to the minimum")]
+    MinAboveMax,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtcTcpConfig {
+    pub bind_addr: SocketAddr,
+    pub announced_addr: SocketAddr,
+    pub max_conn: usize,
+}
+
+/// Inclusive UDP port range assigned across RTC workers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtcPortRange {
+    min: u16,
+    max: u16,
+}
+
+impl RtcPortRange {
+    /// Builds a port range from its inclusive bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RtcPortRangeError::MinZero`] when `min` is zero, or
+    /// [`RtcPortRangeError::MinAboveMax`] when `max` is lower than `min`.
+    pub const fn try_new(min: u16, max: u16) -> Result<Self, RtcPortRangeError> {
+        if min == 0 {
+            return Err(RtcPortRangeError::MinZero);
+        }
+        if max < min {
+            return Err(RtcPortRangeError::MinAboveMax);
+        }
+        Ok(Self { min, max })
+    }
+
+    #[must_use]
+    pub const fn min(self) -> u16 {
+        self.min
+    }
+
+    #[must_use]
+    pub const fn max(self) -> u16 {
+        self.max
+    }
+
+    /// Returns the number of ports in the range.
+    #[must_use]
+    pub const fn port_count(self) -> u16 {
+        self.max - self.min + 1
+    }
+
+    pub fn ports(self) -> impl Iterator<Item = u16> {
+        self.min..=self.max
+    }
+
+    /// Splits the range into contiguous worker ranges.
+    ///
+    /// Earlier workers receive one extra port when the range does not divide
+    /// evenly. Returns `None` for zero workers or more workers than ports.
+    #[must_use]
+    pub fn split_for_workers(self, worker_count: usize) -> Option<Vec<Self>> {
+        if worker_count == 0 || worker_count > usize::from(self.port_count()) {
+            return None;
+        }
+        let total_ports = usize::from(self.port_count());
+        let base_ports_per_worker = total_ports / worker_count;
+        let extra_ports = total_ports % worker_count;
+        let mut next_min = u32::from(self.min);
+        let mut ranges = Vec::with_capacity(worker_count);
+        for worker_idx in 0..worker_count {
+            let worker_port_count = base_ports_per_worker + usize::from(worker_idx < extra_ports);
+            let worker_port_count = u32::try_from(worker_port_count).ok()?;
+            let max_inclusive = next_min + worker_port_count - 1;
+            ranges.push(
+                Self::try_new(
+                    u16::try_from(next_min).ok()?,
+                    u16::try_from(max_inclusive).ok()?,
+                )
+                .ok()?,
+            );
+            next_min = max_inclusive + 1;
+        }
+        Some(ranges)
+    }
+}
+
+/// Per-session bandwidth policy applied by RTC workers.
+///
+/// `max_bitrate_in` sets REMB requests on producer receive streams.
+/// `max_bitrate_out` seeds str0m send-side BWE and caps room-selected desired
+/// bitrate updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionBitrateLimits {
+    max_bitrate_in: Bitrate,
+    max_bitrate_out: Bitrate,
+}
+
+impl SessionBitrateLimits {
+    #[must_use]
+    pub const fn new(max_bitrate_in: Bitrate, max_bitrate_out: Bitrate) -> Self {
+        Self {
+            max_bitrate_in,
+            max_bitrate_out,
+        }
+    }
+
+    #[must_use]
+    pub const fn max_bitrate_in(self) -> Bitrate {
+        self.max_bitrate_in
+    }
+
+    #[must_use]
+    pub const fn max_bitrate_out(self) -> Bitrate {
+        self.max_bitrate_out
+    }
+}
+
+/// Bitrate limit used by generated VP8 and H.264 simulcast upload profiles.
+///
+/// The high RID uses `max_video_bitrate`. The low RID uses the lower of
+/// `max_video_bitrate` and 150 kbps. The middle RID uses one fifth of
+/// `max_video_bitrate`, raised to the low RID's limit when necessary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoBitrateLimits {
+    max_video_bitrate: Bitrate,
+}
+
+impl VideoBitrateLimits {
+    pub const DEFAULT_MAX_VIDEO_BITRATE: Bitrate = Bitrate::from_mbps(4);
+
+    #[must_use]
+    pub const fn new(max_video_bitrate: Bitrate) -> Self {
+        Self { max_video_bitrate }
+    }
+
+    #[must_use]
+    pub const fn max_video_bitrate(self) -> Bitrate {
+        self.max_video_bitrate
+    }
+}
+
+impl Default for VideoBitrateLimits {
+    fn default() -> Self {
+        Self::new(Self::DEFAULT_MAX_VIDEO_BITRATE)
+    }
+}
+
+#[cfg(test)]
+#[path = "TESTS/rtc.rs"]
+mod tests;

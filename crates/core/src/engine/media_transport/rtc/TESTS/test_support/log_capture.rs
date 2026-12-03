@@ -1,3 +1,5 @@
+//! Captures JSON tracing events so tests can assert their exact fields.
+
 use std::{
     io::{self, Write},
     sync::{
@@ -33,11 +35,22 @@ impl Write for &EventWriter {
     }
 }
 
-pub(crate) struct CaptureGuard {
+/// Keeps capture enabled and other captures waiting until dropped.
+pub struct CaptureGuard {
     _lock: AsyncMutexGuard<'static, ()>,
 }
 
-pub(crate) async fn capture() -> CaptureGuard {
+/// Clears captured events and records events at `INFO` or above until the
+/// guard drops.
+///
+/// # Panics
+///
+/// Panics when another global tracing subscriber was installed first.
+#[allow(
+    clippy::expect_used,
+    reason = "capture cannot work without its global subscriber"
+)]
+pub async fn capture() -> CaptureGuard {
     CAPTURE_INIT.call_once(|| {
         // `tracing` caches callsite interest so changing `CAPTURING` requires a per-event filter.
         let gate = filter::dynamic_filter_fn(|metadata, _| {
@@ -69,7 +82,17 @@ impl Drop for CaptureGuard {
     }
 }
 
-pub(crate) fn assert_exact(name: &str, fields: &[(&str, Value)]) {
+/// Asserts that exactly one captured event `name` carries exactly `fields`.
+///
+/// # Panics
+///
+/// Panics when no event or several events match, or a captured line is not a
+/// JSON event with fields.
+#[allow(
+    clippy::expect_used,
+    reason = "a malformed captured event fails the assertion"
+)]
+pub fn assert_exact(name: &str, fields: &[(&str, Value)]) {
     let mut expected = fields
         .iter()
         .map(|(field, value)| ((*field).to_owned(), value.clone()))
@@ -85,8 +108,9 @@ pub(crate) fn assert_exact(name: &str, fields: &[(&str, Value)]) {
         .filter(|line| !line.is_empty())
     {
         let event: Value = serde_json::from_slice(line).expect("tracing event should be JSON");
-        let fields = event["fields"]
-            .as_object()
+        let fields = event
+            .get("fields")
+            .and_then(Value::as_object)
             .expect("tracing event should contain fields");
         if expected
             .iter()
@@ -104,15 +128,26 @@ pub(crate) fn assert_exact(name: &str, fields: &[(&str, Value)]) {
     );
 }
 
-pub(crate) fn assert_no_event(name: &str, fields: &[(&str, Value)]) {
+/// Asserts that no captured event `name` carries `fields`.
+///
+/// # Panics
+///
+/// Panics when an event matches or a captured line is not a JSON event with
+/// fields.
+#[allow(
+    clippy::expect_used,
+    reason = "a malformed captured event fails the assertion"
+)]
+pub fn assert_no_event(name: &str, fields: &[(&str, Value)]) {
     let events = EVENTS.lock().unwrap_or_else(PoisonError::into_inner);
     for line in events
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
     {
         let event: Value = serde_json::from_slice(line).expect("tracing event should be JSON");
-        let event_fields = event["fields"]
-            .as_object()
+        let event_fields = event
+            .get("fields")
+            .and_then(Value::as_object)
             .expect("tracing event should contain fields");
         let matches = event_fields
             .get(telemetry_field::EVENT)
@@ -125,7 +160,13 @@ pub(crate) fn assert_no_event(name: &str, fields: &[(&str, Value)]) {
     }
 }
 
-pub(crate) fn assert_user_exact(
+/// Asserts [`assert_exact`] for a user event with its room, user, connection
+/// and media worker fields.
+///
+/// # Panics
+///
+/// Panics under the same conditions as [`assert_exact`].
+pub fn assert_user_exact(
     name: &str,
     room_id: &str,
     canonical_user_id: &str,
@@ -143,6 +184,7 @@ pub(crate) fn assert_user_exact(
     assert_exact(name, &fields);
 }
 
+#[cfg(test)]
 #[tokio::test(flavor = "current_thread")]
 async fn capture_follows_guard_lifetime() {
     let emit = || tracing::info!(event = "capture.test", "capture event");

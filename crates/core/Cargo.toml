@@ -13,7 +13,7 @@ version.workspace = true
 # Support for the test crates and benchmarks of this workspace. Release builds
 # enable neither. Benchmark fixtures build on the test support.
 internal-benchmarks = ["testing-transport"]
-testing-transport = ["o-sfu-router/test-support"]
+testing-transport = ["o-sfu-router/test-support", "dep:tracing-subscriber"]
 
 [dependencies]
 bitflags = "2.6"
@@ -32,6 +32,7 @@ time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["json"], optional = true }
 uuid = { version = "1.18", features = ["v4"] }
 secrecy = { workspace = true, features = ["serde"] }
 
