@@ -94,17 +94,11 @@ impl RoomTopology {
         router_rtp_capabilities: MediaCapabilities,
         pending_target_limit: usize,
     ) -> Self {
-        let router = match runtime_context.initial_router_placements() {
-            Some(placements) => {
-                Router::with_placements(placements.clone(), router_rtp_capabilities)
-            }
-            None => Router::new(runtime_context.primary_router(), router_rtp_capabilities),
-        };
         Self {
             instance: runtime_context.instance(),
             sources: PublishedSources::default(),
             route_graph: RouteGraph::new(pending_target_limit),
-            router,
+            router: Router::new(runtime_context.primary_router(), router_rtp_capabilities),
             video_allocation_revision: 0,
         }
     }

@@ -58,15 +58,14 @@ fn dropping_producer_activity_plan_diagnoses_unfinished_work() {
     )));
 }
 
-#[test]
-fn merged_room_transport_plans_allow_explicit_simulation_discard() {
-    let source = TransportSourceKey::new(
-        session_key(1, UserId::Integer(1)),
-        TransportMediaId::new(31),
-    );
+#[tokio::test]
+async fn merged_room_transport_plans_complete_under_one_guard() -> Result<(), Box<dyn Error>> {
+    let fixture = RouteFixture::new().await?;
+    let source = fixture.route.source().clone();
     let mut plan = producer_activity_plan(source.clone());
     plan.extend(producer_activity_plan(source));
-    plan.discard_for_test();
+    plan.execute(&fixture.room).await;
+    Ok(())
 }
 
 #[tokio::test]

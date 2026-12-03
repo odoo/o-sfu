@@ -8,7 +8,7 @@ use o_sfu_transport::TransportMediaId;
 use tracing::warn;
 
 use super::{
-    super::{DeactivateIntentOutcome, transition::StagedPublish},
+    super::{DeactivateIntentOutcome, transition::test_support::StagedPublish},
     RoomTestApi,
 };
 use crate::{

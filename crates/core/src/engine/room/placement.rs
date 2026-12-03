@@ -1,48 +1,31 @@
 //! Router and packet-worker placement for room admission.
 //!
-//! [`RoomRuntimeContext`] seeds a room with assigned placements or an
-//! unassigned primary router. Admission selects a packet worker from current
-//! delay samples and may add a router within [`RoomWorkerPolicy`].
-
-#[cfg(any(test, feature = "testing-transport"))]
-use std::sync::Arc;
+//! [`RoomRuntimeContext`] seeds a room with an unassigned primary router.
+//! Admission selects a packet worker from current delay samples and may add a
+//! router within [`RoomWorkerPolicy`].
 
 use o_sfu_router::RouterId;
-pub use o_sfu_router::topology::{PlacementSnapshot, RouterPlacement, RouterPlacements};
+pub use o_sfu_router::topology::{PlacementSnapshot, RouterPlacement};
 use o_sfu_transport::WorkerPlacementState;
 
-use super::{
-    Room, RoomJoinError,
-    factory::RoomFactory,
-    membership::JoinUserRequest,
-    state::{JoinCommit, UserJoinedFanout},
-};
+use super::{Room, RoomJoinError, membership::JoinUserRequest, state::JoinCommit};
 use crate::{MediaWorkerId, RoomInstanceId, RoomWorkerPolicy};
-
-#[cfg(any(test, feature = "testing-transport"))]
-#[path = "placement/TESTS/test_support.rs"]
-pub(super) mod test_support;
-
-#[cfg(any(test, feature = "testing-transport"))]
-use test_support::JoinPlacementTestGate;
 
 /// Initial router placement context for one room instance.
 ///
-/// [`Self::new_unassigned`] defers packet-worker selection until admission.
+/// Packet-worker selection waits until admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomRuntimeContext {
     instance: RoomInstanceId,
     primary_router: RouterId,
-    initial_router_placements: Option<RouterPlacements>,
 }
 
 impl RoomRuntimeContext {
     #[must_use]
-    pub const fn new_unassigned(instance: RoomInstanceId, primary_router: RouterId) -> Self {
+    pub const fn new(instance: RoomInstanceId, primary_router: RouterId) -> Self {
         Self {
             instance,
             primary_router,
-            initial_router_placements: None,
         }
     }
 
@@ -55,91 +38,37 @@ impl RoomRuntimeContext {
     pub const fn primary_router(&self) -> RouterId {
         self.primary_router
     }
-
-    #[must_use]
-    pub fn initial_router_placements(&self) -> Option<&RouterPlacements> {
-        self.initial_router_placements.as_ref()
-    }
 }
 
-enum WorkerPlacementSource {
-    Transport,
-    #[cfg(any(test, feature = "testing-transport"))]
-    Fixed(Vec<Option<u64>>),
-}
-
-impl WorkerPlacementSource {
-    fn snapshot(self, room: &Room) -> Vec<WorkerPlacementState> {
-        match self {
-            Self::Transport => room.media_transport.worker_placement_states(),
-            #[cfg(any(test, feature = "testing-transport"))]
-            Self::Fixed(delays_ms) => delays_ms
-                .into_iter()
-                .map(WorkerPlacementState::Running)
-                .collect(),
-        }
-    }
-}
-
-pub(super) struct JoinAdmissionTurn<A = fn() -> RouterId> {
-    request: JoinUserRequest,
-    worker_states: WorkerPlacementSource,
-    allocate_spillover_router: A,
-    #[cfg(any(test, feature = "testing-transport"))]
-    gate: Option<Arc<JoinPlacementTestGate>>,
-}
-
-impl JoinAdmissionTurn {
-    pub(super) fn from_factory(
-        request: JoinUserRequest,
-        factory: &RoomFactory,
-    ) -> JoinAdmissionTurn<impl FnOnce() -> RouterId + '_> {
-        JoinAdmissionTurn {
-            request,
-            worker_states: WorkerPlacementSource::Transport,
-            allocate_spillover_router: move || factory.allocate_spillover_router(),
-            #[cfg(any(test, feature = "testing-transport"))]
-            gate: None,
-        }
-    }
-}
-
-impl<A: FnOnce() -> RouterId> JoinAdmissionTurn<A> {
-    /// Commits the admission turn with the room router.
+impl Room {
+    /// Commits a join at the serialized placement turn.
+    ///
+    /// `allocate_spillover_router` runs only when the join opens a router.
     ///
     /// # Errors
     ///
     /// Returns [`RoomJoinError::RoomFull`] when a new user exceeds capacity.
     /// Returns [`RoomJoinError::NoUsableWorker`] when no configured worker is usable.
     /// Returns [`RoomJoinError::RouterState`] when router placement cannot commit.
-    pub(super) async fn commit(
-        self,
-        room: &Room,
-        joined_fanout: UserJoinedFanout,
+    pub(super) async fn commit_join(
+        &self,
+        request: JoinUserRequest,
+        allocate_spillover_router: impl FnOnce() -> RouterId,
     ) -> Result<JoinCommit, RoomJoinError> {
-        #[cfg(any(test, feature = "testing-transport"))]
-        if let Some(gate) = &self.gate {
-            gate.wait_before_commit().await;
-        }
-        let mut state = room.state.write().await;
+        let mut state = self.state.write().await;
         // Sample worker availability and delay at the serialized commit turn.
         // The state guard includes placements committed by earlier joins.
-        let worker_states = self.worker_states.snapshot(room);
+        let worker_states = self.media_transport.worker_placement_states();
         let worker_count = worker_states.len().max(1);
-        let start_worker = room_worker_start(room.instance_id(), worker_count);
+        let start_worker = room_worker_start(self.instance_id(), worker_count);
         let placement = choose_placement(
             &state.topology.router().placement_snapshot(),
-            room.worker_policy(),
+            self.worker_policy(),
             &worker_states,
             start_worker,
-            self.allocate_spillover_router,
+            allocate_spillover_router,
         )?;
-        state.apply_join_on_placement(
-            &self.request.user_id,
-            self.request.sender,
-            joined_fanout,
-            placement,
-        )
+        state.apply_join_on_placement(&request.user_id, request.sender, placement)
     }
 }
 

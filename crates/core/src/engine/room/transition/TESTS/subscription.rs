@@ -27,8 +27,8 @@ use serde_json::Value;
 use super::super::super::{
     Room, RoomAdmissionPolicy, RoomConfig, RoomManager, RoomRuntimePolicy, UserOutbound,
     UserOutboundReceiver, UserOutboundSender,
-    media_graph::ConsumerRouteState,
-    transition::{PublishIntentOutcome, PublishStageOutcome},
+    test_support::ConsumerRouteState,
+    transition::{PublishIntentOutcome, test_support::PublishStageOutcome},
 };
 use crate::{
     ConnectionId, RoomWorkerPolicy, RuntimeFeatureFlags,
@@ -70,8 +70,7 @@ async fn join_negotiated_user(
     user_id: &UserId,
     create_transport_session: bool,
 ) -> ConnectionId {
-    join_negotiated_user_with_sender(room, user_id, create_transport_session, test_sender(), None)
-        .await
+    join_negotiated_user_with_sender(room, user_id, create_transport_session, test_sender()).await
 }
 
 async fn join_negotiated_user_with_sender(
@@ -79,23 +78,12 @@ async fn join_negotiated_user_with_sender(
     user_id: &UserId,
     create_transport_session: bool,
     sender: UserOutboundSender,
-    packet_loop_delays_ms: Option<Vec<Option<u64>>>,
 ) -> ConnectionId {
-    let api = room.test_api();
-    let connection_id = if let Some(delays_ms) = packet_loop_delays_ms {
-        api.join_user_with_packet_loop_delays(
-            user_id.clone(),
-            None,
-            UserPermissions::default(),
-            sender,
-            delays_ms,
-        )
+    let connection_id = room
+        .test_api()
+        .join_user(user_id.clone(), None, UserPermissions::default(), sender)
         .await
-    } else {
-        api.join_user(user_id.clone(), None, UserPermissions::default(), sender)
-            .await
-    }
-    .expect("test user should join");
+        .expect("test user should join");
     if create_transport_session {
         let session_key = room.transport_user_key(user_id, connection_id).await;
         room.media_transport
@@ -241,12 +229,12 @@ async fn setup_subscription_room_with_sender(
     let publisher_id = UserId::Integer(1);
     let subscriber_id = UserId::Integer(2);
     let publisher_connection_id = join_negotiated_user(&room, &publisher_id, true).await;
-    let packet_loop_delays_ms = if room.worker_policy().max_local_routers() > 1 {
+    if room.worker_policy().max_local_routers() > 1 {
         let primary_worker = room
             .transport_user_key(&publisher_id, publisher_connection_id)
             .await
             .media_worker_id();
-        let delays = (0..2)
+        let delays = (0..media_transport.packet_loop_delays_ms().len())
             .map(|worker| {
                 Some(if worker == primary_worker.as_usize() {
                     RoomWorkerPolicy::DEFAULT_PACKET_LOOP_DELAY_THRESHOLD_MS
@@ -255,16 +243,13 @@ async fn setup_subscription_room_with_sender(
                 })
             })
             .collect();
-        Some(delays)
-    } else {
-        None
-    };
+        media_transport.test_api().set_packet_loop_delays_ms(delays);
+    }
     let subscriber_connection_id = join_negotiated_user_with_sender(
         &room,
         &subscriber_id,
         create_subscriber_transport_session,
         subscriber_sender,
-        packet_loop_delays_ms,
     )
     .await;
     (

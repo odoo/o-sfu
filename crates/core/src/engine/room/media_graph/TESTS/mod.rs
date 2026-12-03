@@ -20,12 +20,15 @@ use o_sfu_router::{
 };
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use o_sfu_transport::{
-    SessionUploadEncoding, TransportConsumerRoute, TransportMediaId, TransportSessionKey,
+    MediaTransport, SessionUploadEncoding, TransportConsumerRoute, TransportMediaId,
+    TransportSessionKey,
+    test_support::{test_media_transport, test_rtc_port_range},
 };
 
 use super::{
-    ConsumerRouteState, ConsumerRouteTarget, ConsumerSetupOrigin, ConsumerSetupOutcome,
-    DeclaredConsumerSetup, PendingConsumerSetup, SubscriptionKey, ValidatedPublish,
+    ConsumerRouteTarget, ConsumerSetupOrigin, ConsumerSetupOutcome, DeclaredConsumerSetup,
+    PendingConsumerSetup, ReceiverRouteWork, SubscriptionKey, ValidatedPublish,
+    subscription::ReceiverRouteScope,
 };
 use crate::{
     Bitrate, ConnectionId, MediaWorkerId, RoomInstanceId, RoomMediaLimits, VideoAdaptationTuning,
@@ -33,6 +36,7 @@ use crate::{
         room::{
             RoomAdmissionPolicy, RoomRuntimeContext, RouterPlacement, UserOutboundSender,
             state::{ConnectionCloseCommit, RoomState},
+            test_support::ConsumerRouteState,
         },
         source_model::{
             ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId,
@@ -57,6 +61,35 @@ impl PendingConsumerSetup {
     }
 }
 
+impl RoomState {
+    pub(in crate::engine::room) fn plan_receiver_route_work(
+        &mut self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
+        target_user_id: &UserId,
+        intents: &BTreeMap<UserStreamId, SourceSubscriptionIntent>,
+    ) -> ReceiverRouteWork {
+        self.apply_receiver_intent(user_id, connection_id, target_user_id, intents)
+            .map(|commit| commit.work)
+            .unwrap_or_default()
+    }
+
+    /// Returns no setup for a current user without negotiated capabilities.
+    pub(in crate::engine::room) fn plan_missing_consumers(
+        &mut self,
+        user_id: &UserId,
+        connection_id: ConnectionId,
+    ) -> Option<Vec<PendingConsumerSetup>> {
+        let user = self.user_for_connection(user_id, connection_id)?;
+        if user.parsed_client_rtp_capabilities.is_none() {
+            return Some(Vec::new());
+        }
+        let ReceiverRouteWork { setups, .. } =
+            self.plan_missing_receiver_routes(ReceiverRouteScope::Receiver(user_id, connection_id));
+        Some(setups)
+    }
+}
+
 impl ConsumerRouteTarget {
     pub(in crate::engine::room) fn for_test(
         transport_route: TransportConsumerRoute,
@@ -72,14 +105,7 @@ fn test_state() -> RoomState {
 }
 
 fn test_state_with_media_limits(media_limits: RoomMediaLimits) -> RoomState {
-    let runtime_context = RoomRuntimeContext::new(
-        RoomInstanceId::from_raw(0),
-        RouterPlacement {
-            router: RouterId(1),
-            media_worker: MediaWorkerId::from_raw(0),
-        },
-        Vec::new(),
-    );
+    let runtime_context = RoomRuntimeContext::new(RoomInstanceId::from_raw(0), PRIMARY_ROUTER);
     RoomState::new(
         &runtime_context,
         RoomAdmissionPolicy::new(4),
@@ -93,30 +119,42 @@ fn test_sender() -> UserOutboundSender {
     UserOutboundSender::channel(128, Arc::new(RuntimeMetrics::default())).0
 }
 
-fn join_test_user(state: &mut RoomState, user_id: &UserId) -> ConnectionId {
-    let commit = state
-        .apply_join(user_id, test_sender())
-        .expect("test user should join");
-    commit.transport_plan.discard_for_test();
-    commit.transport_session_key.connection_id()
+const PRIMARY_ROUTER: RouterId = RouterId(1);
+
+fn primary_placement() -> RouterPlacement {
+    RouterPlacement {
+        router: PRIMARY_ROUTER,
+        media_worker: MediaWorkerId::from_raw(0),
+    }
 }
 
-fn discard_close_commit(commit: ConnectionCloseCommit) {
-    match commit {
-        ConnectionCloseCommit::Current {
-            session_teardown,
-            transport_plan,
-            ..
-        } => {
-            if let Some(teardown) = session_teardown {
-                teardown.discard_for_test();
-            }
-            transport_plan.discard_for_test();
-        }
-        ConnectionCloseCommit::StalePlacement { session_teardown } => {
-            session_teardown.discard_for_test();
-        }
-    }
+/// Joins a new user, whose join plan holds no teardown.
+fn join_test_user(state: &mut RoomState, user_id: &UserId) -> ConnectionId {
+    state
+        .apply_join_on_placement(user_id, test_sender(), primary_placement())
+        .expect("test user should join")
+        .transport_session_key
+        .connection_id()
+}
+
+fn teardown_transport() -> MediaTransport {
+    test_media_transport(1, test_rtc_port_range()).expect("test transport should build")
+}
+
+/// Replaces a joined user's connection and tears down the replaced session.
+async fn rejoin_test_user(
+    state: &mut RoomState,
+    user_id: &UserId,
+    media_transport: &MediaTransport,
+) -> ConnectionId {
+    let commit = state
+        .apply_join_on_placement(user_id, test_sender(), primary_placement())
+        .expect("test user should rejoin");
+    commit
+        .transport_plan
+        .execute_teardown(media_transport)
+        .await;
+    commit.transport_session_key.connection_id()
 }
 
 fn set_test_user_ready(state: &mut RoomState, user_id: &UserId) -> ConnectionId {
@@ -352,8 +390,8 @@ fn offer_reads_the_committed_tracks_at_the_newest_revision() {
     assert!(!offered.requires_negotiation);
 }
 
-#[test]
-fn stale_replaced_connection_cannot_update_download_state() {
+#[tokio::test]
+async fn stale_replaced_connection_cannot_update_download_state() {
     let mut state = test_state();
     let producer_user_id = UserId::Integer(1);
     let consumer_user_id = UserId::Integer(2);
@@ -361,7 +399,7 @@ fn stale_replaced_connection_cannot_update_download_state() {
     let (route_key, stale_connection_id) =
         install_test_consumer_route(&mut state, &producer_user_id, &consumer_user_id);
 
-    join_test_user(&mut state, &consumer_user_id);
+    rejoin_test_user(&mut state, &consumer_user_id, &teardown_transport()).await;
 
     let intents = subscription_intents_from_test_states(&scalable_video_states(false));
     state.plan_receiver_route_work(
@@ -784,8 +822,9 @@ fn absent_publisher_intent_is_bounded_by_room_capacity() {
     assert_eq!(state.topology.media_counts().subscriptions, 0);
 }
 
-#[test]
-fn pending_intent_follows_join_departure_and_receiver_replacement() {
+#[tokio::test]
+async fn pending_intent_follows_join_departure_and_receiver_replacement() {
+    let media_transport = teardown_transport();
     let mut state = test_state();
     let receiver = UserId::Integer(20);
     let connection = join_test_user(&mut state, &receiver);
@@ -830,7 +869,7 @@ fn pending_intent_follows_join_departure_and_receiver_replacement() {
         panic!("expected current member close");
     };
     assert_eq!(*evictions, 1);
-    discard_close_commit(close);
+    close.execute_teardown(&media_transport).await;
     let displaced_key = SubscriptionKey::new(&receiver, &UserId::Integer(12), &stream);
     assert!(
         state
@@ -841,7 +880,7 @@ fn pending_intent_follows_join_departure_and_receiver_replacement() {
     );
     assert_eq!(state.topology.route_graph().intent(&member_key), pause);
     join_test_user(&mut state, &member);
-    let replacement = join_test_user(&mut state, &receiver);
+    let replacement = rejoin_test_user(&mut state, &receiver, &media_transport).await;
     state.apply_receiver_intent(&receiver, replacement, &UserId::Integer(16), &intents);
     assert_eq!(state.topology.route_graph().intent(&member_key), pause);
     let eviction = state
@@ -860,7 +899,10 @@ fn pending_intent_follows_join_departure_and_receiver_replacement() {
     assert!(close.is_some());
     assert!(state.topology.route_graph().intent(&member_key).is_empty());
     assert_eq!(state.topology.media_counts().subscriptions, 0);
-    discard_close_commit(close.expect("departed receiver should have a close commit"));
+    close
+        .expect("departed receiver should have a close commit")
+        .execute_teardown(&media_transport)
+        .await;
 }
 
 #[test]

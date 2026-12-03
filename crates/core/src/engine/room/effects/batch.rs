@@ -1,6 +1,4 @@
 use super::{output::RoomOutputPlan, transport::RoomTransportPlan};
-#[cfg(any(test, feature = "testing-transport"))]
-use crate::engine::obligation::Simulate;
 use crate::engine::{
     director::SourcePolicyTurn,
     obligation::{Execute, Obligation, Work},
@@ -9,30 +7,9 @@ use crate::engine::{
         media_graph::{
             ConsumerSetupOrigin, ProducerActivityCommit, PublishCommit, ReceiverRouteCommit,
         },
-        state::{
-            ConnectionCloseCommit, DisconnectCommit, JoinCommit, PresenceCommit, UserJoinedFanout,
-        },
+        state::{ConnectionCloseCommit, DisconnectCommit, JoinCommit, PresenceCommit},
     },
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoomEffectContext {
-    Runtime,
-    /// Emits output except join fanout, discards transport work and skips the
-    /// source-policy turn.
-    #[cfg(any(test, feature = "testing-transport"))]
-    StateOnly,
-}
-
-impl RoomEffectContext {
-    pub(in crate::engine::room) const fn user_joined_fanout(self) -> UserJoinedFanout {
-        match self {
-            Self::Runtime => UserJoinedFanout::Emit,
-            #[cfg(any(test, feature = "testing-transport"))]
-            Self::StateOnly => UserJoinedFanout::Suppress,
-        }
-    }
-}
 
 /// batches post-lock transport, signaling and policy side-effects for room state transitions
 ///
@@ -219,14 +196,9 @@ impl From<ProducerActivityCommit> for PublicationEffects {
 
 impl RoomEffects {
     /// preserves the room-wide side-effect order across transport and policy work
-    pub async fn execute(self, room: &Room, context: RoomEffectContext) {
-        let Some(batch) = self.0 else {
-            return;
-        };
-        match context {
-            RoomEffectContext::Runtime => batch.complete(room).await,
-            #[cfg(any(test, feature = "testing-transport"))]
-            RoomEffectContext::StateOnly => batch.simulate(),
+    pub async fn execute(self, room: &Room) {
+        if let Some(batch) = self.0 {
+            batch.complete(room).await;
         }
     }
 }
@@ -273,16 +245,6 @@ impl Execute<(&SourcePolicyGuard<'_>, bool)> for RoomEffectWork {
         self.transport.execute(room).await;
         output.emit_before_policy();
         source_policy.execute_guarded(guard, None).await;
-        output.emit_after_policy();
-    }
-}
-
-#[cfg(any(test, feature = "testing-transport"))]
-impl Simulate for RoomEffectWork {
-    fn simulate(self) {
-        let mut output = self.output;
-        self.transport.discard_for_test();
-        output.emit_before_policy();
         output.emit_after_policy();
     }
 }

@@ -81,11 +81,7 @@ async fn reconnection_bypasses_capacity_and_replaces_existing_connection() {
         rx1.try_recv().ok(),
         Some(UserOutbound::Close(UserCloseReason::Replaced))
     ));
-    assert!(
-        !room
-            .remove_user(&user_id, first_connection, RoomEffectContext::StateOnly,)
-            .await
-    );
+    assert!(!room.remove_user(&user_id, first_connection).await);
     assert_eq!(
         room.test_api().user_connection_id(&user_id).await,
         Some(second_connection)
@@ -108,13 +104,9 @@ async fn leave_user_sends_departure_to_remaining_peers() {
     let (tx2, _rx2) = test_sender();
     join_user_with_sender(&room, UserId::Integer(1), tx1).await;
     let bob_connection = join_user_with_sender(&room, UserId::Integer(2), tx2).await;
+    assert_user_joined(&mut rx1, &UserId::Integer(2));
 
-    room.remove_user(
-        &UserId::Integer(2),
-        bob_connection,
-        RoomEffectContext::StateOnly,
-    )
-    .await;
+    room.remove_user(&UserId::Integer(2), bob_connection).await;
 
     let msg = rx1.try_recv();
     assert!(matches!(
@@ -145,11 +137,7 @@ async fn mismatched_stale_close_keeps_other_user_routing() {
     let alice_connection = join_user_with_sender(&room, alice_id.clone(), alice_tx).await;
     let bob_connection = join_user_with_sender(&room, bob_id.clone(), bob_tx).await;
 
-    assert!(
-        !room
-            .remove_user(&alice_id, bob_connection, RoomEffectContext::StateOnly,)
-            .await
-    );
+    assert!(!room.remove_user(&alice_id, bob_connection).await);
 
     let inspect = room.test_api();
     assert_eq!(
@@ -266,14 +254,7 @@ async fn removing_publisher_clears_media_state_and_transport_routes() {
             .await
     );
 
-    assert!(
-        room.remove_user(
-            &UserId::Integer(1),
-            connection_id,
-            RoomEffectContext::Runtime,
-        )
-        .await
-    );
+    assert!(room.remove_user(&UserId::Integer(1), connection_id).await);
     let subscriber_messages = drain_outbound(&mut subscriber_rx);
     assert!(subscriber_messages.iter().any(|message| matches!(
         message,

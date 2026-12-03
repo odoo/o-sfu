@@ -65,8 +65,6 @@ pub enum PublishStageOutcome {
     Staged,
     Duplicate,
     DuplicateAfterReservation,
-    #[cfg(test)]
-    Rejected,
 }
 
 impl Room {

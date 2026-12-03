@@ -5,16 +5,15 @@ use std::{sync::Arc, time::Duration};
 use o_sfu_router::test_support::rtp_samples::sample_client_rtp_capabilities;
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use o_sfu_transport::MediaTransport;
+use tokio::task;
 
 use super::{
     super::{RoomAdmissionPolicy, RoomRuntimePolicy},
-    JoinPlacementTestGate, RoomManager,
+    RoomManager,
 };
 #[cfg(test)]
 use crate::engine::room::Room;
-use crate::{
-    RoomMediaLimits, RuntimeFeatureFlags, VideoAdaptationTuning, engine::sync::lock_unpoisoned,
-};
+use crate::{RoomMediaLimits, RuntimeFeatureFlags, VideoAdaptationTuning};
 
 const DEFAULT_TEST_MAX_SESSIONS: usize = 100;
 const DEFAULT_TEST_RESERVATION_TTL: Duration = Duration::from_mins(1);
@@ -162,12 +161,16 @@ impl RoomManager {
         entry.lifecycle.expire_departure_grace_now_for_test()
     }
 
-    pub fn set_join_placement_gate_for_test(&self, gate: Arc<JoinPlacementTestGate>) {
-        *lock_unpoisoned(&self.join_placement_gate) = Some(gate);
-    }
-
-    pub(super) fn join_placement_gate_for_test(&self) -> Option<Arc<JoinPlacementTestGate>> {
-        lock_unpoisoned(&self.join_placement_gate).clone()
+    /// Waits until `count` accepted mutations, such as joins, hold leases on
+    /// the current room `room_id`.
+    pub async fn wait_for_room_mutations_for_test(&self, room_id: &str, count: usize) {
+        while self
+            .entry(room_id)
+            .await
+            .is_none_or(|entry| entry.lifecycle.active_mutations_for_test() < count)
+        {
+            task::yield_now().await;
+        }
     }
 }
 

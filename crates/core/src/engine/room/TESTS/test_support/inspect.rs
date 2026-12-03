@@ -1,7 +1,7 @@
 use o_sfu_model::{UserId, UserInfo};
 use o_sfu_transport::TransportMediaId;
 
-use super::{super::media_graph::ConsumerRouteState, RoomTestApi};
+use super::RoomTestApi;
 #[cfg(test)]
 use crate::engine::source_model::PublishedSourceId;
 use crate::{
@@ -11,6 +11,14 @@ use crate::{
         test_support::{TestSourceKind, source_kind_for_stream_id, stream_id_for_source},
     },
 };
+
+/// Observable receiver route state for room inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsumerRouteState {
+    Absent,
+    Inactive,
+    Active,
+}
 
 impl RoomTestApi<'_> {
     pub async fn session_client_rtp_codec_names(self, user_id: &UserId) -> Option<Vec<String>> {

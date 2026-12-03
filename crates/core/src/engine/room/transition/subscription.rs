@@ -10,11 +10,7 @@ use o_sfu_model::UserId;
 use o_sfu_router::rtp::MediaCapabilities;
 use o_sfu_transport::{SessionOffer, TransportAdapterError, TransportMediaId, TransportSessionKey};
 
-use super::super::{
-    Room,
-    effects::batch::{RoomEffectContext, RoomEffects},
-    outbound::RemoteTrackSnapshot,
-};
+use super::super::{Room, effects::batch::RoomEffects, outbound::RemoteTrackSnapshot};
 use crate::{
     ConnectionId,
     engine::source_model::{SourceSubscriptionIntent, UserStreamId},
@@ -54,9 +50,7 @@ impl Room {
             state.refresh_consumer_readiness(user_id, connection_id, declined_consumers)
         };
         let commit = commit?;
-        RoomEffects::from(commit)
-            .execute(self, RoomEffectContext::Runtime)
-            .await;
+        RoomEffects::from(commit).execute(self).await;
         Some(())
     }
 
@@ -113,9 +107,7 @@ impl Room {
         )?;
         self.metrics
             .record_subscription_intent_evictions(commit.work.evictions);
-        RoomEffects::from(commit)
-            .execute(self, RoomEffectContext::Runtime)
-            .await;
+        RoomEffects::from(commit).execute(self).await;
         Some(())
     }
 }

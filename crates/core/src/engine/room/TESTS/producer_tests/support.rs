@@ -331,7 +331,7 @@ pub(super) async fn setup_real_rtc_refresh_scenario() -> RealRtcRefreshScenario 
         )
         .await
         .expect("test room should be served");
-    let (publisher_tx, publisher_rx) = test_sender();
+    let (publisher_tx, mut publisher_rx) = test_sender();
     let (subscriber_tx, subscriber_rx) = test_sender();
     let publisher_user_id = UserId::Integer(1);
     let subscriber_user_id = UserId::Integer(2);
@@ -355,6 +355,7 @@ pub(super) async fn setup_real_rtc_refresh_scenario() -> RealRtcRefreshScenario 
         )
         .await
         .expect("subscriber should join");
+    assert_user_joined(&mut publisher_rx, &subscriber_user_id);
     let publisher_session_key = room
         .transport_user_key(&publisher_user_id, publisher_connection_id)
         .await;

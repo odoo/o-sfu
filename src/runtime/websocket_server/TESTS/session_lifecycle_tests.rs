@@ -121,18 +121,6 @@ async fn shutdown_waits_for_in_flight_mutations_and_retires_sessions_once() -> T
         "pending websocket should connect",
     )?;
 
-    let gate = Arc::new(JoinPlacementTestGate::new(1));
-    server
-        .room_manager
-        .set_join_placement_gate_for_test(Arc::clone(&gate));
-    let joining_id = UserId::Integer(416);
-    let joining_token = room_token(&room, joining_id.clone())?;
-    let mut joining = require_some(
-        authenticate_with_jwt(&server, &joining_token).await,
-        "joining user should authenticate",
-    )?;
-    timeout(Duration::from_secs(1), gate.hold_all_ready()).await?;
-
     let worker_release = require_some(
         server.media_transport.test_api().pause_first_worker().await,
         "transport worker should pause",
@@ -158,6 +146,18 @@ async fn shutdown_waits_for_in_flight_mutations_and_retires_sessions_once() -> T
         .await,
         "answer should reach the transport worker",
     )?;
+    // Client input reads room state before the answer queues, so hold it after.
+    let held_state = room.test_api().hold_state().await;
+    let joining_id = UserId::Integer(416);
+    let joining_token = room_token(&room, joining_id.clone())?;
+    let mut joining = require_some(
+        authenticate_with_jwt(&server, &joining_token).await,
+        "joining user should authenticate",
+    )?;
+    let join_holds_lease = server
+        .room_manager
+        .wait_for_room_mutations_for_test(room.uuid(), 1);
+    timeout(Duration::from_secs(1), join_holds_lease).await?;
 
     server.state.session_tasks.close();
     let mut session_drain = Box::pin(server.state.session_tasks.wait());
@@ -178,7 +178,7 @@ async fn shutdown_waits_for_in_flight_mutations_and_retires_sessions_once() -> T
             .await
             .is_err()
     );
-    gate.release_all().await;
+    drop(held_state);
     assert_eq!(
         read_close_code_promptly(&mut joining).await,
         Some(CloseCode::Away)
@@ -354,20 +354,22 @@ async fn overflow_does_not_revive_a_replaced_session() -> TestResult {
                 )?;
             }
             assert!(metrics.snapshot().ws_outbound_queue_overflows() > 0);
-            let connection_id = room
+            let join = room
                 .test_api()
-                .join_user(
+                .commit_join(
                     user_id.clone(),
                     None,
                     UserPermissions::default(),
                     replacement_sender,
                 )
                 .await?;
-            Ok::<_, anyhow::Error>(connection_id)
+            Ok::<_, anyhow::Error>(join)
         })
         .now_or_never(),
         "overflow and replacement must finish without yielding",
-    )??;
+    )??
+    .execute_effects()
+    .await;
     assert_eq!(
         read_close_code_promptly(&mut socket).await,
         Some(CloseCode::Library(4108))

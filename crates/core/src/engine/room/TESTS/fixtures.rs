@@ -11,6 +11,7 @@ use o_sfu_router::test_support::rtp_samples::{
 pub(super) use o_sfu_telemetry::metrics::{
     RuntimeMetrics, test_support::RuntimeMetricsSnapshotTestExt,
 };
+use o_sfu_transport::test_support::test_media_transport;
 pub(super) use o_sfu_transport::{
     AppliedSessionAnswer, MediaTransport, ReceiverBandwidthSnapshot, TransportBitrateSnapshot,
     TransportMediaId, TransportSessionHealth,
@@ -20,9 +21,9 @@ pub(super) use o_sfu_transport::{
 pub(super) use super::super::{
     JoinUserRequest, Room, RoomAdmissionPolicy, RoomConfig, RoomEventMessage, RoomJoinError,
     RoomManager, UserCloseReason, UserOutbound, UserOutboundReceiver, UserOutboundSender,
-    effects::batch::RoomEffectContext, transition::PublishStageOutcome,
+    transition::test_support::PublishStageOutcome,
 };
-use crate::engine::director::SourcePolicyTransaction;
+use crate::engine::director::test_support::SourcePolicyTransaction;
 pub(super) use crate::{
     ConnectionId, RoomMediaLimits, VideoAdaptationTuning,
     engine::{
@@ -94,17 +95,6 @@ pub(super) async fn join_user_with_sender(
         .expect("user should join")
 }
 
-pub(super) async fn join_user_without_transport_teardown(
-    room: &Arc<super::super::Room>,
-    user_id: UserId,
-    sender: UserOutboundSender,
-) -> ConnectionId {
-    room.test_api()
-        .join_session_without_transport_teardown(user_id, None, UserPermissions::default(), sender)
-        .await
-        .expect("user should join")
-}
-
 pub(super) async fn user_connection_id(
     room: &super::super::Room,
     user_id: &UserId,
@@ -142,16 +132,20 @@ pub(super) struct StagedPublishScenario {
 
 impl StagedPublishScenario {
     pub(super) async fn new() -> Self {
-        let (room, adapter, publisher_rx, subscriber_rx) = setup_two_ready_users().await;
+        // Join placement samples live worker delays, so a single worker keeps
+        // both sessions on the worker that `pause_first_worker` pauses.
+        let adapter = test_media_transport(1, test_rtc_port_range())
+            .expect("test media transport config should be valid");
+        let fixture = setup_two_ready_users_with_adapter(adapter).await;
         let user_id = UserId::Integer(1);
-        let connection_id = user_connection_id(&room, &user_id).await;
+        let connection_id = user_connection_id(&fixture.room, &user_id).await;
         Self {
-            room,
-            adapter,
+            room: fixture.room,
+            adapter: fixture.adapter,
             user_id,
             connection_id,
-            publisher_rx,
-            subscriber_rx,
+            publisher_rx: fixture.first_rx,
+            subscriber_rx: fixture.second_rx,
         }
     }
 
@@ -182,11 +176,7 @@ impl StagedPublishScenario {
 
     pub(super) async fn close_user(&self) {
         self.room
-            .remove_user(
-                &self.user_id,
-                self.connection_id,
-                RoomEffectContext::Runtime,
-            )
+            .remove_user(&self.user_id, self.connection_id)
             .await;
     }
 
@@ -255,10 +245,11 @@ async fn setup_joined_users_with_ready_publisher(adapter: MediaTransport) -> Joi
         )
         .await
         .expect("test room should be served");
-    let (first_tx, first_rx) = test_sender();
+    let (first_tx, mut first_rx) = test_sender();
     let (second_tx, second_rx) = test_sender();
     join_user_with_sender(&room, UserId::Integer(1), first_tx).await;
     join_user_with_sender(&room, UserId::Integer(2), second_tx).await;
+    assert_user_joined(&mut first_rx, &UserId::Integer(2));
 
     make_session_ready_with_transport(&room, &UserId::Integer(1)).await;
 
@@ -357,7 +348,7 @@ async fn setup_ready_users_with_manager(
     for &raw_user_id in user_ids {
         let (sender, _receiver) = test_sender();
         let user_id = UserId::Integer(raw_user_id);
-        join_user_without_transport_teardown(&room, user_id.clone(), sender).await;
+        join_user_with_sender(&room, user_id.clone(), sender).await;
         make_session_ready_with_transport(&room, &user_id).await;
     }
     (room, adapter)
@@ -386,7 +377,7 @@ pub(super) async fn setup_ready_users_with_transport_receivers(
         let (sender, receiver) = test_sender();
         receivers.push(receiver);
         let user_id = UserId::Integer(raw_user_id);
-        join_user_without_transport_teardown(&room, user_id.clone(), sender).await;
+        join_user_with_sender(&room, user_id.clone(), sender).await;
         make_session_ready_with_transport(&room, &user_id).await;
     }
     (room, adapter, receivers)
@@ -718,6 +709,15 @@ pub(super) async fn source_media_id(
         panic!("{stream_type:?} producer should expose a transport media id");
     };
     transport_media_id
+}
+
+/// Consumes the announcement that `joined_user_id` entered the room.
+pub(super) fn assert_user_joined(rx: &mut UserOutboundReceiver, joined_user_id: &UserId) {
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(UserOutbound::Message(RoomEventMessage::UserJoined { user_id, .. }))
+            if &user_id == joined_user_id
+    ));
 }
 
 pub(super) fn drain_outbound(rx: &mut UserOutboundReceiver) -> Vec<UserOutbound> {

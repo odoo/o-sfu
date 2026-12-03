@@ -11,7 +11,7 @@ use tokio::time::timeout;
 
 use super::support::*;
 use crate::{
-    engine::room::{RoomRuntimePolicy, media_graph::ConsumerRouteState},
+    engine::room::{RoomRuntimePolicy, test_support::ConsumerRouteState},
     prelude::{
         MediaSession, NegotiationOffer, RoomWorkerPolicy, RuntimeFeatureFlags, SessionError,
         SfuCore, SourceDeactivateIntent,

@@ -19,6 +19,15 @@ use crate::{
 
 const MUTATION_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Consumes the announcement that `joined_user_id` entered the room.
+fn assert_user_joined(receiver: &mut UserOutboundReceiver, joined_user_id: &UserId) {
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(UserOutbound::Message(RoomEventMessage::UserJoined { user_id, .. }))
+            if &user_id == joined_user_id
+    ));
+}
+
 async fn wait_for_disconnect(room: &Room, user_id: &UserId) -> TestResult {
     timeout(MUTATION_TIMEOUT, async {
         while room.test_api().has_session(user_id).await {
@@ -104,6 +113,7 @@ async fn shutdown_drains_lost_disconnect_request_through_all_room_effects() -> T
             "user should join",
         )?;
     }
+    assert_user_joined(&mut alice_rx, &bob_id);
     for (room, user_id) in [(&rooms[0], &alice_id), (&rooms[1], &carol_id)] {
         require_some(
             create_transport_session_offer(room, user_id, &state.media_transport).await,
@@ -185,6 +195,7 @@ async fn lost_disconnect_requests_retain_the_mutation_bound() -> TestResult {
             "transport session should start",
         )?;
     }
+    assert_user_joined(&mut first_rx, &waiting);
     let release = require_some(
         test.media_transport.test_api().pause_first_worker().await,
         "worker should pause",
@@ -285,6 +296,7 @@ async fn disconnect_route_kicks_live_users() -> TestResult {
             .await,
         "bob should join",
     )?;
+    assert_user_joined(&mut alice_rx, &bob_id);
 
     let token = require_some(
         signed_disconnect_claims(BTreeMap::from([(

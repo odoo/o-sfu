@@ -16,10 +16,7 @@ use serde_json::Value;
 use tokio::{sync::Notify, task::yield_now, time::timeout};
 
 use super::{
-    super::{
-        RoomManagerJoinError, RoomManagerServeError,
-        test_support::{JoinPlacementTestGate, NegotiatedPublish},
-    },
+    super::{RoomManagerJoinError, RoomManagerServeError, test_support::NegotiatedPublish},
     fixtures::*,
 };
 use crate::{RoomWorkerPolicy, RuntimeFeatureFlags};
@@ -281,6 +278,25 @@ async fn policy_sync_retries_when_room_gains_publisher_worker_during_observation
         test_audio_rtp_parameters(),
     )
     .await;
+    // Policy workers follow published sources, so this join leaves the
+    // observed worker set unchanged until the publication below.
+    media_transport
+        .test_api()
+        .set_packet_loop_delays_ms(vec![Some(20), Some(0), Some(0), Some(0)]);
+    let publisher_connection_id = manager_join_user(&manager, &room, 2).await;
+    assert_home_worker(&room, 2, 1).await;
+    let publisher_id = UserId::Integer(2);
+    assert!(
+        room.state
+            .write()
+            .await
+            .set_user_negotiated(
+                &publisher_id,
+                publisher_connection_id,
+                test_client_rtp_capabilities(),
+            )
+            .is_some()
+    );
     let updates = media_transport.source_policy_subscription();
     let _ = updates.take_pending_updates();
     let release_worker = media_transport
@@ -297,31 +313,6 @@ async fn policy_sync_retries_when_room_gains_publisher_worker_during_observation
             .first()
             .is_some_and(|worker| worker.command_backlog_depth > 0),
         "policy observation should queue behind the paused worker"
-    );
-    let (sender, _receiver) = test_sender();
-    let publisher_connection_id = room
-        .test_api()
-        .join_user_with_packet_loop_delays(
-            UserId::Integer(2),
-            None,
-            UserPermissions::default(),
-            sender,
-            vec![Some(20), Some(0), Some(0), Some(0)],
-        )
-        .await
-        .expect("state-only admission should add a second worker");
-    assert_home_worker(&room, 2, 1).await;
-    let publisher_id = UserId::Integer(2);
-    assert!(
-        room.state
-            .write()
-            .await
-            .set_user_negotiated(
-                &publisher_id,
-                publisher_connection_id,
-                test_client_rtp_capabilities(),
-            )
-            .is_some()
     );
     let publication = room.test_api().publish_negotiated_track(
         &publisher_id,
@@ -641,8 +632,7 @@ async fn manager_concurrent_overload_joins_revalidate_local_router_cap_at_commit
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(vec![Some(20), Some(0), Some(0), Some(0)]);
-    let placement_gate = Arc::new(JoinPlacementTestGate::new(CONCURRENT_JOINS));
-    manager.set_join_placement_gate_for_test(Arc::clone(&placement_gate));
+    let held_state = room.test_api().hold_state().await;
 
     let mut join_tasks = Vec::with_capacity(CONCURRENT_JOINS);
     for user_offset in 0..CONCURRENT_JOINS {
@@ -666,11 +656,14 @@ async fn manager_concurrent_overload_joins_revalidate_local_router_cap_at_commit
         }));
     }
 
-    timeout(Duration::from_secs(5), placement_gate.hold_all_ready())
-        .await
-        .expect("all concurrent joins should reach placement commit");
-    assert_router_count(&room, 1).await;
-    placement_gate.release_all().await;
+    timeout(
+        Duration::from_secs(5),
+        manager.wait_for_room_mutations_for_test(room.uuid(), CONCURRENT_JOINS),
+    )
+    .await
+    .expect("all concurrent joins should reach placement commit");
+    assert_eq!(held_state.router_count(), 1);
+    drop(held_state);
 
     for join_task in join_tasks {
         join_task.await.expect("join task should not panic");
@@ -684,7 +677,7 @@ async fn manager_concurrent_overload_joins_revalidate_local_router_cap_at_commit
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn placement_reads_worker_health_after_the_commit_gate() {
+async fn placement_reads_worker_health_at_the_commit_turn() {
     const WORKER_COUNT: usize = 4;
 
     let media_transport = real_adapter();
@@ -709,8 +702,7 @@ async fn placement_reads_worker_health_after_the_commit_gate() {
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(overloaded);
-    let gate = Arc::new(JoinPlacementTestGate::new(1));
-    manager.set_join_placement_gate_for_test(Arc::clone(&gate));
+    let held_state = room.test_api().hold_state().await;
     let pending_join = {
         let manager = Arc::clone(&manager);
         let room = Arc::clone(&room);
@@ -719,13 +711,16 @@ async fn placement_reads_worker_health_after_the_commit_gate() {
         })
     };
 
-    timeout(Duration::from_secs(5), gate.hold_all_ready())
-        .await
-        .expect("join should reach the placement gate");
+    timeout(
+        Duration::from_secs(5),
+        manager.wait_for_room_mutations_for_test(room.uuid(), 1),
+    )
+    .await
+    .expect("join should reach the placement commit");
     media_transport
         .test_api()
         .set_packet_loop_delays_ms(vec![Some(0); WORKER_COUNT]);
-    gate.release_all().await;
+    drop(held_state);
     pending_join.await.expect("join task should not panic");
 
     assert_home_worker(&room, 2, primary_worker).await;
@@ -967,17 +962,19 @@ async fn expiry_loses_to_an_in_flight_first_join() {
         LONG_EXPIRATION,
     ));
     let room = serve_test_room(&manager, "issuer-join-outruns-expiry").await;
-    let gate = Arc::new(JoinPlacementTestGate::new(1));
-    manager.set_join_placement_gate_for_test(Arc::clone(&gate));
+    let held_state = room.test_api().hold_state().await;
     let pending_join = {
         let manager = Arc::clone(&manager);
         let room = Arc::clone(&room);
         tokio::spawn(async move { manager_join_user(&manager, &room, 1).await })
     };
 
-    timeout(Duration::from_secs(5), gate.hold_all_ready())
-        .await
-        .expect("the join should reach the placement gate");
+    timeout(
+        Duration::from_secs(5),
+        manager.wait_for_room_mutations_for_test(room.uuid(), 1),
+    )
+    .await
+    .expect("the join should reach the placement commit");
     assert!(
         manager
             .expire_room_reservation_now_for_test(room.uuid())
@@ -990,7 +987,7 @@ async fn expiry_loses_to_an_in_flight_first_join() {
         "expiry must not reap a room whose first join already holds a lease"
     );
 
-    gate.release_all().await;
+    drop(held_state);
     pending_join.await.expect("join task should not panic");
 
     assert!(

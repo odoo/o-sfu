@@ -10,8 +10,6 @@ use o_sfu_transport::{
 use tracing::{info, warn};
 
 use super::receiver_route::ReceiverSetupTurn;
-#[cfg(any(test, feature = "testing-transport"))]
-use crate::engine::obligation::Simulate;
 use crate::engine::{
     director::ConsumerPacketSelectionUpdate,
     obligation::{Execute, Obligation, Work},
@@ -84,17 +82,6 @@ impl RoomTransportPlan {
     pub(super) async fn execute(self, room: &Room) {
         self.0.complete(room).await;
     }
-
-    /// Discards transport work after a state-only test has applied topology changes.
-    #[cfg(any(test, feature = "testing-transport"))]
-    pub(in crate::engine::room) fn discard_for_test(self) {
-        self.0.simulate();
-    }
-
-    #[cfg(test)]
-    pub(in crate::engine::room) fn teardown(&self) -> &[TransportTeardown] {
-        &self.0.work().teardown
-    }
 }
 
 impl Work for RoomTransportWork {
@@ -154,15 +141,6 @@ impl Execute<&Room> for RoomTransportWork {
         // The plan is still unfinished until the last consumer setup returns.
         for turn in self.setup_turns {
             turn.execute(room).await;
-        }
-    }
-}
-
-#[cfg(any(test, feature = "testing-transport"))]
-impl Simulate for RoomTransportWork {
-    fn simulate(self) {
-        for teardown in self.teardown {
-            teardown.discard_for_test();
         }
     }
 }
@@ -402,3 +380,6 @@ impl ConsumerRouteFinish {
 #[cfg(test)]
 #[path = "TESTS/route.rs"]
 mod route_tests;
+#[cfg(test)]
+#[path = "TESTS/transport_support.rs"]
+mod transport_support;

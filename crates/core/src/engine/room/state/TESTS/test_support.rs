@@ -3,10 +3,16 @@ use o_sfu_transport::TransportMediaId;
 
 use super::shared::RoomState;
 #[cfg(test)]
-use crate::engine::source_model::{PublishedSourceId, SourceEncodingDescriptor, SourceEncodingId};
+use crate::engine::source_model::{SourceEncodingDescriptor, SourceEncodingId};
 use crate::{
     ConnectionId,
-    engine::source_model::test_support::{TestSourceKind, stream_id_for_source},
+    engine::{
+        room::{SubscriptionKey, test_support::ConsumerRouteState},
+        source_model::{
+            PublishedSourceId, UserStreamId,
+            test_support::{TestSourceKind, stream_id_for_source},
+        },
+    },
 };
 
 impl RoomState {
@@ -56,6 +62,34 @@ impl RoomState {
         )?;
         let source = self.topology.sources().source(source_id)?;
         Some(source.transport.transport_media_id())
+    }
+
+    pub fn published_source_id_for_user(
+        &self,
+        user: &UserId,
+        stream: &UserStreamId,
+    ) -> Option<PublishedSourceId> {
+        self.topology
+            .published_source_id(user, self.user_connection_id(user)?, stream)
+    }
+
+    pub fn consumer_route_state(
+        &self,
+        consumer_user_id: &UserId,
+        producer_user_id: &UserId,
+        stream_id: &UserStreamId,
+    ) -> Option<ConsumerRouteState> {
+        self.users.get(consumer_user_id)?;
+        let key = SubscriptionKey::new(consumer_user_id, producer_user_id, stream_id);
+        let Some(route) = self.topology.committed_consumer_route_for_key(&key) else {
+            return Some(ConsumerRouteState::Absent);
+        };
+        let route_active = route.source.active && route.selection.delivery_active();
+        Some(if route_active {
+            ConsumerRouteState::Active
+        } else {
+            ConsumerRouteState::Inactive
+        })
     }
 
     #[cfg(test)]

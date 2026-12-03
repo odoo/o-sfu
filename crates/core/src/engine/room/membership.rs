@@ -11,8 +11,7 @@ use o_sfu_transport::TransportSessionKey;
 use tracing::{info, warn};
 
 use super::{
-    BroadcastPayloadError, Room, UserOutboundSender,
-    effects::batch::{RoomEffectContext, RoomEffects},
+    BroadcastPayloadError, Room, UserOutboundSender, effects::batch::RoomEffects,
     state::ConnectionCloseCommit,
 };
 use crate::{ConnectionId, MediaWorkerId, engine::room::state::JoinCommit};
@@ -37,14 +36,10 @@ pub struct JoinUserRequest {
 }
 
 impl Room {
-    /// Executes context-enabled [`RoomEffects`] before returning the committed transport key
-    pub(super) async fn finalize_admission(
-        &self,
-        commit: JoinCommit,
-        context: RoomEffectContext,
-    ) -> TransportSessionKey {
+    /// Executes the join's [`RoomEffects`] before returning the committed transport key
+    pub(super) async fn finalize_admission(&self, commit: JoinCommit) -> TransportSessionKey {
         let transport_session_key = commit.transport_session_key.clone();
-        RoomEffects::from(commit).execute(self, context).await;
+        RoomEffects::from(commit).execute(self).await;
         let session = &transport_session_key;
         info!(
             event = telemetry_event::USER_JOINED,
@@ -59,12 +54,7 @@ impl Room {
 
     /// Returns `true` only when `connection_id` was current. A stale committed
     /// placement may still be retired before returning `false`.
-    pub(super) async fn remove_user(
-        &self,
-        user_id: &UserId,
-        connection_id: ConnectionId,
-        context: RoomEffectContext,
-    ) -> bool {
+    pub(super) async fn remove_user(&self, user_id: &UserId, connection_id: ConnectionId) -> bool {
         let Some(commit) = self
             .state
             .write()
@@ -88,7 +78,7 @@ impl Room {
             ),
             ConnectionCloseCommit::StalePlacement { .. } => (false, None),
         };
-        RoomEffects::from(commit).execute(self, context).await;
+        RoomEffects::from(commit).execute(self).await;
         if removed_current_user {
             info!(
                 event = telemetry_event::USER_CLOSED,
@@ -148,9 +138,7 @@ impl Room {
             state.apply_presence_update(user_id, connection_id, &info)
         };
         if let Some(commit) = commit {
-            RoomEffects::from(commit)
-                .execute(self, RoomEffectContext::Runtime)
-                .await;
+            RoomEffects::from(commit).execute(self).await;
         } else {
             warn!(
                 ?user_id,
@@ -168,11 +156,7 @@ impl Room {
     /// # Panics
     ///
     /// Panics if a current room user has no committed router placement.
-    pub(super) async fn disconnect_users(
-        &self,
-        user_ids: &[UserId],
-        context: RoomEffectContext,
-    ) -> usize {
+    pub(super) async fn disconnect_users(&self, user_ids: &[UserId]) -> usize {
         let commit = self.state.write().await.apply_disconnect_users(user_ids);
         self.metrics
             .record_subscription_intent_evictions(commit.evictions);
@@ -181,7 +165,7 @@ impl Room {
             .iter()
             .map(|teardown| teardown.session_key().clone())
             .collect::<Vec<_>>();
-        RoomEffects::from(commit).execute(self, context).await;
+        RoomEffects::from(commit).execute(self).await;
         for session in &sessions {
             info!(
                 event = telemetry_event::USER_DISCONNECTED,

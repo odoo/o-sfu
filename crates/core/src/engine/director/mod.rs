@@ -24,14 +24,16 @@
 
 mod action;
 mod audio;
+#[cfg(feature = "internal-benchmarks")]
+#[path = "TESTS/benchmark_support.rs"]
+pub mod benchmark_support;
 mod input;
+#[cfg(test)]
+#[path = "TESTS/test_support.rs"]
+pub(super) mod test_support;
 mod turn;
 mod video;
 
-#[cfg(test)]
-pub(super) use self::turn::SourcePolicyTransaction;
-#[cfg(feature = "internal-benchmarks")]
-pub use self::turn::run_source_policy_turn_for_benchmark;
 pub(super) use self::{
     action::ConsumerPacketSelectionUpdate,
     turn::{SourcePolicyTurn, policy_worker_indices},

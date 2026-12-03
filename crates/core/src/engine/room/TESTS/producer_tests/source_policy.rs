@@ -19,7 +19,7 @@ use tokio::time::{Instant as TokioInstant, advance, pause, resume, timeout};
 
 use super::support::*;
 use crate::engine::{
-    director::SourcePolicyTransaction,
+    director::test_support::SourcePolicyTransaction,
     room::{
         DeactivateIntentOutcome,
         media_graph::{PendingUpgrade, ReceiverRouteActivity, SubscriptionKey},
@@ -345,7 +345,7 @@ async fn source_policy_stale_featured_update_does_not_mark_replacement_user() {
     let tx = source_policy_transaction_from_transport_snapshot(&scenario).await;
 
     let (replacement_tx, _replacement_rx) = test_sender();
-    join_user_without_transport_teardown(&scenario.room, UserId::Integer(1), replacement_tx).await;
+    join_user_with_sender(&scenario.room, UserId::Integer(1), replacement_tx).await;
     tx.execute(&scenario.room).await;
 
     assert_featured(&scenario, 1, false).await;
@@ -372,8 +372,7 @@ async fn source_policy_ignores_receiver_bandwidth_from_replaced_connection() {
         .unwrap()
         .video_soft_pause_deadline = Some(Instant::now() + Duration::from_millis(750));
     let (replacement_tx, _replacement_rx) = test_sender();
-    join_user_without_transport_teardown(&scenario.room, receiver_user_id.clone(), replacement_tx)
-        .await;
+    join_user_with_sender(&scenario.room, receiver_user_id.clone(), replacement_tx).await;
     assert_eq!(soft_pause_deadline(&scenario, 2).await, None);
     make_session_ready_with_transport(&scenario.room, &receiver_user_id).await;
     let receiver_bandwidth_snapshot = ReceiverBandwidthSnapshot {
@@ -2323,7 +2322,19 @@ async fn source_policy_replaced_route_does_not_commit_stale_selector_update() {
         plan_policy(&state, &[], &bandwidth, scenario.policy_now.get()).unwrap()
     };
     let (replacement_tx, _replacement_rx) = test_sender();
-    join_user_without_transport_teardown(&scenario.room, receiver.clone(), replacement_tx).await;
+    // The replaced session must outlive both transactions so its worker
+    // accepts their controls and only the room commit can reject them.
+    let replacement = scenario
+        .room
+        .test_api()
+        .commit_join(
+            receiver.clone(),
+            None,
+            UserPermissions::default(),
+            replacement_tx,
+        )
+        .await
+        .expect("replacement should commit");
     make_session_ready_with_transport(&scenario.room, &receiver).await;
     let replacement_selection = {
         let state = scenario.room.state.read().await;
@@ -2352,6 +2363,7 @@ async fn source_policy_replaced_route_does_not_commit_stale_selector_update() {
     assert_eq!(current_selection, Some(replacement_selection));
     pressure_tx.execute(&scenario.room).await;
     assert_eq!(soft_pause_deadline(&scenario, 2).await, None);
+    replacement.execute_effects().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

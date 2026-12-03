@@ -41,15 +41,6 @@ impl ReceiverRouteActivity {
     }
 }
 
-/// observable receiver route state for room inspection
-#[cfg(any(test, feature = "testing-transport"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConsumerRouteState {
-    Absent,
-    Inactive,
-    Active,
-}
-
 #[derive(Debug, Default)]
 pub struct ReceiverRouteWork {
     pub(in crate::engine::room) activities: Vec<ReceiverRouteActivity>,
@@ -88,20 +79,6 @@ impl RoomState {
             origin: ConsumerSetupOrigin::Subscribe,
             track_snapshots: Vec::new(),
         })
-    }
-
-    #[cfg(test)]
-    pub fn plan_receiver_route_work(
-        &mut self,
-        user_id: &UserId,
-        connection_id: ConnectionId,
-        target_user_id: &UserId,
-        intents: &BTreeMap<UserStreamId, SourceSubscriptionIntent>,
-    ) -> ReceiverRouteWork {
-        if self.user_for_connection(user_id, connection_id).is_none() {
-            return ReceiverRouteWork::default();
-        }
-        self.plan_receiver_intent_change(user_id, connection_id, target_user_id, intents)
     }
 
     fn plan_receiver_intent_change(
@@ -170,21 +147,6 @@ impl RoomState {
             origin: ConsumerSetupOrigin::Readiness,
             track_snapshots,
         })
-    }
-
-    #[cfg(test)]
-    pub fn plan_missing_consumers(
-        &mut self,
-        user_id: &UserId,
-        connection_id: ConnectionId,
-    ) -> Option<Vec<PendingConsumerSetup>> {
-        let user = self.user_for_connection(user_id, connection_id)?;
-        if user.parsed_client_rtp_capabilities.is_none() {
-            return Some(Vec::new());
-        }
-        let ReceiverRouteWork { setups, .. } =
-            self.plan_missing_receiver_routes(ReceiverRouteScope::Receiver(user_id, connection_id));
-        Some(setups)
     }
 
     pub(super) fn plan_missing_receiver_routes(
@@ -337,25 +299,5 @@ impl RoomState {
             .filter(|route| route.selection.delivery_active())
             .count();
         committed + pending
-    }
-
-    #[cfg(any(test, feature = "testing-transport"))]
-    pub fn consumer_route_state(
-        &self,
-        consumer_user_id: &UserId,
-        producer_user_id: &UserId,
-        stream_id: &UserStreamId,
-    ) -> Option<ConsumerRouteState> {
-        self.users.get(consumer_user_id)?;
-        let key = SubscriptionKey::new(consumer_user_id, producer_user_id, stream_id);
-        let Some(route) = self.topology.committed_consumer_route_for_key(&key) else {
-            return Some(ConsumerRouteState::Absent);
-        };
-        let route_active = route.source.active && route.selection.delivery_active();
-        Some(if route_active {
-            ConsumerRouteState::Active
-        } else {
-            ConsumerRouteState::Inactive
-        })
     }
 }

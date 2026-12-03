@@ -232,7 +232,7 @@ impl RoomFactory {
             drop(allocator);
             (room_instance_id, primary_router_id)
         };
-        RoomRuntimeContext::new_unassigned(room_instance_id, primary_router_id)
+        RoomRuntimeContext::new(room_instance_id, primary_router_id)
     }
 
     /// reserve a new process-unique identifier for a spillover router
