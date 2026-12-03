@@ -10,6 +10,9 @@
 //! signaling messages belong to the server runtime. Callers must authenticate users before
 //! admission.
 //!
+//! RTC workers, packet loops and the [`MediaTransport`](server::transport::MediaTransport)
+//! handle live in the `o-sfu-transport` crate. Core depends on it and never the reverse.
+//!
 //! Session operations are available through [`SfuCore`](prelude::SfuCore) and
 //! [`MediaSession`](prelude::MediaSession) in [`prelude`]. [`server`] integration APIs handle
 //! room management, transport configuration, metrics and packet sinks. [`Bitrate`] and
@@ -25,7 +28,7 @@
 //! Room state records publications and subscriptions, while the pure [`o_sfu_router`] state
 //! machine places each connection on a media worker. Director selects active routes and video
 //! encodings per receiver from layout preferences, observed speakers and bandwidth estimates.
-//! Codec-specific packet inspection and rewriting belong to media transport.
+//! Codec-specific packet inspection and rewriting belong to `o-sfu-transport`.
 //!
 //! [`MediaTransport`](server::transport::MediaTransport) applies room and Director decisions to
 //! RTC workers. Workers run on separate threads with `str0m` connections and UDP sockets.

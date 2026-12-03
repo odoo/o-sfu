@@ -1,21 +1,28 @@
-//! Runtime media transport boundary used by core.
+//! Media transport and RTC workers below `o-sfu-core`.
 //!
-//! This module contains the service surface that room, server and
-//! `SfuCore` code use when media work must happen outside the
-//! pure router. Callers ask the media transport to create SDP offers, apply
-//! answers, publish or consume media, close sessions, read diagnostics
-//! snapshots and subscribe to source-policy wakeups.
+//! This crate contains the service surface that room, server and `SfuCore`
+//! code use when media work must happen outside the pure router. Callers ask
+//! the media transport to create SDP offers, apply answers, publish or consume
+//! media, close sessions, read diagnostics snapshots and subscribe to
+//! source-policy wakeups.
 //!
 //! The boundary exposes the opaque [`MediaTransport`] handle, narrow
 //! construction inputs for the server runtime and transport operations that let
 //! higher layers express intent without knowing about RTC workers, Str0m state,
-//! UDP sockets or cross-worker relays
+//! UDP sockets or cross-worker relays.
 //!
-//! Code above this module should depend on [`MediaTransport`]. Code below this
-//! module, especially the RTC engine, may deal with worker-local state machines
+//! Code outside this crate should depend on [`MediaTransport`]. Code inside
+//! it, especially the RTC workers, may deal with worker-local state machines
 //! and packet-loop details. Keeping that split explicit prevents room and
 //! signaling code from growing knowledge of the concrete WebRTC
 //! implementation.
+//!
+//! The crate holds no room policy. `o-sfu-core` owns membership, publication
+//! transactions and receiver media selection, then applies its decisions
+//! through [`MediaTransport`]. This crate never depends on `o-sfu-core`.
+//! [`obligation`] and [`sync`] hold the completion guard and lock helpers both
+//! crates use. [`packet_sink_registry`] maps rooms to sinks that receive
+//! forwarded media outside the workers, such as recording.
 //!
 //! # RTC workers
 //!
