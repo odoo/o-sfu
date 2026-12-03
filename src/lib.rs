@@ -72,11 +72,11 @@
 //! connections to media workers. Its decisions do not perform network I/O, so
 //! placement tests need no sockets.
 //!
-//! [`MediaTransport`](core::server::transport::MediaTransport) runs the worker
-//! threads and uses `str0m` for WebRTC. Room policy selects media using
-//! subscriptions, video layout, active speakers and receiver bandwidth. Each
-//! worker forwards incoming media to the selected receivers, shown as fanout
-//! in the diagram.
+//! [`MediaTransport`](core::server::transport::MediaTransport), from the
+//! `o-sfu-transport` crate, runs the worker threads and uses `str0m` for
+//! WebRTC. Room policy selects media using subscriptions, video layout, active
+//! speakers and receiver bandwidth. Each worker forwards incoming media to the
+//! selected receivers, shown as fanout in the diagram.
 //!
 //! Rooms start with one worker. [`config::RoomWorkerPolicy`] can spread new
 //! joins across additional workers in the same process. Participants still
@@ -142,7 +142,8 @@
 //! | --- | --- |
 //! | Configuration and server lifecycle | [`config`], [`Runtime`] and [`run`] |
 //! | Authentication and signaling messages | [`auth`], [`http`] and [`websocket`] |
-//! | Room behavior and media transport | [`o_sfu_core`] |
+//! | Room behavior and session API | [`o_sfu_core`] |
+//! | Media transport and RTC workers | `o-sfu-transport`, through [`core::server::transport`] |
 //! | Session placement and RTP negotiation | [`o_sfu_router`] |
 //! | Client signaling and Odoo bundle compatibility | [`o_sfu_protocol`] |
 //! | Metrics, diagnostics and tracing | [`o_sfu_telemetry`] |

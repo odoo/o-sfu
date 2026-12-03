@@ -20,7 +20,7 @@ changing production behavior.
 
 ```text
 o-sfu/
-|-- crates/core/src/engine/media_transport/rtc/
+|-- crates/transport/src/
 |   |-- codec/
 |   |   |-- vp8.rs                 (production)
 |   |   |-- TESTS/
@@ -37,8 +37,8 @@ o-sfu/
 ```
 
 **Example:** `vp8.rs` links its test and proof modules without containing their
-bodies. `worker/mod.rs` declares the hooks in `TESTS/test_support.rs` that test
-crates reach through the `testing-transport` feature.
+bodies. `worker/mod.rs` declares the hooks in `TESTS/test_support.rs` that
+`o-sfu-core` and test crates reach through the `test-support` feature.
 
 **Avoid**
 
@@ -70,7 +70,7 @@ mod proofs;
 mod tests;
 
 // Unit tests share the support that the feature exposes to other crates.
-#[cfg(any(test, feature = "testing-transport"))]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "TESTS/test_support.rs"]
 mod test_support;
 ```

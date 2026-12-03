@@ -9,7 +9,7 @@ named types for grouped values or ambiguous booleans, reserving tuples for
 small groups with obvious meanings.
 
 For lifecycle work that must finish, pair `#[must_use]` with a private
-[`Obligation<W>`](https://odoo.github.io/o-sfu/o_sfu_core/engine/obligation/index.html)
+[`Obligation<W>`](https://odoo.github.io/o-sfu/o_sfu_transport/obligation/index.html)
 field. The lint alone does not catch named values or execution futures being
 dropped. Completion must run the work and handle required failures. The guard
 reports unfinished drops but does not run cleanup.

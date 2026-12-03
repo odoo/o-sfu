@@ -2,7 +2,7 @@
 
 Keep domain crates independent of runtime, network, browser and transport
 implementations so their rules can be understood without infrastructure.
-Integration belongs in `o-sfu-core` or the root server crate, while shared
+Integration belongs in `o-sfu-transport`, `o-sfu-core` or the root server crate, while shared
 contracts belong in the lowest suitable crate. Reuse must respect this
 dependency direction rather than introducing loops in the dependency graph.
 
@@ -10,7 +10,8 @@ dependency direction rather than introducing loops in the dependency graph.
 > Further reading: **[the dependency inversion principle](https://en.wikipedia.org/wiki/Dependency_inversion_principle)**.
 
 **Example:** `o-sfu-router` depends on `o-sfu-model` and `o-sfu-rfc` while
-`str0m` integration remains in `o-sfu-core`.
+`str0m` integration stays in `o-sfu-transport`. `o-sfu-core` depends on
+`o-sfu-transport` and never the reverse.
 
 **Avoid**
 
