@@ -42,12 +42,14 @@ async fn publication_activity_pauses_and_resumes_committed_source() {
     );
     let state = room.state.read().await;
     let source_id = state
+        .topology
         .published_source_id(&publisher_id, connection_id, &stream_id)
         .expect("publication should remain active while source policy is busy");
     assert!(
         state
             .topology
-            .published_source(source_id)
+            .sources()
+            .source(source_id)
             .expect("publication should remain in the room graph")
             .active
     );

@@ -53,7 +53,7 @@ use crate::{
 };
 
 #[derive(Debug)]
-pub(super) struct RouteGraph {
+pub(in crate::engine) struct RouteGraph {
     entries: BTreeMap<SubscriptionKey, Subscription>,
     by_receiver: BTreeMap<UserId, BTreeSet<SubscriptionKey>>,
     by_source: BTreeMap<PublishedSourceId, BTreeSet<SubscriptionKey>>,
@@ -185,7 +185,8 @@ impl RouteGraph {
             .count()
     }
 
-    pub(super) fn count(&self) -> usize {
+    /// Counts committed consumers, including inactive selections.
+    pub(in crate::engine) fn consumer_count(&self) -> usize {
         self.attached()
             .filter(|(_, current)| current.committed().is_some())
             .count()
@@ -217,7 +218,8 @@ impl RouteGraph {
         }
     }
 
-    pub(super) fn intent(&self, key: &SubscriptionKey) -> SourceSubscriptionIntent {
+    /// Returns merged receiver intent or the default for a missing subscription.
+    pub(in crate::engine) fn intent(&self, key: &SubscriptionKey) -> SourceSubscriptionIntent {
         self.entries
             .get(key)
             .map_or_else(SourceSubscriptionIntent::default, |entry| entry.intent)
@@ -374,6 +376,7 @@ impl RouteGraph {
         }
     }
 
+    /// Returns `None` when the attached source differs from `source_id`.
     pub(super) fn selection(
         &self,
         key: &SubscriptionKey,

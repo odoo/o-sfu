@@ -29,7 +29,7 @@ impl RoomTestApi<'_> {
             label,
             permissions,
             sender,
-            vec![Some(0); self.room.room_worker_policy().max_local_routers()],
+            vec![Some(0); self.room.worker_policy().max_local_routers()],
         )
         .await
     }
@@ -86,7 +86,9 @@ impl RoomTestApi<'_> {
         admission: JoinAdmissionTurn<impl FnOnce() -> o_sfu_router::RouterId>,
         context: RoomEffectContext,
     ) -> Result<TransportSessionKey, RoomJoinError> {
-        let commit = self.room.commit_admission(admission, context).await?;
+        let commit = admission
+            .commit(self.room, context.user_joined_fanout())
+            .await?;
         Ok(self.room.finalize_admission(commit, context).await)
     }
 

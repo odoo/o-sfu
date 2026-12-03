@@ -101,7 +101,8 @@ impl RoomState {
             .is_some_and(|user| user.parsed_client_rtp_capabilities.is_some())
             && let Some(source_active) = self
                 .topology
-                .published_source(target.source_id)
+                .sources()
+                .source(target.source_id)
                 .filter(|source| target.matches_identity(source))
                 .map(|source| source.active)
         {

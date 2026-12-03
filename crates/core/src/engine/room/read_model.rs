@@ -310,7 +310,7 @@ impl Room {
     pub async fn diagnostics_users_capture(&self) -> RoomUsersCapture {
         let state = self.state.read().await;
         RoomUsersCapture {
-            primary_media_worker_id: state.assigned_primary_media_worker_id(),
+            primary_media_worker_id: state.topology.router().primary_worker(),
             users: captured_user_summaries(&state),
         }
     }
@@ -327,7 +327,8 @@ impl Room {
         let session_keys = users.iter().map(|user| user.session_key.clone()).collect();
         let sources = state
             .topology
-            .published_sources()
+            .sources()
+            .iter()
             .map(|source| CapturedSource {
                 active: source.active,
                 descriptor: source.descriptor.clone(),
@@ -361,8 +362,8 @@ fn overview_capture(
     session_keys: Vec<TransportSessionKey>,
 ) -> RoomOverviewCapture {
     RoomOverviewCapture {
-        media_counts: state.media_counts(),
-        primary_media_worker_id: state.assigned_primary_media_worker_id(),
+        media_counts: state.topology.media_counts(),
+        primary_media_worker_id: state.topology.router().primary_worker(),
         recording_state: state.recording_state(),
         session_keys,
     }
@@ -374,7 +375,8 @@ fn captured_user_summaries(state: &RoomState) -> Vec<CapturedUserSummary> {
         .map(|(user_id, connection_id)| CapturedUserSummary {
             publications: state
                 .topology
-                .published_sources()
+                .sources()
+                .iter()
                 .filter(|publication| {
                     publication.descriptor.owner().user_id() == user_id
                         && publication.transport.session_key().connection_id() == connection_id
@@ -429,7 +431,8 @@ fn diagnostics_publications(
 ) -> Vec<DiagnosticsPublication> {
     state
         .topology
-        .published_sources()
+        .sources()
+        .iter()
         .filter(|publication| {
             publication.descriptor.owner().user_id() == user_id
                 && publication.transport.session_key().connection_id() == connection_id

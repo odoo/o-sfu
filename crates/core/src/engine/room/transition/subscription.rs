@@ -35,24 +35,15 @@ impl Room {
             state.set_user_negotiated(user_id, connection_id, capabilities)
         }?;
         if became_ready {
-            self.apply_receiver_readiness(user_id, connection_id, declined_consumers)
+            self.apply_session_refreshed(user_id, connection_id, declined_consumers)
                 .await
         } else {
             Some(())
         }
     }
 
+    /// Returns `None` for a missing, stale or not yet negotiated connection.
     pub(crate) async fn apply_session_refreshed(
-        &self,
-        user_id: &UserId,
-        connection_id: ConnectionId,
-        declined_consumers: &[TransportMediaId],
-    ) -> Option<()> {
-        self.apply_receiver_readiness(user_id, connection_id, declined_consumers)
-            .await
-    }
-
-    async fn apply_receiver_readiness(
         &self,
         user_id: &UserId,
         connection_id: ConnectionId,

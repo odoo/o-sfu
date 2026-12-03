@@ -11,9 +11,8 @@ use o_sfu_transport::TransportSessionKey;
 use tracing::{info, warn};
 
 use super::{
-    BroadcastPayloadError, Room, RoomJoinError, UserOutboundSender,
+    BroadcastPayloadError, Room, UserOutboundSender,
     effects::batch::{RoomEffectContext, RoomEffects},
-    placement::JoinAdmissionTurn,
     state::ConnectionCloseCommit,
 };
 use crate::{ConnectionId, MediaWorkerId, engine::room::state::JoinCommit};
@@ -38,22 +37,6 @@ pub struct JoinUserRequest {
 }
 
 impl Room {
-    /// Commits the admission turn with the room router.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RoomJoinError::RoomFull`] when a new user exceeds capacity.
-    /// Returns [`RoomJoinError::NoUsableWorker`] when no configured worker is usable.
-    /// Returns [`RoomJoinError::RouterState`] when router placement cannot commit.
-    pub(super) async fn commit_admission(
-        &self,
-        admission: JoinAdmissionTurn<impl FnOnce() -> o_sfu_router::RouterId>,
-        context: RoomEffectContext,
-    ) -> Result<JoinCommit, RoomJoinError> {
-        let joined_fanout = context.user_joined_fanout();
-        admission.commit(self, joined_fanout).await
-    }
-
     /// Executes context-enabled [`RoomEffects`] before returning the committed transport key
     pub(super) async fn finalize_admission(
         &self,
@@ -74,15 +57,9 @@ impl Room {
         transport_session_key
     }
 
-    /// Returns `true` only when `connection_id` removed the current room user.
-    pub(crate) async fn remove_user(&self, user_id: &UserId, connection_id: ConnectionId) -> bool {
-        self.remove_user_with_teardown(user_id, connection_id, RoomEffectContext::Runtime)
-            .await
-    }
-
     /// Returns `true` only when `connection_id` was current. A stale committed
     /// placement may still be retired before returning `false`.
-    pub async fn remove_user_with_teardown(
+    pub(super) async fn remove_user(
         &self,
         user_id: &UserId,
         connection_id: ConnectionId,
@@ -184,16 +161,6 @@ impl Room {
         }
     }
 
-    /// Missing users are ignored.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a current room user has no committed router placement.
-    pub(crate) async fn disconnect_users(&self, user_ids: &[UserId]) -> usize {
-        self.disconnect_users_with_teardown(user_ids, RoomEffectContext::Runtime)
-            .await
-    }
-
     /// Removes current sessions in one state commit and ignores missing users.
     ///
     /// Returns the number of sessions actually torn down.
@@ -201,7 +168,7 @@ impl Room {
     /// # Panics
     ///
     /// Panics if a current room user has no committed router placement.
-    pub async fn disconnect_users_with_teardown(
+    pub(super) async fn disconnect_users(
         &self,
         user_ids: &[UserId],
         context: RoomEffectContext,
@@ -226,14 +193,5 @@ impl Room {
             );
         }
         sessions.len()
-    }
-
-    #[cfg(test)]
-    pub(super) async fn user_count(&self) -> usize {
-        self.state.read().await.user_count()
-    }
-
-    pub(super) async fn is_empty(&self) -> bool {
-        self.state.read().await.is_empty()
     }
 }

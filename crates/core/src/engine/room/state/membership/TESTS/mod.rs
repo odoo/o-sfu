@@ -291,7 +291,7 @@ fn leave_removes_consumer_routes_for_departed_session() {
     assert!(outcome.is_some());
     assert_eq!(state.consumer_count(), 0);
     assert_eq!(state.producer_count(), 1);
-    assert!(state.topology.source_descriptor(source_id).is_some());
+    assert!(state.topology.sources().source(source_id).is_some());
     discard_close_commit(outcome.expect("departed consumer should have a close commit"));
 }
 

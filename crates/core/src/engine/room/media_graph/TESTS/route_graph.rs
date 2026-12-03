@@ -212,7 +212,7 @@ fn pending_and_committed_counts_follow_realization_state() {
         101,
         ConsumerSourceSelection::open(true),
     );
-    assert_eq!(graph.count(), 1);
+    assert_eq!(graph.consumer_count(), 1);
     assert!(
         graph
             .current(&committed_key)

@@ -113,11 +113,12 @@ pub(in crate::engine) fn initial_video_admission_rank(
     if kind != MediaKind::Video {
         return VideoAdmissionRank::new(SourceRoutePriority::PinnedOrFeatured, None, source_id);
     }
-    let Some(source) = state.topology.source_descriptor(source_id) else {
+    let Some(source) = state.topology.sources().source(source_id) else {
         return VideoAdmissionRank::new(SourceRoutePriority::HiddenOrOverflow, None, source_id);
     };
     VideoAdmissionRank::new(
-        receiver_video_layout_role(state, receiver, source, &BTreeSet::new()).priority(),
+        receiver_video_layout_role(state, receiver, &source.descriptor, &BTreeSet::new())
+            .priority(),
         None,
         source_id,
     )
@@ -165,7 +166,8 @@ fn layout_preference(
 ) -> Option<VideoLayoutIntent> {
     state
         .topology
-        .subscription_intent(&SubscriptionKey::new(
+        .route_graph()
+        .intent(&SubscriptionKey::new(
             receiver,
             source.owner().user_id(),
             source.stream_id(),

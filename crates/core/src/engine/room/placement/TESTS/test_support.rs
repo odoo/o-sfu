@@ -8,7 +8,12 @@ use crate::engine::room::membership::JoinUserRequest;
 
 impl Room {
     pub(in crate::engine::room) async fn placement_usage_snapshot(&self) -> PlacementSnapshot {
-        self.state.read().await.placement_usage_snapshot()
+        self.state
+            .read()
+            .await
+            .topology
+            .router()
+            .placement_snapshot()
     }
 }
 

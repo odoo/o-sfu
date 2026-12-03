@@ -136,23 +136,6 @@ impl Default for RoomConfig {
     }
 }
 
-pub(super) struct RoomInit {
-    /// runtime-local instance and primary placement for the room
-    pub(super) runtime_context: RoomRuntimeContext,
-    /// validated room policy copied from runtime startup
-    pub(super) runtime_policy: RoomRuntimePolicy,
-    /// compatibility-facing issuer captured at room creation
-    pub(super) issuer: String,
-    /// room key captured from the first create request
-    pub(super) key: SecretSlice<u8>,
-    /// room-level compatibility configuration
-    pub(super) config: RoomConfig,
-    /// process metric catalog used by room observers
-    pub(super) metrics: Arc<RuntimeMetrics>,
-    /// process media transport that applies the room's effects
-    pub(super) media_transport: MediaTransport,
-}
-
 /// Monotonic placement counters assigned by the current process.
 ///
 /// Room instance ids and router ids are allocated under one lock so every
@@ -178,10 +161,7 @@ struct RoomRuntimeAllocator {
 /// the directory before exposing it to other runtime entrypoints.
 #[derive(Debug)]
 pub(crate) struct RoomFactory {
-    /// Runtime-wide room rules cloned into each room.
-    ///
-    /// Keeping the policy here makes every room start from the validated
-    /// boot-time policy while still letting the room own its copy.
+    /// Validated boot-time room rules that each new room copies.
     runtime_policy: RoomRuntimePolicy,
     /// Process metric catalog cloned into each room.
     metrics: Arc<RuntimeMetrics>,
@@ -224,15 +204,15 @@ impl RoomFactory {
         key: SecretSlice<u8>,
         config: &RoomConfig,
     ) -> Arc<Room> {
-        Arc::new(Room::new(RoomInit {
-            runtime_context: self.allocate_runtime_context(),
-            runtime_policy: self.runtime_policy.clone(),
-            issuer: issuer.to_owned(),
+        Arc::new(Room::new(
+            &self.allocate_runtime_context(),
+            &self.runtime_policy,
+            issuer.to_owned(),
             key,
-            config: config.clone(),
-            metrics: Arc::clone(&self.metrics),
-            media_transport: self.media_transport.clone(),
-        }))
+            config.clone(),
+            Arc::clone(&self.metrics),
+            self.media_transport.clone(),
+        ))
     }
 
     /// Reserves runtime-local placement for one new room.
