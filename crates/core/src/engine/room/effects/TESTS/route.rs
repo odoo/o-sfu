@@ -34,8 +34,8 @@ use crate::{
     engine::{
         room::{RoomConfig, RoomManager, UserOutboundSender, media_graph::SubscriptionKey},
         source_model::{
-            ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId, SourceSyncPolicy,
-            UserStreamId, test_support::TestSourceKind,
+            PolicyPauseReason, PublishedSourceId, SourceSyncPolicy, UserStreamId,
+            test_support::TestSourceKind,
         },
     },
 };
@@ -222,7 +222,7 @@ async fn cancelled_final_consumer_setup_diagnoses_unfinished_transport_plan()
 }
 
 #[test]
-fn keyframe_failure_keeps_source_policy_update() -> Result<(), io::Error> {
+fn keyframe_failure_keeps_source_policy_update() {
     let consumer = session_key(1, UserId::Integer(1));
     let source = session_key(2, UserId::Integer(2));
     let route = TransportConsumerRoute::new(
@@ -230,7 +230,7 @@ fn keyframe_failure_keeps_source_policy_update() -> Result<(), io::Error> {
         TransportMediaId::new(1),
         TransportSourceKey::new(source.clone(), TransportMediaId::new(2)),
     );
-    let update = ConsumerPacketSelectionUpdate::route_activity(
+    let update = ConsumerPacketSelectionUpdate::pause(
         SubscriptionKey::new(
             consumer.user_id(),
             source.user_id(),
@@ -238,10 +238,8 @@ fn keyframe_failure_keeps_source_policy_update() -> Result<(), io::Error> {
         ),
         PublishedSourceId::from_raw(1),
         route,
-        ConsumerSourceSelection::open(true),
-        Some(PolicyPauseReason::HiddenTile),
-    )
-    .ok_or_else(|| io::Error::other("policy pause change should create a route update"))?;
+        PolicyPauseReason::HiddenTile,
+    );
     let mut accepted_policy_updates = Vec::new();
     ConsumerRouteFinish::SourcePolicy(update.clone()).finish(
         "room-route-effects",
@@ -249,7 +247,6 @@ fn keyframe_failure_keeps_source_policy_update() -> Result<(), io::Error> {
         &mut accepted_policy_updates,
     );
     assert_eq!(accepted_policy_updates, [update]);
-    Ok(())
 }
 
 #[tokio::test]

@@ -19,7 +19,7 @@ use super::{
     },
     shared::{ActiveUser, RoomState},
 };
-use crate::ConnectionId;
+use crate::{ConnectionId, engine::director::ReceiverAllocation};
 
 #[cfg(test)]
 #[expect(non_snake_case, reason = "test modules map to local TESTS directories")]
@@ -153,7 +153,7 @@ impl RoomState {
             user.reset_presentation();
             user.parsed_client_rtp_capabilities = None;
             user.connection_id = connection_id;
-            user.video_soft_pause_deadline = None;
+            user.allocation = ReceiverAllocation::default();
             return Some(old_sender);
         }
         self.users.insert(
@@ -164,7 +164,7 @@ impl RoomState {
                 server_featured: None,
                 parsed_client_rtp_capabilities: None,
                 connection_id,
-                video_soft_pause_deadline: None,
+                allocation: ReceiverAllocation::default(),
                 sender,
             },
         );

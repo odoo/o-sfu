@@ -1,5 +1,4 @@
-use super::{PolicyPauseReason, ReceiverVideoBudgetDiagnostics, SourceEncodingId};
-use crate::Bitrate;
+use super::SourceEncodingId;
 
 /// Resolved packet-selection command for one consumer/source route.
 ///
@@ -31,85 +30,5 @@ impl SourceSelector {
             Self::Encoding(encoding_id) => Some(encoding_id),
             Self::Open => None,
         }
-    }
-}
-
-/// Receiver-side policy state for one attached publication.
-///
-/// `active` preserves stored subscription intent while `policy_pause_reason`
-/// may withhold delivery without erasing that intent. `selector` is a resolved
-/// room choice that projection maps to a transport packet gate.
-///
-/// `ConsumerSourceSelection` carries no publication or route identity. Async
-/// updates must still match the current `PublishedSourceId` and exact consumer
-/// route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ConsumerSourceSelection {
-    active: bool,
-    selector: SourceSelector,
-    policy_pause_reason: Option<PolicyPauseReason>,
-    budget: ReceiverVideoBudgetDiagnostics,
-}
-
-impl ConsumerSourceSelection {
-    #[must_use]
-    pub const fn open(active: bool) -> Self {
-        Self {
-            active,
-            selector: SourceSelector::Open,
-            policy_pause_reason: None,
-            budget: ReceiverVideoBudgetDiagnostics::new(None, None, 0, Bitrate::zero()),
-        }
-    }
-
-    #[must_use]
-    pub const fn active(self) -> bool {
-        self.active
-    }
-
-    #[must_use]
-    pub const fn selector(self) -> SourceSelector {
-        self.selector
-    }
-
-    #[must_use]
-    pub const fn policy_pause_reason(self) -> Option<PolicyPauseReason> {
-        self.policy_pause_reason
-    }
-
-    #[must_use]
-    pub const fn policy_allows_delivery(self) -> bool {
-        self.policy_pause_reason.is_none()
-    }
-
-    /// Returns whether this receiver selection currently permits packet delivery.
-    ///
-    /// Use this for route-state projections, load accounting and keyframe
-    /// targeting. Source-policy planners should read [`Self::active`] so
-    /// policy-paused routes can be resumed.
-    #[must_use]
-    pub const fn delivery_active(self) -> bool {
-        self.active && self.policy_allows_delivery()
-    }
-
-    #[must_use]
-    pub const fn budget(self) -> ReceiverVideoBudgetDiagnostics {
-        self.budget
-    }
-
-    pub const fn set_active(&mut self, active: bool) {
-        self.active = active;
-    }
-
-    pub const fn set_selector(&mut self, selector: SourceSelector) {
-        self.selector = selector;
-    }
-
-    pub const fn set_policy_pause_reason(&mut self, reason: Option<PolicyPauseReason>) {
-        self.policy_pause_reason = reason;
-    }
-
-    pub const fn set_budget(&mut self, budget: ReceiverVideoBudgetDiagnostics) {
-        self.budget = budget;
     }
 }

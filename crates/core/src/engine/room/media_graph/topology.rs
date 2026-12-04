@@ -21,19 +21,20 @@ use super::{
     PendingConsumerRouteView, PendingConsumerSetup, PublishedSource, ReceiverRouteActivity,
     SubscriptionKey, ValidatedPublish,
     producer::allocate_source_descriptor,
-    route_graph::{CurrentPublication, PendingUpgrade, RouteGraph},
+    route_graph::{Attached, RouteGraph},
     source_index::PublishedSources,
 };
 use crate::{
     ConnectionId, MediaWorkerId, RoomInstanceId,
     engine::{
+        director::{PendingUpgrade, RouteAllocation},
         room::{
             RoomMediaCounts, RoomRuntimeContext, RouterPlacement,
             effects::transport::RoomTransportPlan, outbound::OutboundSender,
         },
         source_model::{
-            ActiveSpeakerSourceRole, ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId,
-            SourceModelError, SourceSubscriptionIntent, UserStreamId,
+            ActiveSpeakerSourceRole, PublishedSourceId, SourceModelError, SourceSubscriptionIntent,
+            UserStreamId,
         },
     },
 };
@@ -245,7 +246,7 @@ impl RoomTopology {
     ) -> impl Iterator<Item = ConsumerRouteView<'_>> {
         self.route_graph
             .attached()
-            .filter_map(|(key, current)| self.consumer_route(key, current))
+            .filter_map(|attached| self.consumer_route(attached))
     }
 
     pub(in crate::engine) fn committed_consumer_routes_for_user(
@@ -254,7 +255,7 @@ impl RoomTopology {
     ) -> impl Iterator<Item = ConsumerRouteView<'_>> {
         self.route_graph
             .attached_for_receiver(user_id)
-            .filter_map(|(key, current)| self.consumer_route(key, current))
+            .filter_map(|attached| self.consumer_route(attached))
     }
 
     pub(super) fn detach_declined_consumers(
@@ -279,12 +280,13 @@ impl RoomTopology {
     ) -> impl Iterator<Item = PendingConsumerRouteView<'_>> {
         self.route_graph
             .attached_for_receiver(user_id)
-            .filter(|(_, current)| current.is_pending())
-            .filter_map(|(_, current)| {
+            .filter(|(_, _, current)| current.is_pending())
+            .filter_map(|(_, intent, current)| {
                 let source = self.sources.source(current.source_id)?;
                 Some(PendingConsumerRouteView {
                     source,
-                    selection: current.selection,
+                    intent,
+                    allocation: current.allocation,
                 })
             })
     }
@@ -295,8 +297,8 @@ impl RoomTopology {
     ) -> BTreeSet<UserId> {
         self.route_graph
             .attached_for_source(source_id)
-            .filter(|(_, current)| current.committed().is_some())
-            .map(|(key, _)| key.receiver.clone())
+            .filter(|(_, _, current)| current.committed().is_some())
+            .map(|(key, _, _)| key.receiver.clone())
             .collect()
     }
 
@@ -308,8 +310,8 @@ impl RoomTopology {
         self.sources
             .ids_for_owner(user_id)
             .flat_map(|source_id| route_graph.attached_for_source(source_id))
-            .filter(|(_, current)| current.committed().is_some())
-            .map(|(key, _)| key.receiver.clone())
+            .filter(|(_, _, current)| current.committed().is_some())
+            .map(|(key, _, _)| key.receiver.clone())
             .collect()
     }
 
@@ -318,8 +320,7 @@ impl RoomTopology {
         &self,
         key: &SubscriptionKey,
     ) -> Option<ConsumerRouteView<'_>> {
-        let (key, current) = self.route_graph.current(key)?;
-        self.consumer_route(key, current)
+        self.consumer_route(self.route_graph.current(key)?)
     }
 
     /// Attaches `source_id` to each eligible receiver lacking a route realization.
@@ -384,19 +385,19 @@ impl RoomTopology {
             .collect()
     }
 
-    /// Updates selection while subscription, source and exact route still match.
+    /// Updates the allocation while subscription, source and exact route still match.
     ///
     /// Returns `false` when async transport work refers to a displaced route.
-    pub fn update_consumer_source_selection(
+    pub(in crate::engine) fn update_consumer_allocation(
         &mut self,
         key: &SubscriptionKey,
         source_id: PublishedSourceId,
         route: &TransportConsumerRoute,
-        update: impl FnOnce(&mut ConsumerSourceSelection),
+        update: impl FnOnce(&mut RouteAllocation),
     ) -> bool {
         let updated = self
             .route_graph
-            .update_selection(key, source_id, route, update);
+            .update_allocation(key, source_id, route, update);
         if updated {
             self.invalidate_video_allocation();
         }
@@ -450,17 +451,17 @@ impl RoomTopology {
 
     fn consumer_route<'a>(
         &'a self,
-        key: &'a SubscriptionKey,
-        current: &'a CurrentPublication,
+        (key, intent, current): Attached<'a>,
     ) -> Option<ConsumerRouteView<'a>> {
         let committed = current.committed()?;
         let source = self.sources.source(current.source_id)?;
         Some(ConsumerRouteView {
             key,
             route: &committed.route,
-            pending_upgrade: committed.pending_upgrade.as_ref(),
+            pending_upgrade: committed.pending_upgrade,
             source,
-            selection: current.selection,
+            intent,
+            allocation: current.allocation,
         })
     }
 
@@ -608,7 +609,7 @@ impl RoomTopology {
     pub(super) fn commit_consumer_setup(
         &mut self,
         setup: DeclaredConsumerSetup,
-        selection: ConsumerSourceSelection,
+        allocation: RouteAllocation,
     ) -> Result<CommittedConsumerSetup, TransportConsumerRoute> {
         let DeclaredConsumerSetup {
             pending:
@@ -620,11 +621,11 @@ impl RoomTopology {
                 },
             route,
         } = setup;
-        let active = selection.delivery_active();
+        let active = allocation.delivers(self.route_graph.intent(&target.subscription_key()));
         let declared_active = reservation.declared_activity().is_active();
         if !self
             .route_graph
-            .commit(reservation, route.clone(), selection)
+            .commit(reservation, route.clone(), allocation)
         {
             return Err(route);
         }
@@ -641,14 +642,14 @@ impl RoomTopology {
     pub(super) fn reserve_consumer_setup(
         &mut self,
         target: ConsumerSetupTarget,
-        selection: ConsumerSourceSelection,
+        allocation: RouteAllocation,
         sender: OutboundSender,
         rtp: RouterRtpParameters,
     ) -> Option<PendingConsumerSetup> {
         let reservation = self.route_graph.reserve_consumer_setup(
             target.subscription_key(),
             target.source_id,
-            selection,
+            allocation,
         )?;
         Some(PendingConsumerSetup {
             target,
@@ -689,35 +690,28 @@ impl RoomTopology {
         let Some(active) = intent.active() else {
             return commit;
         };
-        let Some(source_id) = self
+        let Some(source) = self
             .sources
             .id_for_owner_stream(&key.publisher, &key.stream)
+            .and_then(|source_id| self.sources.source(source_id))
         else {
             return commit;
         };
-        // Deafening pauses audio delivery without replacing explicit receiver intent.
-        let policy_pause_reason = (active
-            && receiver_deafened
-            && self
-                .sources
-                .source(source_id)
-                .is_some_and(|source| source.descriptor.media_kind() == MediaKind::Audio))
-        .then_some(PolicyPauseReason::ReceiverDeafened);
-        if !self.route_graph.set_activity(
+        let Some(allocation) = self.route_graph.attached_allocation_mut(
             key,
-            source_id,
+            source.descriptor.source_id(),
             connection_id,
-            active,
-            policy_pause_reason,
-        ) {
+        ) else {
             return commit;
+        };
+        // Deafening pauses audio delivery without replacing explicit receiver intent.
+        if active && receiver_deafened && source.descriptor.media_kind() == MediaKind::Audio {
+            allocation.pause_for_deaf_receiver();
         }
         commit.update = self
             .committed_consumer_route_for_key(key)
             .filter(|route| route.route.consumer_session_key().connection_id() == connection_id)
-            .map(|route| {
-                ReceiverRouteActivity::new(route.target(), route.selection.delivery_active())
-            });
+            .map(|route| ReceiverRouteActivity::new(route.target(), route.delivery_active()));
         commit
     }
 }

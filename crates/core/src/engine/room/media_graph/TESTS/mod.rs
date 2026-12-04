@@ -33,15 +33,15 @@ use super::{
 use crate::{
     Bitrate, ConnectionId, MediaWorkerId, RoomInstanceId, RoomMediaLimits, VideoAdaptationTuning,
     engine::{
+        director::RouteAllocation,
         room::{
             RoomAdmissionPolicy, RoomRuntimeContext, RouterPlacement, UserOutboundSender,
             state::{ConnectionCloseCommit, RoomState},
             test_support::ConsumerRouteState,
         },
         source_model::{
-            ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId,
-            SourceEncodingDescriptor, SourceSubscriptionIntent, UploadLayerPolicyRole,
-            UserStreamId,
+            PolicyPauseReason, PublishedSourceId, SourceEncodingDescriptor,
+            SourceSubscriptionIntent, UploadLayerPolicyRole, UserStreamId,
             test_support::{
                 TestSourceKind, TestSubscriptionStates, source_kind_for_stream_id,
                 source_publish_intent_for_source, stream_id_for_source,
@@ -466,8 +466,19 @@ fn stored_intent_attaches_before_readiness_then_reserves_setup() {
     assert_eq!(
         state
             .topology
-            .source_selection_for_test(&receiver, source_id),
-        Some(ConsumerSourceSelection::open(false))
+            .source_allocation_for_test(&receiver, source_id),
+        Some(RouteAllocation::default())
+    );
+    assert!(
+        !state
+            .topology
+            .route_graph()
+            .intent(&SubscriptionKey::new(
+                &receiver,
+                &publisher,
+                intent.stream_id()
+            ))
+            .is_active()
     );
     assert_eq!(
         state.set_user_negotiated(
@@ -524,9 +535,9 @@ fn missing_consumer_setup_applies_video_cap_before_transport() {
     assert_eq!(
         state
             .topology
-            .source_selection_for_test(&receiver, scalable)
-            .expect("pending route should retain its policy selection")
-            .policy_pause_reason(),
+            .source_allocation_for_test(&receiver, scalable)
+            .expect("pending route should retain its allocation")
+            .pause_reason(),
         Some(PolicyPauseReason::VideoDownloadLimit)
     );
 }

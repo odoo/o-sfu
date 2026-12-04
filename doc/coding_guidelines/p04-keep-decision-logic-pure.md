@@ -15,9 +15,9 @@ covers the boundary for applying effects.
 > [!NOTE]
 > Further reading: **[pure functions](https://en.wikipedia.org/wiki/Pure_function)** and **[referential transparency](https://en.wikipedia.org/wiki/Referential_transparency)**.
 
-**Example:** `SourcePolicyTransaction::plan` derives room state updates and
-transport effects from snapshots. `SourcePolicyTransaction::commit` applies
-those effects after planning.
+**Example:** Director's `planner::plan` derives allocations and wakeups from
+captured facts and the time. `SourcePolicyTransaction::commit` applies them
+after transport accepts their controls.
 
 **Avoid**
 

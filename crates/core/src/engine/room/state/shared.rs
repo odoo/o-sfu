@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
-    time::Instant,
 };
 
 use o_sfu_model::{PeerSnapshot, RecordingState, UserId, UserInfo};
@@ -15,7 +14,8 @@ use super::super::{
     transition::StagedPublishes,
 };
 use crate::{
-    ConnectionId, RoomMediaLimits, VideoAdaptationTuning, engine::source_model::UserStreamId,
+    ConnectionId, RoomMediaLimits, VideoAdaptationTuning,
+    engine::{director::ReceiverAllocation, source_model::UserStreamId},
 };
 
 #[derive(Debug)]
@@ -39,8 +39,8 @@ pub struct ActiveUser {
     pub(super) server_featured: Option<bool>,
     pub parsed_client_rtp_capabilities: Option<RouterRtpCapabilities>,
     pub connection_id: ConnectionId,
-    /// Continuous receiver pressure survives victim changes within this connection.
-    pub(in crate::engine) video_soft_pause_deadline: Option<Instant>,
+    /// Director's last committed receiver decision for this connection.
+    pub(in crate::engine) allocation: ReceiverAllocation,
     pub sender: OutboundSender,
 }
 

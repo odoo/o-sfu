@@ -6,8 +6,9 @@ use o_sfu_transport::{
     SourceActivityRevision, TransportConsumerRoute, TransportMediaId, TransportSourceKey,
 };
 
-use crate::engine::source_model::{
-    ConsumerSourceSelection, PublishedSourceDescriptor, UserStreamId,
+use crate::engine::{
+    director::{PendingUpgrade, RouteAllocation},
+    source_model::{PublishedSourceDescriptor, SourceSubscriptionIntent, UserStreamId},
 };
 
 mod consumer_setup;
@@ -21,7 +22,6 @@ mod topology;
 #[expect(non_snake_case, reason = "test modules map to local TESTS directories")]
 mod TESTS;
 
-pub(in crate::engine) use self::route_graph::PendingUpgrade;
 pub(super) use self::{
     consumer_setup::{
         CommittedConsumerSetup, ConsumerSetupOrigin, ConsumerSetupOutcome, ConsumerSetupTarget,
@@ -68,13 +68,17 @@ pub(in crate::engine) struct PublishedSource {
 pub(in crate::engine) struct ConsumerRouteView<'a> {
     pub key: &'a SubscriptionKey,
     pub route: &'a TransportConsumerRoute,
-    /// Borrow holds so policy snapshots do not copy deadlines for every route.
-    pub pending_upgrade: Option<&'a PendingUpgrade>,
+    pub pending_upgrade: Option<PendingUpgrade>,
     pub source: &'a PublishedSource,
-    pub selection: ConsumerSourceSelection,
+    pub intent: SourceSubscriptionIntent,
+    pub allocation: RouteAllocation,
 }
 
 impl ConsumerRouteView<'_> {
+    pub const fn delivery_active(&self) -> bool {
+        self.allocation.delivers(self.intent)
+    }
+
     pub fn target(&self) -> ConsumerRouteTarget {
         ConsumerRouteTarget::new(
             self.route.clone(),
@@ -87,7 +91,14 @@ impl ConsumerRouteView<'_> {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PendingConsumerRouteView<'a> {
     pub source: &'a PublishedSource,
-    pub selection: ConsumerSourceSelection,
+    pub intent: SourceSubscriptionIntent,
+    pub allocation: RouteAllocation,
+}
+
+impl PendingConsumerRouteView<'_> {
+    pub const fn delivery_active(&self) -> bool {
+        self.allocation.delivers(self.intent)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
