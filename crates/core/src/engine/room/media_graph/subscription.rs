@@ -6,18 +6,15 @@ use o_sfu_transport::{TransportMediaId, TransportTeardown};
 
 use super::{
     super::state::{ActiveUser, RoomState},
-    ConsumerRouteTarget, SubscriptionKey,
+    ConsumerRouteTarget, ConsumerRouteView, PendingConsumerRouteView, SubscriptionKey,
     consumer_setup::{ConsumerSetupOrigin, ConsumerSetupTarget, PendingConsumerSetup},
 };
 use crate::{
     ConnectionId,
     engine::{
-        director,
+        director::{self, RouteAllocation},
         room::outbound::{OutboundSender, RemoteTrackSnapshot},
-        source_model::{
-            ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId,
-            SourceSubscriptionIntent, UserStreamId,
-        },
+        source_model::{PublishedSourceId, SourceSubscriptionIntent, UserStreamId},
     },
 };
 
@@ -218,67 +215,34 @@ impl RoomState {
         if !target.matches_identity(source) {
             return None;
         }
-        let selection = self.setup_selection(&target, source.active);
+        let allocation = self.setup_allocation(&target, source.active);
         let rtp = negotiate_consumer_rtp_parameters(&source.rtp, client_caps).ok()?;
         self.topology
-            .reserve_consumer_setup(target, selection, sender, rtp)
+            .reserve_consumer_setup(target, allocation, sender, rtp)
     }
 
-    pub(super) fn setup_selection(
+    pub(super) fn setup_allocation(
         &self,
         target: &ConsumerSetupTarget,
         source_active: bool,
-    ) -> ConsumerSourceSelection {
+    ) -> RouteAllocation {
         let key = target.subscription_key();
-        let selection = self
-            .topology
-            .route_graph()
-            .selection(&key, target.source_id)
-            .unwrap_or_else(|| {
-                ConsumerSourceSelection::open(
-                    self.topology
-                        .route_graph()
-                        .intent(&key)
-                        .active()
-                        .unwrap_or(true),
-                )
-            });
-        let selection = self.apply_initial_video_download_cap(target, source_active, selection);
-        self.apply_initial_receiver_deafened(target, selection)
-    }
-
-    fn apply_initial_receiver_deafened(
-        &self,
-        target: &ConsumerSetupTarget,
-        mut selection: ConsumerSourceSelection,
-    ) -> ConsumerSourceSelection {
-        if target.kind == RouterMediaKind::Audio
-            && selection.delivery_active()
-            && self
-                .user_for_connection(target.session.user_id(), target.session.connection_id())
-                .is_some_and(ActiveUser::is_deaf)
-        {
-            selection.set_policy_pause_reason(Some(PolicyPauseReason::ReceiverDeafened));
+        let route_graph = self.topology.route_graph();
+        let allocation = route_graph
+            .allocation(&key, target.source_id)
+            .unwrap_or_default();
+        if !route_graph.intent(&key).is_active() {
+            return allocation;
         }
-        selection
-    }
-
-    fn apply_initial_video_download_cap(
-        &self,
-        target: &ConsumerSetupTarget,
-        source_active: bool,
-        mut selection: ConsumerSourceSelection,
-    ) -> ConsumerSourceSelection {
-        if target.kind != RouterMediaKind::Video
-            || !source_active
-            || !selection.delivery_active()
-            || self.active_video_count(target.session.user_id())
-                < self.media_limits.max_video_downloads_per_receiver()
-        {
-            return selection;
-        }
-        selection.set_policy_pause_reason(Some(PolicyPauseReason::VideoDownloadLimit));
-        selection
+        let receiver = target.session.user_id();
+        let receiver_deaf = self
+            .user_for_connection(receiver, target.session.connection_id())
+            .is_some_and(ActiveUser::is_deaf);
+        let video_download_limit_reached = target.kind == RouterMediaKind::Video
+            && source_active
+            && self.active_video_count(receiver)
+                >= self.media_limits.max_video_downloads_per_receiver();
+        allocation.admit_setup(target.kind, receiver_deaf, video_download_limit_reached)
     }
 
     fn active_video_count(&self, consumer_user_id: &UserId) -> usize {
@@ -287,7 +251,7 @@ impl RoomState {
             .committed_consumer_routes_for_user(consumer_user_id)
             .filter(|route| route.source.descriptor.media_kind() == RouterMediaKind::Video)
             .filter(|route| route.source.active)
-            .filter(|route| route.selection.delivery_active())
+            .filter(ConsumerRouteView::delivery_active)
             .count();
         // Delivery-active reservations already claim download capacity. Counting
         // them prevents concurrent setup from oversubscribing the receiver cap.
@@ -296,7 +260,7 @@ impl RoomState {
             .pending_consumer_routes_for_user(consumer_user_id)
             .filter(|route| route.source.descriptor.media_kind() == RouterMediaKind::Video)
             .filter(|route| route.source.active)
-            .filter(|route| route.selection.delivery_active())
+            .filter(PendingConsumerRouteView::delivery_active)
             .count();
         committed + pending
     }

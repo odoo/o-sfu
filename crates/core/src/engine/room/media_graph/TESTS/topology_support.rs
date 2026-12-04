@@ -1,16 +1,16 @@
 use o_sfu_model::UserId;
 
 use super::{super::SubscriptionKey, RoomTopology};
-use crate::engine::source_model::{ConsumerSourceSelection, PublishedSourceId};
+use crate::engine::{director::RouteAllocation, source_model::PublishedSourceId};
 
 impl RoomTopology {
-    pub(in crate::engine::room) fn source_selection_for_test(
+    pub(in crate::engine::room) fn source_allocation_for_test(
         &self,
         receiver: &UserId,
         source_id: PublishedSourceId,
-    ) -> Option<ConsumerSourceSelection> {
+    ) -> Option<RouteAllocation> {
         let source = self.sources.source(source_id)?;
-        self.route_graph.selection(
+        self.route_graph.allocation(
             &SubscriptionKey::new(
                 receiver,
                 source.descriptor.owner().user_id(),

@@ -118,6 +118,12 @@ impl SourceSubscriptionIntent {
         self.active
     }
 
+    /// Receivers get a stream until they deactivate it.
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self.active, Some(false))
+    }
+
     #[must_use]
     pub const fn layout(self) -> Option<VideoLayoutIntent> {
         self.layout

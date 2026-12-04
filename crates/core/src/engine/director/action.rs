@@ -1,3 +1,6 @@
+//! Records turn execution derives from a plan. Each carries the room identity
+//! that its commit checks again after the transport await.
+
 use std::time::Instant;
 
 use o_sfu_model::UserId;
@@ -5,65 +8,63 @@ use o_sfu_transport::{
     ConsumerActivity, ConsumerRouteControl, SourcePacketGate, TransportConsumerRoute,
 };
 
+use super::{
+    allocation::{
+        PendingUpgrade, ReceiverAllocation, ReceiverVideoBudgetDiagnostics, RouteAllocation,
+    },
+    planner::{BudgetBitrate, RoutePlan, VideoRouteTransition},
+};
 use crate::{
     Bitrate, ConnectionId,
     engine::{
-        room::{PendingUpgrade, SubscriptionKey},
-        source_model::{
-            ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId,
-            ReceiverVideoBudgetDiagnostics, SourceSelector,
-        },
+        room::{ConsumerRouteView, SubscriptionKey},
+        source_model::{PublishedSourceDescriptor, PublishedSourceId, SourceSelector},
     },
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum VideoRouteTransition {
-    Degraded,
-    Paused { reason: PolicyPauseReason },
-    Resumed { cleared_reason: PolicyPauseReason },
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct VideoRouteAllocationState {
-    pub(super) selector: SourceSelector,
-    pub(super) policy_pause_reason: Option<PolicyPauseReason>,
-    pub(super) selected_bitrate: Bitrate,
-}
-
-impl VideoRouteAllocationState {
-    pub(super) fn matches_selection(self, selection: ConsumerSourceSelection) -> bool {
-        self.selector == selection.selector()
-            && self.policy_pause_reason == selection.policy_pause_reason()
-    }
-}
-
+/// Budgeted video consumer of a receiver whose controls changed. Partial
+/// transport acceptance reconciles the receiver budget from these.
 #[derive(Debug)]
 pub(super) struct VideoRouteAllocation {
     pub(super) key: SubscriptionKey,
     pub(super) source_id: PublishedSourceId,
     pub(super) route: TransportConsumerRoute,
     pub(super) interrupts_upgrade: bool,
-    pub(super) captured: VideoRouteAllocationState,
-    pub(super) planned: VideoRouteAllocationState,
+    pub(super) captured: RouteAllocation,
+    pub(super) planned: RouteAllocation,
+    pub(super) bitrate: BudgetBitrate,
 }
 
+impl VideoRouteAllocation {
+    pub(super) fn new(
+        view: &ConsumerRouteView<'_>,
+        plan: &RoutePlan,
+        bitrate: BudgetBitrate,
+    ) -> Self {
+        Self {
+            key: view.key.clone(),
+            source_id: view.source.descriptor.source_id(),
+            route: view.route.clone(),
+            interrupts_upgrade: plan.interrupts_upgrade,
+            captured: view.allocation,
+            planned: plan.allocation,
+            bitrate,
+        }
+    }
+}
+
+/// Receiver allocation a turn commits once its controls settle.
 #[derive(Debug)]
-pub(super) struct ReceiverVideoBudgetPlan {
+pub(super) struct ReceiverUpdate {
     pub(super) receiver: UserId,
-    pub(super) planned_budget: ReceiverVideoBudgetDiagnostics,
-    /// Ordered by [`SubscriptionKey`] for linear reconciliation after transport work.
-    pub(super) routes: Vec<VideoRouteAllocation>,
-}
-
-/// Receiver timing captured before transport work, including cancellation.
-#[derive(Debug)]
-pub(super) struct ReceiverPolicyTiming {
-    pub receiver: UserId,
-    pub connection_id: ConnectionId,
-    pub soft_pause_deadline: Option<Instant>,
-    pub next_deadline: Option<Instant>,
+    pub(super) connection_id: ConnectionId,
+    pub(super) allocation: ReceiverAllocation,
+    pub(super) next_deadline: Option<Instant>,
     /// Existing eligible wakeups survive rejection of an unrelated control.
-    pub retained_deadline: Option<Instant>,
+    pub(super) retained_deadline: Option<Instant>,
+    /// Ordered by [`SubscriptionKey`] for linear reconciliation. Empty unless
+    /// a control of one of the receiver's budgeted consumers changed.
+    pub(super) budget_routes: Vec<VideoRouteAllocation>,
 }
 
 /// Only changed upgrade state requires validation and a topology write.
@@ -78,9 +79,9 @@ pub(in crate::engine) struct ConsumerPacketSelectionUpdate {
     pub(super) key: SubscriptionKey,
     pub(super) source_id: PublishedSourceId,
     pub(in crate::engine) route: TransportConsumerRoute,
-    pub(super) selector: SourceSelector,
-    pub(super) policy_pause_reason: Option<PolicyPauseReason>,
-    pub(super) planned_budget: ReceiverVideoBudgetDiagnostics,
+    pub(super) allocation: RouteAllocation,
+    /// Planned budget of the receiver, reported with a transition.
+    pub(super) budget: ReceiverVideoBudgetDiagnostics,
     pub(super) transition: Option<VideoRouteTransition>,
     pub(super) selected_estimated_bitrate: Option<Bitrate>,
     pub(super) upgrade: UpgradeChange,
@@ -91,27 +92,38 @@ pub(in crate::engine) struct ConsumerPacketSelectionUpdate {
 }
 
 impl ConsumerPacketSelectionUpdate {
-    pub(in crate::engine) fn route_activity(
-        key: SubscriptionKey,
-        source_id: PublishedSourceId,
-        route: TransportConsumerRoute,
-        current_selection: ConsumerSourceSelection,
-        policy_pause_reason: Option<PolicyPauseReason>,
+    /// Returns `None` when the planned encoding has no negotiated RID.
+    pub(super) fn new(
+        view: &ConsumerRouteView<'_>,
+        plan: &RoutePlan,
+        budget: ReceiverVideoBudgetDiagnostics,
     ) -> Option<Self> {
-        (policy_pause_reason != current_selection.policy_pause_reason()).then(|| Self {
-            key,
-            source_id,
-            route,
-            selector: current_selection.selector(),
-            policy_pause_reason,
-            planned_budget: current_selection.budget(),
-            transition: None,
-            selected_estimated_bitrate: None,
-            upgrade: UpgradeChange::Unchanged,
-            interrupts_upgrade: false,
-            packet_gate: None,
-            route_activity_changed: true,
-            request_keyframe: false,
+        let captured = view.allocation;
+        let packet_gate = if plan.allocation.selector() == captured.selector() {
+            None
+        } else {
+            Some(packet_gate(
+                &view.source.descriptor,
+                plan.allocation.selector(),
+            )?)
+        };
+        Some(Self {
+            key: view.key.clone(),
+            source_id: view.source.descriptor.source_id(),
+            route: view.route.clone(),
+            allocation: plan.allocation,
+            budget,
+            transition: plan.transition,
+            selected_estimated_bitrate: plan.selected_estimated_bitrate,
+            upgrade: if plan.pending_upgrade == view.pending_upgrade {
+                UpgradeChange::Unchanged
+            } else {
+                UpgradeChange::Set(plan.pending_upgrade)
+            },
+            interrupts_upgrade: plan.interrupts_upgrade,
+            packet_gate,
+            route_activity_changed: plan.allocation.pause_reason() != captured.pause_reason(),
+            request_keyframe: plan.request_keyframe,
         })
     }
 
@@ -132,7 +144,7 @@ impl ConsumerPacketSelectionUpdate {
     }
 
     pub(in crate::engine) const fn route_active(&self) -> bool {
-        self.policy_pause_reason.is_none()
+        self.allocation.allows_delivery()
     }
 }
 
@@ -141,4 +153,22 @@ pub(super) struct FeaturedUserUpdate {
     pub(super) user_id: UserId,
     pub(super) connection_id: ConnectionId,
     pub(super) featured: Option<bool>,
+}
+
+/// Projects a selector into a source-worker packet gate.
+///
+/// Returns `None` when the selected encoding is unknown or has no negotiated RID.
+fn packet_gate(
+    source: &PublishedSourceDescriptor,
+    selector: SourceSelector,
+) -> Option<SourcePacketGate> {
+    match selector {
+        SourceSelector::Open => Some(SourcePacketGate::Open),
+        SourceSelector::Encoding(encoding_id) => {
+            // Never fall back to `Open`: it would forward every encoding while
+            // room state records one selected encoding.
+            let rid = source.encoding(encoding_id)?.rid()?;
+            Some(SourcePacketGate::Rid(rid.as_str().to_owned()))
+        }
+    }
 }

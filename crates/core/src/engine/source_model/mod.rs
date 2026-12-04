@@ -25,7 +25,6 @@
 //! encodings that result from the answer.
 
 mod descriptor;
-mod diagnostics;
 mod ids;
 mod intent;
 mod policy;
@@ -35,7 +34,6 @@ pub use descriptor::{
     PublishedSourceDescriptor, PublishedSourceDescriptorParts, SourceEncodingDescriptor,
     SourceEncodingDescriptorParts, SourceModelError,
 };
-pub use diagnostics::ReceiverVideoBudgetDiagnostics;
 pub use ids::{PublishedSourceId, PublishedSourceOwner, SourceEncodingId, UserStreamId};
 pub use intent::{SourceDeactivateIntent, SourcePublishIntent, SourceSubscriptionIntent};
 pub use o_sfu_transport::SourceSyncPolicy;
@@ -44,7 +42,7 @@ pub use policy::{
     SourceAdaptationPolicy, SourceLayoutPolicy, SourcePolicy, SourceRoomPolicySelector,
     SourceRoutePriority, UploadLayerPolicyRole,
 };
-pub use selection::{ConsumerSourceSelection, SourceSelector};
+pub use selection::SourceSelector;
 
 #[cfg(any(test, feature = "testing-transport"))]
 #[path = "TESTS/test_support.rs"]

@@ -84,7 +84,7 @@ impl RoomState {
         let Some(route) = self.topology.committed_consumer_route_for_key(&key) else {
             return Some(ConsumerRouteState::Absent);
         };
-        let route_active = route.source.active && route.selection.delivery_active();
+        let route_active = route.source.active && route.delivery_active();
         Some(if route_active {
             ConsumerRouteState::Active
         } else {

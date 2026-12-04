@@ -29,16 +29,16 @@ use o_sfu_transport::{
     TransportSourceDiagnosticsSnapshot, TransportSourceKey,
 };
 
-use super::{Room, RoomMediaCounts, media_graph::PendingUpgrade, state::RoomState};
+use super::{Room, RoomMediaCounts, state::RoomState};
 use crate::{
     Bitrate, ConnectionId, MediaWorkerId,
     engine::{
-        director,
+        director::{self, PendingUpgrade, ReceiverVideoBudgetDiagnostics, RouteAllocation},
         observability::diagnostics_transport_health,
         source_model::{
-            ConsumerSourceSelection, PolicyPauseReason, PublishedSourceDescriptor,
-            SourceEncodingDescriptor, SourceEncodingId, SourceRoomPolicySelector,
-            SourceRoutePriority, SourceSelector, UserStreamId,
+            PolicyPauseReason, PublishedSourceDescriptor, SourceEncodingDescriptor,
+            SourceEncodingId, SourceRoomPolicySelector, SourceRoutePriority, SourceSelector,
+            UserStreamId,
         },
     },
 };
@@ -417,7 +417,8 @@ fn captured_user(
         subscriptions: diagnostics_subscriptions(state, &user_id, connection_id, now),
         video_soft_pause_remaining_ms: state
             .user_for_connection(&user_id, connection_id)?
-            .video_soft_pause_deadline
+            .allocation
+            .soft_pause_deadline()
             .map(|deadline| duration_millis(deadline.saturating_duration_since(now))),
         user_info: state.user_info_snapshot(&user_id)?.1,
         user_id,
@@ -460,8 +461,14 @@ fn diagnostics_subscriptions(
     connection_id: ConnectionId,
     now: Instant,
 ) -> Vec<DiagnosticsSubscription> {
+    // Every subscription reports its receiver's budget.
+    let budget = state
+        .user_for_connection(user_id, connection_id)
+        .map(|user| user.allocation.budget())
+        .unwrap_or_default();
     let project = |source: &PublishedSourceDescriptor,
-                   route_selection: ConsumerSourceSelection,
+                   active: bool,
+                   allocation: RouteAllocation,
                    pending_upgrade: Option<PendingUpgrade>,
                    consumer_media: Option<TransportMediaId>,
                    source_media: TransportMediaId,
@@ -472,7 +479,7 @@ fn diagnostics_subscriptions(
             layout_priority: layout.map(|role| role.priority().into()),
             layout_role: layout.map(Into::into),
             producer_user_id: source.owner().user_id().clone(),
-            selection: selection(source, route_selection, pending_upgrade, now),
+            selection: selection(source, active, allocation, budget, pending_upgrade, now),
             source_id: source.source_id().as_u64(),
             source_transport_media_id: Some(source_media.as_u64()),
             state: route_state,
@@ -485,15 +492,16 @@ fn diagnostics_subscriptions(
         .filter(|route| route.route.consumer_session_key().connection_id() == connection_id)
         .map(|route| {
             let source = &route.source.descriptor;
-            let route_state = if route.source.active && route.selection.delivery_active() {
+            let route_state = if route.source.active && route.delivery_active() {
                 DiagnosticsRouteState::Active
             } else {
                 DiagnosticsRouteState::Inactive
             };
             project(
                 source,
-                route.selection,
-                route.pending_upgrade.copied(),
+                route.intent.is_active(),
+                route.allocation,
+                route.pending_upgrade,
                 Some(route.route.consumer_transport_media_id()),
                 route.route.source_transport_media_id(),
                 route_state,
@@ -508,7 +516,8 @@ fn diagnostics_subscriptions(
                 let source = &route.source.descriptor;
                 project(
                     source,
-                    route.selection,
+                    route.intent.is_active(),
+                    route.allocation,
                     None,
                     None,
                     route.source.transport.transport_media_id(),
@@ -716,14 +725,15 @@ fn rid_activity<'a>(
 
 fn selection(
     source: &PublishedSourceDescriptor,
-    selection: ConsumerSourceSelection,
+    active: bool,
+    allocation: RouteAllocation,
+    budget: ReceiverVideoBudgetDiagnostics,
     pending_upgrade: Option<PendingUpgrade>,
     now: Instant,
 ) -> DiagnosticsSourceSelection {
-    let selected_encoding_id = selection.selector().selected_encoding();
-    let budget = selection.budget();
+    let selected_encoding_id = allocation.selector().selected_encoding();
     let selected_encoding = selected_encoding_id.and_then(|id| source.encoding(id));
-    let (selector, selection_reason) = match selection.selector() {
+    let (selector, selection_reason) = match allocation.selector() {
         SourceSelector::Open => (
             DiagnosticsSourceSelector::Open,
             DiagnosticsSourceSelectionReason::Open,
@@ -734,23 +744,23 @@ fn selection(
         ),
     };
     DiagnosticsSourceSelection {
-        active: selection.active(),
+        active,
         active_video_route_count: budget.active_video_route_count(),
         latest_receiver_bandwidth_estimate_bps: budget
             .latest_receiver_bandwidth()
             .map(Bitrate::as_bps),
-        policy_allows_delivery: selection.policy_allows_delivery(),
-        policy_pause_reason: selection.policy_pause_reason().map(Into::into),
+        policy_allows_delivery: allocation.allows_delivery(),
+        policy_pause_reason: allocation.pause_reason().map(Into::into),
         pending_upgrade: pending_upgrade.map(|pending| DiagnosticsPendingUpgrade {
-            selector: match pending.selector {
+            selector: match pending.selector() {
                 SourceSelector::Open => DiagnosticsSourceSelector::Open,
                 SourceSelector::Encoding(_) => DiagnosticsSourceSelector::Encoding,
             },
             encoding_id: pending
-                .selector
+                .selector()
                 .selected_encoding()
                 .map(SourceEncodingId::as_u64),
-            remaining_ms: duration_millis(pending.deadline.saturating_duration_since(now)),
+            remaining_ms: duration_millis(pending.deadline().saturating_duration_since(now)),
         }),
         selection_reason,
         selector,

@@ -108,9 +108,13 @@ impl RoomState {
         {
             // Transport declaration ran without the room lock. Recompute from
             // current intent and policy before committing the pending route.
-            let selection = self.setup_selection(target, source_active);
-            let delivery_active = selection.delivery_active();
-            match self.topology.commit_consumer_setup(setup, selection) {
+            let allocation = self.setup_allocation(target, source_active);
+            let delivery_active = allocation.delivers(
+                self.topology
+                    .route_graph()
+                    .intent(&target.subscription_key()),
+            );
+            match self.topology.commit_consumer_setup(setup, allocation) {
                 Ok(commit) => {
                     let track_snapshot =
                         self.remote_track_snapshot_for_user(commit.target.session.user_id(), true);

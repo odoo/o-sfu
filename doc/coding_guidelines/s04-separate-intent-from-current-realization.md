@@ -34,7 +34,7 @@ struct Subscription {
 
 struct CurrentPublication {
     source_id: PublishedSourceId,
-    selection: ConsumerSourceSelection,
+    allocation: RouteAllocation,
     realization: ConsumerRealization,
 }
 

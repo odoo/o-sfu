@@ -55,7 +55,7 @@ pub(crate) use transition::{DeactivateIntentOutcome, PublishIntentOutcome};
 pub(in crate::engine) use self::{
     effects::transport::RoomRouteEffects,
     instance::SourcePolicyGuard,
-    media_graph::{ConsumerRouteView, PendingUpgrade, SubscriptionKey},
+    media_graph::{ConsumerRouteView, SubscriptionKey},
     outbound::MessageFanout,
     state::{ActiveUser, RoomState},
 };

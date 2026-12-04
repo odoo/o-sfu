@@ -8,34 +8,44 @@
 //! never changes membership or publications, never creates or removes routes
 //! and never handles packets.
 //!
-//! [`SourcePolicyTurn`] serializes policy refreshes with publication activity so
-//! their transport effects cannot overtake each other. Each turn plans from a
-//! [`SourcePolicySnapshot`](input::SourcePolicySnapshot) while it holds a
-//! room-state read guard. Planned transport controls run only after that guard
-//! is released.
+//! Director owns the values it decides into. Room records embed them and hand
+//! `&mut` to Director, which alone changes their fields:
+//! [`RouteAllocation`] per consumer, [`ReceiverAllocation`] per receiver and
+//! [`PendingUpgrade`] per committed consumer.
 //!
-//! Audio policy admits observed speakers up to the room limit and blocks audio
-//! for deaf receivers. Video policy maps receiver layout roles, source caps and
-//! bandwidth estimates to encoding selectors, route activity and BWE targets.
+//! A [`SourcePolicyTurn`] runs in workflow order:
 //!
-//! Gate and activity controls must be accepted before the matching
-//! [`ConsumerPacketSelectionUpdate`] commits to room state. Each turn replaces
-//! or cancels its earliest receiver-pressure or exact-target upgrade deadline.
+//! ```text
+//! capture  room facts and observations, under the read guard
+//! planner  pure: facts and time in, allocations and wakeups out
+//! turn     transport controls, after the guard is released
+//! commit   accepted allocations, under the write lock
+//! ```
+//!
+//! Turns serialize with publication activity so their transport effects cannot
+//! overtake each other. Gate and activity controls must be accepted before the
+//! matching allocation commits. Each turn replaces or cancels its earliest
+//! receiver-pressure or exact-target upgrade deadline.
 
 mod action;
-mod audio;
+mod allocation;
 #[cfg(feature = "internal-benchmarks")]
 #[path = "TESTS/benchmark_support.rs"]
 pub mod benchmark_support;
-mod input;
+mod capture;
+mod commit;
+mod layout;
+mod planner;
 #[cfg(test)]
 #[path = "TESTS/test_support.rs"]
 pub(super) mod test_support;
 mod turn;
-mod video;
 
 pub(super) use self::{
     action::ConsumerPacketSelectionUpdate,
+    allocation::{
+        PendingUpgrade, ReceiverAllocation, ReceiverVideoBudgetDiagnostics, RouteAllocation,
+    },
+    layout::{diagnostics_video_layout_role, initial_video_admission_rank},
     turn::{SourcePolicyTurn, policy_worker_indices},
-    video::{diagnostics_video_layout_role, initial_video_admission_rank},
 };

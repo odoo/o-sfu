@@ -19,15 +19,15 @@ use tokio::time::{Instant as TokioInstant, advance, pause, resume, timeout};
 
 use super::support::*;
 use crate::engine::{
-    director::test_support::SourcePolicyTransaction,
+    director::{PendingUpgrade, RouteAllocation, test_support::SourcePolicyTransaction},
     room::{
         DeactivateIntentOutcome,
-        media_graph::{PendingUpgrade, ReceiverRouteActivity, SubscriptionKey},
+        media_graph::{ReceiverRouteActivity, SubscriptionKey},
         state::RoomState,
     },
     source_model::{
-        ConsumerSourceSelection, PolicyPauseReason, PublishedSourceId, SourceDeactivateIntent,
-        SourcePolicy, SourcePublishIntent, SourceSubscriptionIntent,
+        PolicyPauseReason, PublishedSourceId, SourceDeactivateIntent, SourcePolicy,
+        SourcePublishIntent, SourceSubscriptionIntent,
     },
 };
 
@@ -370,7 +370,8 @@ async fn source_policy_ignores_receiver_bandwidth_from_replaced_connection() {
         .users
         .get_mut(&receiver_user_id)
         .unwrap()
-        .video_soft_pause_deadline = Some(Instant::now() + Duration::from_millis(750));
+        .allocation
+        .set_soft_pause_deadline_for_test(Some(Instant::now() + Duration::from_millis(750)));
     let (replacement_tx, _replacement_rx) = test_sender();
     join_user_with_sender(&scenario.room, receiver_user_id.clone(), replacement_tx).await;
     assert_eq!(soft_pause_deadline(&scenario, 2).await, None);
@@ -1571,14 +1572,23 @@ async fn inactive_route_does_not_report_an_in_flight_degradation() {
         plan_policy(&state, &[], &bandwidth, scenario.policy_now.get())
             .expect("overload should plan one route degradation")
     };
-    update_subscription_selection(
-        &scenario.room,
-        &receiver,
-        &publisher,
-        TestSourceKind::ScalableVideo,
-        |selection| selection.set_active(false),
-    )
-    .await;
+    {
+        let mut state = scenario.room.state.write().await;
+        let connection = state
+            .user_connection_id(&receiver)
+            .expect("receiver should stay connected");
+        let _ = state.topology.apply_subscription_intent(
+            &SubscriptionKey::new(
+                &receiver,
+                &publisher,
+                &stream_id_for_source(TestSourceKind::ScalableVideo),
+            ),
+            connection,
+            SourceSubscriptionIntent::new(Some(false), None),
+            false,
+            true,
+        );
+    }
     let transitions_before = route_transition_counts(&scenario.room);
     let capture = log_capture::capture().await;
 
@@ -1858,8 +1868,11 @@ async fn replacing_a_pause_reason_is_not_a_new_pause_transition() {
         &receiver,
         &publisher,
         TestSourceKind::ScalableVideo,
-        |selection| {
-            selection.set_policy_pause_reason(Some(PolicyPauseReason::BudgetPressure));
+        |allocation| {
+            *allocation = RouteAllocation::for_test(
+                allocation.selector(),
+                Some(PolicyPauseReason::BudgetPressure),
+            );
         },
     )
     .await;
@@ -2340,7 +2353,7 @@ async fn source_policy_replaced_route_does_not_commit_stale_selector_update() {
         let state = scenario.room.state.read().await;
         state
             .topology
-            .source_selection_for_test(&receiver, third_camera_source_id)
+            .source_allocation_for_test(&receiver, third_camera_source_id)
             .expect("replacement route should select the current publication")
     };
     let transitions_before = route_transition_counts(&scenario.room);
@@ -2358,7 +2371,7 @@ async fn source_policy_replaced_route_does_not_commit_stale_selector_update() {
         let state = scenario.room.state.read().await;
         state
             .topology
-            .source_selection_for_test(&receiver, third_camera_source_id)
+            .source_allocation_for_test(&receiver, third_camera_source_id)
     };
     assert_eq!(current_selection, Some(replacement_selection));
     pressure_tx.execute(&scenario.room).await;
@@ -2495,7 +2508,7 @@ async fn reset_subscription_selection_to_open(
         consumer_user_id,
         producer_user_id,
         stream_type,
-        |selection| *selection = ConsumerSourceSelection::open(true),
+        |allocation| *allocation = RouteAllocation::default(),
     )
     .await;
 }
@@ -2505,7 +2518,7 @@ async fn update_subscription_selection(
     consumer_user_id: &UserId,
     producer_user_id: &UserId,
     stream_type: TestSourceKind,
-    update: impl FnOnce(&mut ConsumerSourceSelection),
+    update: impl FnOnce(&mut RouteAllocation),
 ) {
     let stream_id = stream_id_for_source(stream_type);
     let state = room.state.read().await;
@@ -2527,7 +2540,7 @@ async fn update_subscription_selection(
     let updated =
         state
             .topology
-            .update_consumer_source_selection(&key, source_id, &transport_route, update);
+            .update_consumer_allocation(&key, source_id, &transport_route, update);
     drop(state);
     assert!(updated);
 }
@@ -2968,7 +2981,7 @@ async fn soft_pause_deadline(scenario: &SourcePolicyScenario, receiver: i64) -> 
         .await
         .users
         .get(&UserId::Integer(receiver))
-        .and_then(|user| user.video_soft_pause_deadline)
+        .and_then(|user| user.allocation.soft_pause_deadline())
 }
 
 #[tokio::test]
@@ -3055,7 +3068,8 @@ async fn pressure_at_unchanged_floors_arms_and_recovery_restarts_the_full_dwell(
         .users
         .get_mut(&UserId::Integer(2))
         .unwrap()
-        .video_soft_pause_deadline = None;
+        .allocation
+        .set_soft_pause_deadline_for_test(None);
     let transitions = route_transition_counts(&scenario.room);
     let selection_updates = source_selection_update_count(&scenario.room, "encoding");
     policy_at(&scenario, &[], &bandwidth, now).await;
@@ -3156,7 +3170,7 @@ async fn exact_upgrade_target_restarts_and_aggregate_fit_cancels_it() {
         route_upgrade(&scenario, 1)
             .await
             .unwrap()
-            .selector
+            .selector()
             .selected_encoding()
             .unwrap()
             .as_u64()
@@ -3347,7 +3361,6 @@ async fn route_upgrade(scenario: &SourcePolicyScenario, publisher: i64) -> Optio
                 && route.source.descriptor.media_kind() == MediaKind::Video
         })
         .and_then(|route| route.pending_upgrade)
-        .copied()
 }
 
 async fn remove_consumer_transport(scenario: &SourcePolicyScenario, publisher: i64) {
@@ -3388,7 +3401,7 @@ async fn rejected_controls_cancel_interrupted_upgrades_but_preserve_due_eligibil
         let high = bandwidth_for(&scenario, 2, 900).await;
         policy_at(&scenario, &[], &high, now).await;
         assert_eq!(
-            route_upgrade(&scenario, 1).await.unwrap().deadline,
+            route_upgrade(&scenario, 1).await.unwrap().deadline(),
             now + Duration::from_millis(750)
         );
         let bandwidth = if interrupt {
@@ -3415,12 +3428,12 @@ async fn rejected_controls_cancel_interrupted_upgrades_but_preserve_due_eligibil
             assert!(route_upgrade(&scenario, 1).await.is_none());
             policy_at(&scenario, &[], &high, now + Duration::from_millis(800)).await;
             assert_eq!(
-                route_upgrade(&scenario, 1).await.unwrap().deadline,
+                route_upgrade(&scenario, 1).await.unwrap().deadline(),
                 now + Duration::from_millis(1550)
             );
         } else {
             assert_eq!(
-                route_upgrade(&scenario, 1).await.unwrap().deadline,
+                route_upgrade(&scenario, 1).await.unwrap().deadline(),
                 now + Duration::from_millis(750)
             );
             assert!(subscription.take_pending_updates().is_empty());
@@ -3530,7 +3543,8 @@ async fn inactive_sources_and_subscriptions_cancel_route_and_receiver_holds() {
                 .users
                 .get_mut(&UserId::Integer(2))
                 .unwrap()
-                .video_soft_pause_deadline = Some(now + Duration::from_millis(750));
+                .allocation
+                .set_soft_pause_deadline_for_test(Some(now + Duration::from_millis(750)));
         }
         assert!(route_upgrade(&scenario, 1).await.is_none());
         policy_at(&scenario, &[], &ReceiverBandwidthSnapshot::default(), now).await;
@@ -3551,7 +3565,7 @@ async fn rejected_audio_control_preserves_committed_future_video_deadlines() {
         let deadline = if pressure {
             soft_pause_deadline(&scenario, 2).await.unwrap()
         } else {
-            route_upgrade(&scenario, 1).await.unwrap().deadline
+            route_upgrade(&scenario, 1).await.unwrap().deadline()
         };
         assert_eq!(deadline, now + Duration::from_millis(750));
         let audio_route = {

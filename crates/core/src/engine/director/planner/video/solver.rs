@@ -1,33 +1,24 @@
-//! receiver-video policy turn
-//!
-//! [`SourcePolicyTransaction`]: filter -> budget -> plan -> admit -> fit -> dwell -> projection
-//! packet-gate changes stay behind [`projection`] so planning never builds transport gates directly
+//! One receiver's video plan: budget -> plan -> admit -> fit -> dwell -> route plans.
 
 use std::{cmp::Reverse, time::Instant};
 
 use itertools::Itertools;
-use o_sfu_transport::ReceiverBweTargetUpdate;
+use o_sfu_router::MediaKind;
 
 use super::{
-    super::{
-        action::{
-            ReceiverPolicyTiming, ReceiverVideoBudgetPlan, VideoRouteAllocation,
-            VideoRouteAllocationState,
-        },
-        input::SourcePolicySnapshot,
-        turn::SourcePolicyTransaction,
-    },
-    input::{ReceiverVideoRouteInput, receiver_video_routes},
-    projection,
+    super::{BudgetBitrate, ReceiverPlan, RoutePlan, VideoRouteTransition},
+    input::ReceiverVideoRouteInput,
 };
 use crate::{
     Bitrate, VideoAdaptationTuning,
     engine::{
-        room::{PendingUpgrade, RoomState},
+        director::allocation::{
+            PendingUpgrade, ReceiverAllocation, ReceiverVideoBudgetDiagnostics, RouteAllocation,
+        },
         source_model::{
             PolicyPauseReason, PublishedSourceDescriptor, PublishedSourceId,
-            ReceiverVideoBudgetDiagnostics, SourceAdaptationPolicy, SourceEncodingDescriptor,
-            SourceRoomPolicySelector, SourceRoutePriority, SourceSelector,
+            SourceAdaptationPolicy, SourceEncodingDescriptor, SourceRoomPolicySelector,
+            SourceRoutePriority, SourceSelector,
         },
     },
 };
@@ -66,20 +57,20 @@ impl VideoAdmissionRank {
     }
 }
 
-/// candidate selector and policy pause state before projection
+/// candidate selector and policy pause state before the route plan
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ReceiverRouteSelection {
+struct ReceiverRouteSelection {
     /// packet selector to commit if the route stays deliverable
-    pub(super) selector: SourceSelector,
+    selector: SourceSelector,
     /// policy reason that keeps receiver intent while blocking delivery
-    pub(super) policy_pause_reason: Option<PolicyPauseReason>,
-    pub(super) pending_upgrade: Option<PendingUpgrade>,
+    policy_pause_reason: Option<PolicyPauseReason>,
+    pending_upgrade: Option<PendingUpgrade>,
     /// decoder refresh requested after selector changes or delivery resumes
-    pub(super) request_keyframe: bool,
+    request_keyframe: bool,
 }
 
 impl ReceiverRouteSelection {
-    pub(super) fn interrupts_upgrade(self, current: Option<&PendingUpgrade>) -> bool {
+    fn interrupts_upgrade(self, current: Option<PendingUpgrade>) -> bool {
         current.is_some_and(|current| {
             self.pending_upgrade.map_or_else(
                 || self.policy_pause_reason.is_some() || current.selector != self.selector,
@@ -107,18 +98,18 @@ impl ReceiverRouteSelection {
     }
 }
 
-/// planned receiver route passed to [`projection`] after admission and budget pressure
+/// planned receiver route after admission and budget pressure
 ///
 /// `selected_bitrate` and `selection` must change together through
 /// [`Self::apply_resolved_selection`], [`Self::send`] or [`Self::pause`]
 #[derive(Debug, Clone, Copy)]
-pub(super) struct PlannedReceiverRoute<'a> {
+struct PlannedReceiverRoute<'a> {
     /// immutable route facts captured before policy mutation
-    pub(super) input: &'a ReceiverVideoRouteInput<'a>,
+    input: &'a ReceiverVideoRouteInput<'a>,
     /// bitrate counted against receiver budget after this policy step
-    pub(super) selected_bitrate: Bitrate,
+    selected_bitrate: Bitrate,
     /// candidate selector, pause state and exact upgrade target
-    pub(super) selection: ReceiverRouteSelection,
+    selection: ReceiverRouteSelection,
 }
 
 impl<'a> PlannedReceiverRoute<'a> {
@@ -148,88 +139,83 @@ impl<'a> PlannedReceiverRoute<'a> {
         self.selected_bitrate = Bitrate::zero();
         self.selection = ReceiverRouteSelection::pause(self.selection.selector, reason);
     }
-}
 
-pub(in crate::engine::director) fn append_receiver_video_policy(
-    tx: &mut SourcePolicyTransaction,
-    state: &RoomState,
-    input: &SourcePolicySnapshot<'_>,
-    now: Instant,
-) {
-    let routes = receiver_video_routes(state, input);
-    let max_video_updates = routes.len();
-    let max_video_downloads_per_receiver = input.media_limits.max_video_downloads_per_receiver();
-    let tuning = input.video_adaptation_tuning;
-    // `committed_consumer_routes` is ordered by `SubscriptionKey` with
-    // `receiver` first. Preserve that order so `chunk_by` sees each complete
-    // receiver allocation.
-    let mut receiver_routes = routes
-        .chunk_by(|left, right| left.key.receiver == right.key.receiver)
-        .peekable();
-    let mut receiver_bwe_targets = Vec::with_capacity(state.users.len());
-    for (receiver, user) in &state.users {
-        let mut target = input
-            .audio_reserve_by_connection
-            .get(&user.connection_id)
-            .copied()
-            .unwrap_or_else(Bitrate::zero);
-        if let Some(routes) = receiver_routes.next_if(|routes| {
-            routes
-                .first()
-                .is_some_and(|route| &route.key.receiver == receiver)
-        }) {
-            let video_demand = append_receiver_policy_updates(
-                tx,
-                routes,
-                max_video_updates,
-                max_video_downloads_per_receiver,
-                tuning,
-                user.video_soft_pause_deadline,
-                now,
-            );
-            // The target includes audio reserve. Add eventual admitted video
-            // demand so str0m can probe while overload pauses routes.
-            target = target.saturating_add(video_demand);
-        } else if user.video_soft_pause_deadline.is_some() {
-            tx.push_receiver_timing(ReceiverPolicyTiming {
-                receiver: receiver.clone(),
-                connection_id: user.connection_id,
-                soft_pause_deadline: None,
-                next_deadline: None,
-                retained_deadline: None,
-            });
+    fn to_route_plan(self) -> RoutePlan {
+        let input = self.input;
+        let selection = self.selection;
+        let current = input.current;
+        let request_keyframe = input.source.media_kind() == MediaKind::Video
+            && selection.policy_pause_reason.is_none()
+            && (selection.request_keyframe
+                || selection.selector != current.selector()
+                || !current.allows_delivery());
+        let transition = self.transition();
+        let captured_bitrate = if current.allows_delivery() {
+            selector_bitrate(input, current.selector()).unwrap_or_default()
+        } else {
+            Bitrate::zero()
+        };
+        RoutePlan {
+            allocation: RouteAllocation {
+                selector: selection.selector,
+                pause_reason: selection.policy_pause_reason,
+            },
+            pending_upgrade: selection.pending_upgrade,
+            interrupts_upgrade: selection.interrupts_upgrade(input.pending_upgrade),
+            request_keyframe,
+            transition,
+            selected_estimated_bitrate: transition
+                .and_then(|_| selector_bitrate(input, selection.selector)),
+            budget_bitrate: Some(BudgetBitrate {
+                captured: captured_bitrate,
+                planned: self.selected_bitrate,
+            }),
         }
-        // Include receivers without selected media to clear previous BWE demand.
-        receiver_bwe_targets.push(ReceiverBweTargetUpdate::new(
-            state.transport_user_key(receiver, user.connection_id),
-            target,
-        ));
     }
-    tx.set_receiver_bwe_targets(receiver_bwe_targets);
+
+    fn transition(self) -> Option<VideoRouteTransition> {
+        let current = self.input.current;
+        match (self.selection.policy_pause_reason, current.pause_reason()) {
+            (None, Some(cleared_reason)) => Some(VideoRouteTransition::Resumed { cleared_reason }),
+            (Some(reason), None) => Some(VideoRouteTransition::Paused { reason }),
+            (Some(_), Some(_)) => None,
+            (None, None) if self.selection.selector == current.selector() => None,
+            (None, None) => {
+                let current_selector @ SourceSelector::Encoding(_) = current.selector() else {
+                    return None;
+                };
+                let selected_selector @ SourceSelector::Encoding(_) = self.selection.selector
+                else {
+                    return None;
+                };
+                let current_bitrate = selector_bitrate(self.input, current_selector)?;
+                let selected_bitrate = selector_bitrate(self.input, selected_selector)?;
+                (selected_bitrate < current_bitrate).then_some(VideoRouteTransition::Degraded)
+            }
+        }
+    }
 }
 
 /// Fits hard-admitted targets before applying time-based continuity holds.
 ///
 /// Eligible downsteps commit immediately. Soft overload may exceed the receiver
 /// budget during its dwell. Admitted BWE demand remains independent of that hold.
-fn append_receiver_policy_updates<'a>(
-    tx: &mut SourcePolicyTransaction,
-    receiver_routes: &'a [ReceiverVideoRouteInput<'a>],
-    max_video_updates: usize,
+pub(super) fn plan_receiver(
+    receiver_routes: &[ReceiverVideoRouteInput<'_>],
     max_video_downloads_per_receiver: usize,
     tuning: VideoAdaptationTuning,
     current_soft_pause_deadline: Option<Instant>,
     now: Instant,
-) -> Bitrate {
+    receiver_plan: &mut ReceiverPlan,
+    route_plans: &mut [RoutePlan],
+) {
     let Some(first_route) = receiver_routes.first() else {
-        return Bitrate::zero();
+        return;
     };
-    let receiver_bandwidth = receiver_routes
-        .iter()
-        .find_map(|route| route.receiver_bandwidth);
-    let audio_reserve = first_route.audio_budget_reserve;
-    let video_budget = receiver_bandwidth
-        .map(|bandwidth| effective_video_budget(bandwidth, tuning, audio_reserve));
+    let receiver_bandwidth = first_route.receiver_bandwidth;
+    let video_budget = receiver_bandwidth.map(|bandwidth| {
+        effective_video_budget(bandwidth, tuning, first_route.audio_budget_reserve)
+    });
     let mut planned_routes = receiver_routes
         .iter()
         .map(|route| PlannedReceiverRoute::new(route, route_plan(route, tuning)))
@@ -243,60 +229,40 @@ fn append_receiver_policy_updates<'a>(
     if let Some(video_budget) = video_budget {
         apply_overload_policy(&mut planned_routes, video_budget);
     }
-    append_receiver_dwell(
-        tx,
+    let soft_pause_deadline = resolve_receiver_dwell(
         &mut planned_routes,
         current_soft_pause_deadline,
         tuning,
         now,
+        receiver_plan,
     );
-    let planned_budget =
+    let budget =
         receiver_video_budget_diagnostics(&planned_routes, receiver_bandwidth, video_budget);
-    if planned_routes.iter().any(route_controls_changed) {
-        tx.push_receiver_video_budget_plan(ReceiverVideoBudgetPlan {
-            receiver: first_route.key.receiver.clone(),
-            planned_budget,
-            routes: planned_routes.iter().map(video_route_allocation).collect(),
-        });
-    }
-    for planned_route in planned_routes {
-        let Some(update) =
-            projection::consumer_packet_selection_update(&planned_route, planned_budget)
-        else {
-            if route_controls_changed(&planned_route) {
-                tx.expect_route_update(
-                    planned_route
-                        .input
-                        .route
-                        .consumer_session_key()
-                        .connection_id(),
-                );
-            }
-            continue;
-        };
-        if update.requires_media_transport_effect() {
-            tx.push_route_update(update);
-        } else {
-            tx.push_state_update(update, max_video_updates);
+    receiver_plan.allocation = ReceiverAllocation {
+        budget,
+        soft_pause_deadline,
+    };
+    // The target includes audio reserve. Add eventual admitted video demand so
+    // str0m can probe while overload pauses routes.
+    receiver_plan.bwe_target = receiver_plan
+        .bwe_target
+        .saturating_add(eventual_admitted_video_bitrate.max(budget.selected_video_bitrate));
+    for planned_route in &planned_routes {
+        if let Some(route_plan) = route_plans.get_mut(planned_route.input.index) {
+            *route_plan = planned_route.to_route_plan();
         }
     }
-    eventual_admitted_video_bitrate.max(planned_budget.selected_video_bitrate())
 }
 
-fn route_controls_changed(route: &PlannedReceiverRoute<'_>) -> bool {
-    let current = route.input.current_selection;
-    current.selector() != route.selection.selector
-        || current.policy_pause_reason() != route.selection.policy_pause_reason
-}
-
-/// Resolves post-fit continuity and carries new plus retained receiver wakeups.
-fn append_receiver_dwell(
-    tx: &mut SourcePolicyTransaction,
+/// Resolves post-fit continuity and returns the receiver's soft-pause deadline.
+/// Records new and retained receiver wakeups on `receiver_plan`.
+fn resolve_receiver_dwell(
     planned_routes: &mut [PlannedReceiverRoute<'_>],
     current_soft_pause_deadline: Option<Instant>,
     tuning: VideoAdaptationTuning,
     now: Instant,
-) {
+    receiver_plan: &mut ReceiverPlan,
+) -> Option<Instant> {
     let soft_pause_deadline = planned_routes
         .iter()
         .any(|route| {
@@ -318,7 +284,7 @@ fn append_receiver_dwell(
             next_deadline = Some(
                 next_deadline.map_or(upgrade.deadline, |deadline| deadline.min(upgrade.deadline)),
             );
-            if route.input.pending_upgrade == Some(&upgrade) {
+            if route.input.pending_upgrade == Some(upgrade) {
                 retained_deadline = Some(
                     retained_deadline
                         .map_or(upgrade.deadline, |deadline| deadline.min(upgrade.deadline)),
@@ -327,47 +293,9 @@ fn append_receiver_dwell(
         }
         route.apply_resolved_selection(selection);
     }
-    if current_soft_pause_deadline.is_some()
-        || soft_pause_deadline.is_some()
-        || next_deadline.is_some()
-    {
-        let Some(first_route) = planned_routes.first().map(|route| route.input) else {
-            return;
-        };
-        tx.push_receiver_timing(ReceiverPolicyTiming {
-            receiver: first_route.key.receiver.clone(),
-            connection_id: first_route.route.consumer_session_key().connection_id(),
-            soft_pause_deadline,
-            next_deadline,
-            retained_deadline,
-        });
-    }
-}
-
-fn video_route_allocation(route: &PlannedReceiverRoute<'_>) -> VideoRouteAllocation {
-    let input = route.input;
-    let captured = input.current_selection;
-    let captured_selected_bitrate = if captured.policy_pause_reason().is_some() {
-        Bitrate::zero()
-    } else {
-        selector_bitrate(input, captured.selector()).unwrap_or_default()
-    };
-    VideoRouteAllocation {
-        key: input.key.clone(),
-        source_id: input.source.source_id(),
-        route: input.route.clone(),
-        interrupts_upgrade: route.selection.interrupts_upgrade(input.pending_upgrade),
-        captured: VideoRouteAllocationState {
-            selector: captured.selector(),
-            policy_pause_reason: captured.policy_pause_reason(),
-            selected_bitrate: captured_selected_bitrate,
-        },
-        planned: VideoRouteAllocationState {
-            selector: route.selection.selector,
-            policy_pause_reason: route.selection.policy_pause_reason,
-            selected_bitrate: route.selected_bitrate,
-        },
-    }
+    receiver_plan.next_deadline = next_deadline;
+    receiver_plan.retained_deadline = retained_deadline;
+    soft_pause_deadline
 }
 
 fn route_plan(
@@ -378,7 +306,7 @@ fn route_plan(
     let source_cap = route.source.policy().video_bitrate_cap();
     if source_cap.is_some_and(|cap| source_exceeds_bitrate_cap(route, cap)) {
         return ReceiverRouteSelection::pause(
-            route.current_selection.selector(),
+            route.current.selector(),
             PolicyPauseReason::SourceBitrateLimit,
         );
     }
@@ -396,18 +324,18 @@ fn route_plan(
     .unwrap_or_else(|| {
         if source_cap.is_some() {
             ReceiverRouteSelection::pause(
-                route.current_selection.selector(),
+                route.current.selector(),
                 PolicyPauseReason::SourceBitrateLimit,
             )
         } else {
-            ReceiverRouteSelection::send(route.current_selection.selector(), false)
+            ReceiverRouteSelection::send(route.current.selector(), false)
         }
     });
     if selection.policy_pause_reason.is_none()
         && selector_bitrate(route, selection.selector).is_none()
     {
         return ReceiverRouteSelection::pause(
-            route.current_selection.selector(),
+            route.current.selector(),
             PolicyPauseReason::MissingUsableLayer,
         );
     }
@@ -421,15 +349,12 @@ fn source_exceeds_bitrate_cap(route: &ReceiverVideoRouteInput<'_>, cap: Bitrate)
     // Missing data cannot prove recovery from a cap violation. Keep the route
     // paused until a measured source rate is at or below the cap.
     route.source_bitrate.map_or_else(
-        || {
-            route.current_selection.policy_pause_reason()
-                == Some(PolicyPauseReason::SourceBitrateLimit)
-        },
+        || route.current.pause_reason() == Some(PolicyPauseReason::SourceBitrateLimit),
         |observed| observed > cap,
     )
 }
 
-pub(super) fn selector_bitrate(
+fn selector_bitrate(
     route: &ReceiverVideoRouteInput<'_>,
     selector: SourceSelector,
 ) -> Option<Bitrate> {
@@ -460,7 +385,7 @@ fn highest_allowed_plan(route: &ReceiverVideoRouteInput<'_>) -> Option<ReceiverR
     let target_selector = highest_allowed_selector(route)?;
     Some(ReceiverRouteSelection::send(
         target_selector,
-        target_selector != route.current_selection.selector(),
+        target_selector != route.current.selector(),
     ))
 }
 
@@ -533,7 +458,7 @@ fn scalable_plan(
     if route.source.selectable_encoding_count() < 2 && source_cap.is_none() {
         return None;
     }
-    let current = route.current_selection;
+    let current = route.current;
     let target_index = desired_encoding_index(route, source_cap, tuning)?;
     let target_selector = SourceSelector::Encoding(
         route
@@ -751,12 +676,12 @@ fn receiver_video_budget_diagnostics(
     video_budget: Option<Bitrate>,
 ) -> ReceiverVideoBudgetDiagnostics {
     let selected_video_bitrate = selected_active_video_bitrate(routes);
-    ReceiverVideoBudgetDiagnostics::new(
-        receiver_bandwidth,
-        video_budget,
-        active_route_count(routes),
+    ReceiverVideoBudgetDiagnostics {
+        latest_receiver_bandwidth: receiver_bandwidth,
+        selected_video_budget: video_budget,
+        active_video_route_count: active_route_count(routes),
         selected_video_bitrate,
-    )
+    }
 }
 
 fn selected_active_video_bitrate(routes: &[PlannedReceiverRoute<'_>]) -> Bitrate {
@@ -824,11 +749,11 @@ fn resolve_dwell(
     soft_pause_deadline: Option<Instant>,
     now: Instant,
 ) -> ReceiverRouteSelection {
-    let current = route.input.current_selection;
+    let current = route.input.current;
     let mut selection = route.selection;
     if let Some(reason) = selection.policy_pause_reason {
         if !is_soft_pause(reason)
-            || current.policy_pause_reason().is_some()
+            || current.pause_reason().is_some()
             || soft_pause_deadline.is_some_and(|deadline| deadline <= now)
         {
             return selection;
@@ -844,8 +769,8 @@ fn resolve_dwell(
         selection.policy_pause_reason = None;
         return selection;
     }
-    let immediate = current.policy_pause_reason() == Some(PolicyPauseReason::VideoDownloadLimit)
-        || (current.policy_pause_reason().is_none()
+    let immediate = current.pause_reason() == Some(PolicyPauseReason::VideoDownloadLimit)
+        || (current.pause_reason().is_none()
             && (selection.selector == current.selector()
                 || current.selector() == SourceSelector::Open
                 || selector_index(route.input.source, selection.selector)
@@ -859,7 +784,6 @@ fn resolve_dwell(
         .input
         .pending_upgrade
         .filter(|pending| pending.selector == selection.selector)
-        .copied()
         .unwrap_or_else(|| PendingUpgrade {
             selector: selection.selector,
             deadline: now + tuning.upgrade_dwell,
@@ -870,7 +794,7 @@ fn resolve_dwell(
     }
     ReceiverRouteSelection {
         selector: current.selector(),
-        policy_pause_reason: current.policy_pause_reason(),
+        policy_pause_reason: current.pause_reason(),
         pending_upgrade: Some(pending),
         request_keyframe: false,
     }

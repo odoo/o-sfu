@@ -36,7 +36,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     mem,
-    time::Instant,
 };
 
 use o_sfu_model::UserId;
@@ -44,11 +43,12 @@ use o_sfu_transport::{
     ConsumerActivity, TransportConsumerRoute, TransportMediaId, TransportSessionKey,
 };
 
-use super::{ConsumerSourceSelection, SubscriptionKey, remove_from_index_set};
+use super::{SubscriptionKey, remove_from_index_set};
 use crate::{
     ConnectionId,
-    engine::source_model::{
-        PolicyPauseReason, PublishedSourceId, SourceSelector, SourceSubscriptionIntent,
+    engine::{
+        director::{PendingUpgrade, RouteAllocation},
+        source_model::{PublishedSourceId, SourceSubscriptionIntent},
     },
 };
 
@@ -71,7 +71,7 @@ struct Subscription {
 #[derive(Debug)]
 pub(super) struct CurrentPublication {
     pub source_id: PublishedSourceId,
-    pub selection: ConsumerSourceSelection,
+    pub allocation: RouteAllocation,
     realization: ConsumerRealization,
 }
 
@@ -90,15 +90,15 @@ pub(super) struct CommittedConsumerRoute {
     pub pending_upgrade: Option<PendingUpgrade>,
 }
 
-/// Eligibility must remain continuous for this exact deliverable post-fit target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::engine) struct PendingUpgrade {
-    pub selector: SourceSelector,
-    pub deadline: Instant,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct RouteReservationId(u64);
+
+/// A subscription with its receiver intent and the publication it follows.
+pub(super) type Attached<'graph> = (
+    &'graph SubscriptionKey,
+    SourceSubscriptionIntent,
+    &'graph CurrentPublication,
+);
 
 #[derive(Debug)]
 pub struct ConsumerRouteReservation {
@@ -185,10 +185,10 @@ impl RouteGraph {
             .count()
     }
 
-    /// Counts committed consumers, including inactive selections.
+    /// Counts committed consumers, including inactive subscriptions.
     pub(in crate::engine) fn consumer_count(&self) -> usize {
         self.attached()
-            .filter(|(_, current)| current.committed().is_some())
+            .filter(|(_, _, current)| current.committed().is_some())
             .count()
     }
 
@@ -203,8 +203,11 @@ impl RouteGraph {
         }
         let entry = self.entry(key.clone());
         entry.intent.merge(update);
-        if let (Some(active), Some(current)) = (update.active(), entry.current.as_mut()) {
-            current.set_active(active);
+        // A hold needs continuous eligibility, which an inactive subscription ends.
+        if update.active() == Some(false)
+            && let Some(current) = entry.current.as_mut()
+        {
+            current.clear_upgrade();
         }
         if publisher_present {
             0
@@ -232,44 +235,39 @@ impl RouteGraph {
         }
         entry.current = Some(CurrentPublication {
             source_id,
-            selection: ConsumerSourceSelection::open(entry.intent.active().unwrap_or(true)),
+            allocation: RouteAllocation::default(),
             realization: ConsumerRealization::Absent,
         });
         self.by_source.entry(source_id).or_default().insert(key);
         true
     }
 
-    /// Returns whether the attachment matches `source_id` and `connection_id`.
-    pub(super) fn set_activity(
+    /// Returns `None` unless the attachment matches `source_id` and any
+    /// committed route serves `connection_id`.
+    pub(super) fn attached_allocation_mut(
         &mut self,
         key: &SubscriptionKey,
         source_id: PublishedSourceId,
         connection_id: ConnectionId,
-        active: bool,
-        policy_pause_reason: Option<PolicyPauseReason>,
-    ) -> bool {
-        let Some(current) = self.current_mut(key, source_id) else {
-            return false;
-        };
+    ) -> Option<&mut RouteAllocation> {
+        let current = self.current_mut(key, source_id)?;
         if let ConsumerRealization::Committed(committed) = &current.realization
             && committed.route.consumer_session_key().connection_id() != connection_id
         {
-            return false;
+            return None;
         }
-        current.set_active(active);
-        if let Some(reason) = policy_pause_reason {
-            current.selection.set_policy_pause_reason(Some(reason));
-        }
-        true
+        Some(&mut current.allocation)
     }
 
     pub(super) fn reserve_consumer_setup(
         &mut self,
         key: SubscriptionKey,
         source_id: PublishedSourceId,
-        selection: ConsumerSourceSelection,
+        allocation: RouteAllocation,
     ) -> Option<ConsumerRouteReservation> {
-        let current = self.entries.get_mut(&key)?.current.as_mut()?;
+        let entry = self.entries.get_mut(&key)?;
+        let intent = entry.intent;
+        let current = entry.current.as_mut()?;
         if current.source_id != source_id
             || !matches!(current.realization, ConsumerRealization::Absent)
         {
@@ -277,12 +275,12 @@ impl RouteGraph {
         }
         self.next_reservation.0 += 1;
         let id = self.next_reservation;
-        current.selection = selection;
+        current.allocation = allocation;
         current.realization = ConsumerRealization::Pending(id);
         Some(ConsumerRouteReservation {
             key,
             source_id,
-            declared_activity: ConsumerActivity::from_active(selection.delivery_active()),
+            declared_activity: ConsumerActivity::from_active(allocation.delivers(intent)),
             id,
         })
     }
@@ -303,12 +301,12 @@ impl RouteGraph {
         &mut self,
         reservation: ConsumerRouteReservation,
         route: TransportConsumerRoute,
-        selection: ConsumerSourceSelection,
+        allocation: RouteAllocation,
     ) -> bool {
         let Some(current) = self.reserved_mut(&reservation) else {
             return false;
         };
-        current.selection = selection;
+        current.allocation = allocation;
         current.realization = ConsumerRealization::Committed(CommittedConsumerRoute {
             route,
             pending_upgrade: None,
@@ -316,12 +314,12 @@ impl RouteGraph {
         true
     }
 
-    pub(super) fn update_selection(
+    pub(super) fn update_allocation(
         &mut self,
         key: &SubscriptionKey,
         source_id: PublishedSourceId,
         route: &TransportConsumerRoute,
-        update: impl FnOnce(&mut ConsumerSourceSelection),
+        update: impl FnOnce(&mut RouteAllocation),
     ) -> bool {
         let Some(current) = self.current_mut(key, source_id) else {
             return false;
@@ -332,10 +330,7 @@ impl RouteGraph {
         if &committed.route != route {
             return false;
         }
-        update(&mut current.selection);
-        if !current.selection.active() {
-            current.clear_upgrade();
-        }
+        update(&mut current.allocation);
         true
     }
 
@@ -346,13 +341,20 @@ impl RouteGraph {
         route: &TransportConsumerRoute,
         pending_upgrade: Option<PendingUpgrade>,
     ) -> bool {
-        let Some(current) = self.current_mut(key, source_id) else {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return false;
+        };
+        let Some(current) = entry
+            .current
+            .as_mut()
+            .filter(|current| current.source_id == source_id && entry.intent.is_active())
+        else {
             return false;
         };
         let ConsumerRealization::Committed(committed) = &mut current.realization else {
             return false;
         };
-        if &committed.route != route || !current.selection.active() {
+        if &committed.route != route {
             return false;
         }
         committed.pending_upgrade = pending_upgrade;
@@ -372,33 +374,30 @@ impl RouteGraph {
     }
 
     /// Returns `None` when the attached source differs from `source_id`.
-    pub(super) fn selection(
+    pub(super) fn allocation(
         &self,
         key: &SubscriptionKey,
         source_id: PublishedSourceId,
-    ) -> Option<ConsumerSourceSelection> {
+    ) -> Option<RouteAllocation> {
         let current = self.entries.get(key)?.current.as_ref()?;
-        (current.source_id == source_id).then_some(current.selection)
+        (current.source_id == source_id).then_some(current.allocation)
     }
 
-    pub(super) fn attached(&self) -> impl Iterator<Item = (&SubscriptionKey, &CurrentPublication)> {
+    pub(super) fn attached(&self) -> impl Iterator<Item = Attached<'_>> {
         self.entries
             .iter()
-            .filter_map(|(key, entry)| Some((key, entry.current.as_ref()?)))
+            .filter_map(|(key, entry)| Some((key, entry.intent, entry.current.as_ref()?)))
     }
 
-    pub(super) fn current(
-        &self,
-        key: &SubscriptionKey,
-    ) -> Option<(&SubscriptionKey, &CurrentPublication)> {
+    pub(super) fn current(&self, key: &SubscriptionKey) -> Option<Attached<'_>> {
         let (key, entry) = self.entries.get_key_value(key)?;
-        Some((key, entry.current.as_ref()?))
+        Some((key, entry.intent, entry.current.as_ref()?))
     }
 
     pub(super) fn attached_for_receiver(
         &self,
         receiver: &UserId,
-    ) -> impl Iterator<Item = (&SubscriptionKey, &CurrentPublication)> {
+    ) -> impl Iterator<Item = Attached<'_>> {
         self.by_receiver
             .get(receiver)
             .into_iter()
@@ -409,7 +408,7 @@ impl RouteGraph {
     pub(super) fn attached_for_source(
         &self,
         source_id: PublishedSourceId,
-    ) -> impl Iterator<Item = (&SubscriptionKey, &CurrentPublication)> {
+    ) -> impl Iterator<Item = Attached<'_>> {
         self.by_source
             .get(&source_id)
             .into_iter()
@@ -451,8 +450,7 @@ impl RouteGraph {
             let Some(current) = entry.current.as_mut() else {
                 continue;
             };
-            current.selection =
-                ConsumerSourceSelection::open(entry.intent.active().unwrap_or(true));
+            current.allocation = RouteAllocation::default();
             current.realization = ConsumerRealization::Absent;
         }
     }
@@ -563,13 +561,6 @@ impl ConsumerRealization {
 }
 
 impl CurrentPublication {
-    fn set_active(&mut self, active: bool) {
-        self.selection.set_active(active);
-        if !active {
-            self.clear_upgrade();
-        }
-    }
-
     fn clear_upgrade(&mut self) {
         if let ConsumerRealization::Committed(committed) = &mut self.realization {
             committed.pending_upgrade = None;
