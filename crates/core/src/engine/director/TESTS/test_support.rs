@@ -55,18 +55,6 @@ impl PendingUpgrade {
     }
 }
 
-impl RouteAllocation {
-    pub(in crate::engine) const fn for_test(
-        selector: SourceSelector,
-        pause_reason: Option<PolicyPauseReason>,
-    ) -> Self {
-        Self {
-            selector,
-            pause_reason,
-        }
-    }
-}
-
 impl ReceiverAllocation {
     pub(in crate::engine) const fn set_soft_pause_deadline_for_test(
         &mut self,
