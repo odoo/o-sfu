@@ -11,6 +11,9 @@
 
 mod audio;
 mod speakers;
+#[cfg(test)]
+#[path = "TESTS/mod.rs"]
+mod tests;
 mod video;
 
 use std::time::Instant;
