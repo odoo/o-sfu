@@ -49,6 +49,10 @@ impl PublishedSources {
         self.records.values()
     }
 
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut PublishedSource> {
+        self.records.values_mut()
+    }
+
     pub(in crate::engine) fn source(&self, id: PublishedSourceId) -> Option<&PublishedSource> {
         self.records.get(&id)
     }

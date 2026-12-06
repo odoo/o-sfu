@@ -66,6 +66,7 @@ fn protocol_core_ws_open_sends_auth_frame_immediately() {
             jwt: secrecy::SecretString::from("signed-token"),
             channel: Some(String::from("channel-1")),
             mid_reuse: true,
+            upload_demand: true,
         }))],
     );
 }

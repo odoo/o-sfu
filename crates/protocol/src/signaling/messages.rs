@@ -5,7 +5,8 @@ use serde_json::Value;
 use super::{
     AuthPayload, ClientBroadcastPayload, Envelope, PeerInfoPayload, PeerLeftPayload,
     RecordingActionResult, RequestId, ServerBroadcastPayload, SessionDescriptionPayload,
-    SourceDescriptor, StreamIntentPayload, SubscribePayload, TrackBinding, WelcomePayload,
+    SourceDescriptor, StreamIntentPayload, SubscribePayload, TrackBinding, UploadDemand,
+    WelcomePayload,
 };
 use crate::shared::{RecordingStateUpdate, UserInfo};
 
@@ -25,6 +26,7 @@ const SUBSCRIBE: &str = "subscribe";
 const SOURCES: &str = "sources";
 const TRACKS: &str = "tracks";
 const UNPUBLISH: &str = "unpublish";
+const UPLOADS: &str = "uploads";
 const WELCOME: &str = "welcome";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -166,6 +168,8 @@ pub enum ServerMessage {
     PeerLeft(PeerLeftPayload),
     Broadcast(ServerBroadcastPayload),
     RecordingChange(RecordingStateUpdate),
+    /// Every stream the recipient publishes, replacing the previous list.
+    Uploads(Vec<UploadDemand>),
 }
 
 impl ServerMessage {
@@ -185,6 +189,7 @@ impl ServerMessage {
             Self::PeerLeft(payload) => encode_message(PEER_LEFT, payload),
             Self::Broadcast(payload) => encode_message(BROADCAST, payload),
             Self::RecordingChange(payload) => encode_message(RECORDING_CHANGE, payload),
+            Self::Uploads(payload) => encode_message(UPLOADS, payload),
         }
     }
 
@@ -198,6 +203,7 @@ impl ServerMessage {
             PEER_LEFT => parse_payload(tag, payload).map(Self::PeerLeft),
             BROADCAST => parse_payload(tag, payload).map(Self::Broadcast),
             RECORDING_CHANGE => parse_payload(tag, payload).map(Self::RecordingChange),
+            UPLOADS => parse_payload(tag, payload).map(Self::Uploads),
             _ => Err(EnvelopeDecodeError::UnknownTag(tag.to_owned())),
         }
     }

@@ -59,7 +59,7 @@ test("generated Wasm conforms to the complete host-command contract", () => {
     assertCommands(core.onWsOpen(), [
         sendWebSocket({
             t: "auth",
-            p: { channel: "channel-a", jwt: "jwt-token", midReuse: true }
+            p: { channel: "channel-a", jwt: "jwt-token", midReuse: true, uploadDemand: true }
         })
     ]);
 
@@ -121,6 +121,10 @@ test("generated Wasm conforms to the complete host-command contract", () => {
         sendWebSocket({ t: "offer", p: { sdp: answerSdp }, r: "offer-7" })
     ]);
     assertCommands(core.onTransportReady(), [stateChange(SFU_CLIENT_STATE.CONNECTED)]);
+    const uploads = [{ type: "camera", needed: false }];
+    assertCommands(core.onWsMessage(encodeFrame({ t: "uploads", p: uploads })), [
+        { kind: COMMAND_KIND.SET_UPLOAD_DEMAND, uploads }
+    ]);
 
     const recordingCommands = core.startRecording({ audio: true, video: false });
     const { requestId, timeoutTimerId } = requireCommand(

@@ -6,6 +6,8 @@
     reason = "test assertions use panic, unwrap, expect, and direct indexing for clear failure messages"
 )]
 
+mod upload_demand;
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use o_sfu_model::{UserId, VideoLayoutIntent};

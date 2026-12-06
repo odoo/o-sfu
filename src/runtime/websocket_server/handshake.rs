@@ -33,6 +33,7 @@ pub(super) struct AuthenticatedJoin {
     pub(super) claims: WebSocketConnectClaims,
     pub(super) proof: WebSocketAuth,
     pub(super) mid_reuse: bool,
+    pub(super) upload_demand: bool,
 }
 
 #[derive(Debug, Error)]
@@ -150,6 +151,7 @@ async fn verify_auth_payload(
         claims,
         proof: WebSocketAuth(proof),
         mid_reuse: auth_payload.mid_reuse,
+        upload_demand: auth_payload.upload_demand,
     })
 }
 

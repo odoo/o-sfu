@@ -42,6 +42,22 @@ async fn dirty_marks_coalesce_without_consuming_the_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn observation_retry_comes_no_later_than_its_deadline() {
+    let signal = SourcePolicySignal::default();
+    let subscription = signal.subscribe();
+    let room = RoomInstanceId::from_raw(9);
+    let deadline = Instant::now() + Duration::from_millis(200);
+    signal.schedule_observation_retry(room, Some(deadline.into_std()));
+    let wait = subscription.wait_for_update();
+    tokio::pin!(wait);
+    assert_pending(wait.as_mut()).await;
+    advance(Duration::from_millis(199)).await;
+    assert_pending(wait.as_mut()).await;
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(wait.await, BTreeSet::from([room]));
+}
+
+#[tokio::test(start_paused = true)]
 async fn sleeping_consumer_observes_earlier_and_later_replacements() {
     let signal = SourcePolicySignal::default();
     let subscription = signal.subscribe();

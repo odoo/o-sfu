@@ -12,7 +12,8 @@ pub(super) use crate::{
         ClientResponse, Envelope, EnvelopeBatch, PeerInfoPayload, PeerLeftPayload, PeerSnapshot,
         RecordingActionResult, RecordingOptions, RequestId, ServerBroadcastPayload, ServerEnvelope,
         ServerMessage, ServerRequest, ServerResponse, SessionDescriptionPayload,
-        StreamIntentPayload, SubscribePayload, TrackBinding, WebSocketCloseCode, WelcomePayload,
+        StreamIntentPayload, SubscribePayload, TrackBinding, UploadDemand, WebSocketCloseCode,
+        WelcomePayload,
     },
 };
 

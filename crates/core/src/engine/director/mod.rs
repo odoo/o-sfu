@@ -22,10 +22,14 @@
 //! commit   accepted allocations, under the write lock
 //! ```
 //!
+//! Before any worker observation read, each turn advances the room's upload
+//! demand, which needs none. A failed read cannot delay an upload stop or
+//! resume, and its retry comes no later than the next upload stop.
+//!
 //! Turns serialize with publication activity so their transport effects cannot
 //! overtake each other. Gate and activity controls must be accepted before the
 //! matching allocation commits. Each turn replaces or cancels its earliest
-//! receiver-pressure or exact-target upgrade deadline.
+//! receiver-pressure, exact-target upgrade or upload stop deadline.
 
 mod action;
 mod allocation;

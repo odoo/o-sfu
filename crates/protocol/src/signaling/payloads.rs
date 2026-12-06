@@ -34,6 +34,12 @@ pub struct AuthPayload {
     /// field and every `mid_reuse` it feeds.
     #[serde(default, rename = "midReuse")]
     pub mid_reuse: bool,
+    /// The client sends a stream's media only while the latest `uploads`
+    /// message needs it or omits it.
+    ///
+    /// Clients released before this field omit it and get no `uploads`.
+    #[serde(default, rename = "uploadDemand")]
+    pub upload_demand: bool,
 }
 
 impl PartialEq for AuthPayload {
@@ -41,6 +47,7 @@ impl PartialEq for AuthPayload {
         self.jwt.expose_secret() == other.jwt.expose_secret()
             && self.channel == other.channel
             && self.mid_reuse == other.mid_reuse
+            && self.upload_demand == other.upload_demand
     }
 }
 
@@ -59,11 +66,14 @@ impl Serialize for AuthPayload {
             channel: Option<&'a str>,
             #[serde(rename = "midReuse")]
             mid_reuse: bool,
+            #[serde(rename = "uploadDemand")]
+            upload_demand: bool,
         }
         WireAuthPayload {
             jwt: self.jwt.expose_secret(),
             channel: self.channel.as_deref(),
             mid_reuse: self.mid_reuse,
+            upload_demand: self.upload_demand,
         }
         .serialize(serializer)
     }
@@ -112,6 +122,14 @@ pub enum UploadLayerPolicyRole {
     Featured,
     Thumbnail,
     DegradedThumbnail,
+}
+
+/// Whether a publisher sends the media of one of its streams.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadDemand {
+    #[serde(rename = "type")]
+    pub stream_type: StreamType,
+    pub needed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

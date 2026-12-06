@@ -139,7 +139,9 @@
 //! delivers one of these outputs:
 //!
 //! - [`UserOutbound::Message`](server::room::UserOutbound::Message): translate room events
-//!   into signaling messages for the client.
+//!   into signaling messages for the client. Drop
+//!   [`UploadDemandChanged`](server::room::RoomEventMessage::UploadDemandChanged) for a client
+//!   that cannot stop and resume its uploads on request.
 //! - [`UserOutbound::RemoteTracks`](server::room::UserOutbound::RemoteTracks): save the snapshot's
 //!   `requires_negotiation` flag, pass the snapshot to
 //!   [`fresh_remote_tracks`](prelude::MediaSession::fresh_remote_tracks) and send any returned

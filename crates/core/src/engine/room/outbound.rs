@@ -93,6 +93,9 @@ pub enum RoomEventMessage {
     },
     UserInfoChanged(BTreeMap<UserId, UserInfo>),
     RecordingStateChanged(RecordingStateUpdate),
+    /// Whether the recipient sends each of its sources. Replaces the previous
+    /// value. A source missing from it uploads.
+    UploadDemandChanged(BTreeMap<UserStreamId, bool>),
 }
 
 impl RoomEventMessage {
@@ -107,7 +110,8 @@ impl RoomEventMessage {
             }
             Self::UserJoined { .. }
             | Self::UserDeparted { .. }
-            | Self::RecordingStateChanged(_) => ROOM_EVENT_QUEUE_BYTES,
+            | Self::RecordingStateChanged(_)
+            | Self::UploadDemandChanged(_) => ROOM_EVENT_QUEUE_BYTES,
         }
     }
 }

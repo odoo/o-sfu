@@ -214,7 +214,7 @@ fn protocol_core_ignores_legacy_sources_with_or_without_tracks() -> serde_json::
 }
 
 #[test]
-fn protocol_core_emits_peer_and_recording_updates_from_server_messages() -> Result<(), String> {
+fn protocol_core_emits_state_updates_from_server_messages() -> Result<(), String> {
     let mut core = ProtocolCore::new();
     let _ = core.connect("wss://sfu.example.com/socket", "signed-token", None);
     let _ = core.accept_welcome(sample_welcome_payload());
@@ -303,6 +303,16 @@ fn protocol_core_emits_peer_and_recording_updates_from_server_messages() -> Resu
                 },
             },
         ]
+    );
+    assert_eq!(
+        core.on_ws_message(r#"[{"t":"uploads","p":[{"type":"camera","needed":false}]}]"#)
+            .as_slice(),
+        &[Command::SetUploadDemand {
+            uploads: vec![UploadDemand {
+                stream_type: StreamType::Camera,
+                needed: false,
+            }],
+        }]
     );
     Ok(())
 }

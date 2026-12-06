@@ -397,6 +397,36 @@ export async function disconnectPeer(page) {
     );
 }
 
+/** Closes the socket as a failed transport does, so the client recovers on a new peer connection. */
+export async function reconnectPeer(page) {
+    await page.evaluate(() => {
+        globalThis.__liveHarness.client._runtime._socketSession.close(4000);
+    });
+}
+
+/** RTP packets each bound sender has sent, summed over its encodings, and its capture state. */
+export async function localUploads(page) {
+    return page.evaluate(
+        async (streamTypes) => {
+            const harness = globalThis.__liveHarness;
+            const stats = await harness.client.getStats();
+            return Object.fromEntries(
+                streamTypes.map((streamType) => {
+                    const track = harness.localMedia?.[streamType]?.track;
+                    const packetsSent = [...(stats[streamType]?.values() ?? [])]
+                        .filter((report) => report.type === "outbound-rtp")
+                        .reduce((total, report) => total + (report.packetsSent ?? 0), 0);
+                    return [
+                        streamType,
+                        { enabled: track?.enabled, packetsSent, readyState: track?.readyState }
+                    ];
+                })
+            );
+        },
+        [...STREAM_TYPES]
+    );
+}
+
 export async function broadcast(page, message) {
     await page.evaluate((nextMessage) => {
         const harness = globalThis.__liveHarness;
@@ -606,6 +636,21 @@ export async function decodedFrameCount(page, sessionId, streamType) {
     );
 }
 
+/** RTP packets received for a remote audio track, or null before its receiver exists. */
+export async function receivedAudioPackets(page, sessionId) {
+    return page.evaluate(async (sessionId) => {
+        const harness = globalThis.__liveHarness;
+        const receiver = harness.receiverOf(harness.client._consumers.get(sessionId)?.audio?.track);
+        if (!receiver) {
+            return null;
+        }
+        const stats = await receiver.getStats();
+        return [...stats.values()]
+            .filter((report) => report.type === "inbound-rtp" && report.kind === "audio")
+            .reduce((total, report) => total + (report.packetsReceived ?? 0), 0);
+    }, sessionId);
+}
+
 export async function waitForDecodedRemoteVideoFrame(
     page,
     targetSessionId,
@@ -808,6 +853,7 @@ export async function spawnLiveServer({
     maxBitrateOut,
     maxVideoBitrate,
     outboundQueueByteCapacity,
+    uploadStopDwellMs,
     codecFlags = {}
 }) {
     const portOffset = test.info().project.use.transport === "tcp" ? TCP_PROJECT_PORT_OFFSET : 0;
@@ -836,6 +882,9 @@ export async function spawnLiveServer({
     }
     if (outboundQueueByteCapacity !== undefined) {
         env.USER_OUTBOUND_QUEUE_BYTE_CAPACITY = String(outboundQueueByteCapacity);
+    }
+    if (uploadStopDwellMs !== undefined) {
+        env.ROOM_UPLOAD_STOP_DWELL_MS = String(uploadStopDwellMs);
     }
     const child = spawn(
         "cargo",

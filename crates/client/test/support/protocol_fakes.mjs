@@ -236,6 +236,8 @@ export const buildWelcomeFrame = (peers = []) =>
 
 export const decodeSentFrame = (socket, index) => JSON.parse(socket.sent[index]);
 
+export const buildUploadsFrame = (uploads) => JSON.stringify([{ t: "uploads", p: uploads }]);
+
 export const createManualTimers = () => {
     let nextHandleId = 1;
     const allHandles = [];

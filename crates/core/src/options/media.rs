@@ -81,13 +81,16 @@ impl Default for RoomMediaLimits {
 /// `thumbnail_budget_divisor`. Soft pauses require continuous receiver pressure
 /// for `soft_pause_dwell`. Upgrades require one eligible target for `upgrade_dwell`.
 /// Headroom is removed before `audio_reserve_per_speaker` is subtracted
-/// for each admitted audio route the receiver consumes.
+/// for each admitted audio route the receiver consumes. A publisher stops
+/// uploading an audio or video source once no consumer has needed it for
+/// `upload_stop_dwell`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoAdaptationTuning {
     pub(crate) multiparty_scalable_video_threshold: usize,
     pub(crate) thumbnail_budget_divisor: u64,
     pub(crate) soft_pause_dwell: Duration,
     pub(crate) upgrade_dwell: Duration,
+    pub(crate) upload_stop_dwell: Duration,
     pub(crate) receiver_budget_headroom_percent: u8,
     pub(crate) audio_reserve_per_speaker: Bitrate,
 }
@@ -106,6 +109,10 @@ pub enum VideoAdaptationTuningError {
     SoftPauseDwellTooLong,
     #[error("upgrade dwell exceeds the portable deadline range")]
     UpgradeDwellTooLong,
+    #[error("upload stop dwell must be greater than zero")]
+    UploadStopDwellZero,
+    #[error("upload stop dwell exceeds the portable deadline range")]
+    UploadStopDwellTooLong,
     #[error("receiver budget headroom percent must not exceed 100")]
     ReceiverBudgetHeadroomPercentTooHigh,
 }
@@ -115,6 +122,9 @@ impl VideoAdaptationTuning {
     pub const DEFAULT_THUMBNAIL_BUDGET_DIVISOR: u64 = 2;
     pub const DEFAULT_SOFT_PAUSE_DWELL: Duration = Duration::from_millis(750);
     pub const DEFAULT_UPGRADE_DWELL: Duration = Duration::from_millis(750);
+    /// Spans a client reconnect, whose first retry waits one second, so the
+    /// routes it recreates find the upload still running.
+    pub const DEFAULT_UPLOAD_STOP_DWELL: Duration = Duration::from_secs(5);
     /// Bounds deadline addition to the roughly 100-year portable `Instant` range.
     ///
     /// See [`Instant` OS-specific behavior](std::time::Instant#os-specific-behaviors).
@@ -163,8 +173,33 @@ impl VideoAdaptationTuning {
             thumbnail_budget_divisor,
             soft_pause_dwell,
             upgrade_dwell,
+            upload_stop_dwell: Self::DEFAULT_UPLOAD_STOP_DWELL,
             receiver_budget_headroom_percent,
             audio_reserve_per_speaker,
+        })
+    }
+
+    /// Replaces [`Self::DEFAULT_UPLOAD_STOP_DWELL`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VideoAdaptationTuningError::UploadStopDwellZero`] when
+    /// `upload_stop_dwell` is zero and
+    /// [`VideoAdaptationTuningError::UploadStopDwellTooLong`] when it exceeds
+    /// [`Self::MAX_DWELL`].
+    pub const fn with_upload_stop_dwell(
+        self,
+        upload_stop_dwell: Duration,
+    ) -> Result<Self, VideoAdaptationTuningError> {
+        if upload_stop_dwell.is_zero() {
+            return Err(VideoAdaptationTuningError::UploadStopDwellZero);
+        }
+        if upload_stop_dwell.as_nanos() > Self::MAX_DWELL.as_nanos() {
+            return Err(VideoAdaptationTuningError::UploadStopDwellTooLong);
+        }
+        Ok(Self {
+            upload_stop_dwell,
+            ..self
         })
     }
 }
@@ -176,6 +211,7 @@ impl Default for VideoAdaptationTuning {
             thumbnail_budget_divisor: Self::DEFAULT_THUMBNAIL_BUDGET_DIVISOR,
             soft_pause_dwell: Self::DEFAULT_SOFT_PAUSE_DWELL,
             upgrade_dwell: Self::DEFAULT_UPGRADE_DWELL,
+            upload_stop_dwell: Self::DEFAULT_UPLOAD_STOP_DWELL,
             receiver_budget_headroom_percent: Self::DEFAULT_RECEIVER_BUDGET_HEADROOM_PERCENT,
             audio_reserve_per_speaker: Self::DEFAULT_AUDIO_RESERVE_PER_SPEAKER,
         }

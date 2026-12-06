@@ -602,6 +602,7 @@ fn protocol_core_fresh_connect_supersedes_pending_recovery() {
             jwt: secrecy::SecretString::from("other-token"),
             channel: Some(String::from("other-room")),
             mid_reuse: true,
+            upload_demand: true,
         }))],
     );
 }

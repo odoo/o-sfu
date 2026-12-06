@@ -17,11 +17,13 @@ mod route_graph;
 mod source_index;
 mod subscription;
 mod topology;
+mod upload_demand;
 
 #[cfg(test)]
 #[expect(non_snake_case, reason = "test modules map to local TESTS directories")]
 mod TESTS;
 
+use self::upload_demand::UploadDemand;
 pub(super) use self::{
     consumer_setup::{
         CommittedConsumerSetup, ConsumerSetupOrigin, ConsumerSetupOutcome, ConsumerSetupTarget,
@@ -62,6 +64,7 @@ pub(in crate::engine) struct PublishedSource {
     pub rtp: rtp::MediaStream,
     pub active: bool,
     pub activity_revision: SourceActivityRevision,
+    upload: UploadDemand,
 }
 
 #[derive(Debug, Clone)]

@@ -235,6 +235,8 @@ impl ProtocolHarnessPeer {
                     self.recording_state = state;
                     Vec::new()
                 }
+                // The harness peer sends no media to gate.
+                Command::SetUploadDemand { .. } => Vec::new(),
                 Command::EmitEvent { event } => {
                     self.updates.push(project_protocol_event(event));
                     Vec::new()

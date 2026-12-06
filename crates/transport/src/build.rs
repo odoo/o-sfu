@@ -114,6 +114,7 @@ impl MediaTransport {
             profile,
             metrics: deps.metrics,
             source_policy_signal,
+            packet_sinks: deps.packet_sink_registry,
             _tcp_acceptor: tcp_acceptor,
         })
     }

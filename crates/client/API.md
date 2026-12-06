@@ -165,6 +165,12 @@ reactivates the committed publication without another SDP exchange. Disconnect,
 recovery and peer replacement clear the old peer-generation MID. Session close
 or replacement performs the complete server-side publication teardown.
 
+The server also stops a published stream that no participant or recording
+needs. The client then sends no media for it, through `replaceTrack(null)` on
+the same sender, and sends again with `replaceTrack(track)` as soon as the
+server needs it. The supplied track keeps running and stays enabled. Each new
+peer connection sends every published stream until the server stops one.
+
 ### updateUpload(type, track)
 
 Deprecated compatibility alias for `publish(type, track)`.

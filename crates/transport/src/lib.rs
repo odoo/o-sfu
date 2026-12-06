@@ -126,7 +126,7 @@ pub(crate) use worker::{RtcWorker, WorkerAssignment};
 
 pub(crate) use self::state::{route_control::PacketLayerGate, ufrag_worker_map::UfragWorkerMap};
 pub use self::workers::WorkerPlacementState;
-use self::workers::signaling_to_str0m_media_kind;
+use self::{packet_sink_registry::RoomPacketSinkRegistry, workers::signaling_to_str0m_media_kind};
 
 #[derive(Clone, Debug)]
 struct RtcWorkerConfig {
@@ -155,6 +155,7 @@ pub struct MediaTransport {
     metrics: Arc<RuntimeMetrics>,
     /// Coalesces transport observations for room policy.
     source_policy_signal: SourcePolicySignal,
+    packet_sinks: Arc<RoomPacketSinkRegistry>,
     _tcp_acceptor: Option<Arc<TcpAcceptor>>,
 }
 

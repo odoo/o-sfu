@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    buildUploadsFrame,
     buildWelcomeFrame,
     decodeSentFrame,
     sentPublishCount,
@@ -153,6 +154,63 @@ test("cancelled track detach cannot clear a recovered peer binding", async () =>
         (transceiver) => transceiver.mid === "2"
     ).sender;
     assert.equal(recoveredSender.track, thirdTrack);
+});
+
+async function connectWithBoundCamera(camera) {
+    const harness = createRecoveryHarness();
+    await connectRealWithWelcome(harness);
+    harness.client.publish("camera", camera);
+    await tick();
+    await harness.emitMessage(buildNegotiationFrame("offer", "7", "1"));
+    const sender = harness.peerConnections[0].transceivers[1].sender;
+    assert.equal(sender.track, camera);
+    return { harness, sender };
+}
+
+test("each uploads state replaces the previous one without touching capture", async () => {
+    const camera = createCameraTrack("camera-track");
+    const { harness, sender } = await connectWithBoundCamera(camera);
+    assert.equal(decodeSentFrame(harness.sockets[0], 0)[0].p.uploadDemand, true);
+
+    await harness.emitMessage(buildUploadsFrame([{ type: "camera", needed: false }]));
+    assert.equal(sender.track, null);
+    assert.equal(camera.readyState, "live");
+    assert.equal(camera.enabled, true);
+
+    // The next state omits the camera, which then uploads again.
+    await harness.emitMessage(buildUploadsFrame([{ type: "audio", needed: false }]));
+    assert.equal(sender.track, camera);
+});
+
+test("unpublish wins over an upload the server needs", async () => {
+    const { harness, sender } = await connectWithBoundCamera(createCameraTrack("camera-track"));
+
+    harness.client.publish("camera", null);
+    await tick();
+    await harness.emitMessage(buildUploadsFrame([{ type: "camera", needed: false }]));
+    await harness.emitMessage(buildUploadsFrame([{ type: "camera", needed: true }]));
+    assert.equal(sender.track, null);
+});
+
+test("a new peer connection uploads a stream the previous one stopped", async () => {
+    const camera = createCameraTrack("camera-track");
+    const { harness, sender } = await connectWithBoundCamera(camera);
+    await harness.emitMessage(buildUploadsFrame([{ type: "camera", needed: false }]));
+    assert.equal(sender.track, null);
+
+    harness.sockets[0].emitClose(1011);
+    await tick();
+    await authenticateRecovery(harness);
+    await harness.emitMessage(buildNegotiationFrame("offer", "recovery-offer", "1"), 1);
+    await harness.emitMessage(
+        buildVideoRenegotiationFrame("recovery-renegotiation", { mid: "2" }),
+        1
+    );
+
+    const recoveredSender = harness.peerConnections[1].transceivers.find(
+        (transceiver) => transceiver.mid === "2"
+    ).sender;
+    assert.equal(recoveredSender.track, camera);
 });
 
 test("updateUpload pauses then reuses the negotiated sender without another answer", async () => {

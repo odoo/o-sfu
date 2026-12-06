@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Instant};
 
 use o_sfu_model::UserId;
 use o_sfu_router::{
@@ -106,6 +106,16 @@ impl RoomTestApi<'_> {
         };
         StagedPublish::new(validated_descriptor, transport_media_id)
             .commit_with_parameters(self.room, consumable_rtp_parameters)
+            .await
+    }
+
+    /// Advances upload demand as a source policy turn at `now` does and
+    /// returns the next stop deadline.
+    pub async fn update_upload_demand_at(self, now: Instant) -> Option<Instant> {
+        self.room
+            .lock_source_policy()
+            .await
+            .update_upload_demand(now)
             .await
     }
 

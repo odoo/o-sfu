@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use o_sfu_model::UserId;
@@ -23,6 +24,7 @@ use super::{
     producer::allocate_source_descriptor,
     route_graph::{Attached, RouteGraph},
     source_index::PublishedSources,
+    upload_demand::{UploadDemand, UploadDemandChanges, UploadDemandInputs},
 };
 use crate::{
     ConnectionId, MediaWorkerId, RoomInstanceId,
@@ -47,9 +49,10 @@ mod topology_support;
 /// effects resolve from the same committed placement.
 ///
 /// Only `RoomTopology` mutates `router`, `sources` and `route_graph`, so it
-/// alone decides which changes advance the video allocation revision and
-/// keeps routes attached to current sources and placements. Readers borrow
-/// them through [`Self::router`], [`Self::sources`] and [`Self::route_graph`].
+/// alone decides which changes advance the video allocation revision or mark
+/// upload demand stale and keeps routes attached to current sources and
+/// placements. Readers borrow them through [`Self::router`],
+/// [`Self::sources`] and [`Self::route_graph`].
 ///
 /// Transport-facing mutations return resolved work for execution after the room
 /// state lock is released.
@@ -61,6 +64,9 @@ pub struct RoomTopology {
     router: Router,
     // Revision of committed video allocation inputs across transport awaits.
     video_allocation_revision: u64,
+    // Marked stale by each change of the sources, of subscription activity or
+    // of the setups and routes of active subscriptions.
+    upload_demand: UploadDemandInputs,
 }
 
 /// The new placement is authoritative before displaced-session cleanup is returned.
@@ -101,6 +107,7 @@ impl RoomTopology {
             route_graph: RouteGraph::new(pending_target_limit),
             router: Router::new(runtime_context.primary_router(), router_rtp_capabilities),
             video_allocation_revision: 0,
+            upload_demand: UploadDemandInputs::default(),
         }
     }
 
@@ -241,6 +248,27 @@ impl RoomTopology {
             .then(|| owner.clone())
     }
 
+    pub(super) const fn upload_demand(&self) -> UploadDemandInputs {
+        self.upload_demand
+    }
+
+    /// Advances each source's upload toward current need. `packet_sink`
+    /// reports whether the room has a registered packet sink.
+    pub(super) fn update_upload_demand(
+        &mut self,
+        packet_sink: bool,
+        now: Instant,
+        dwell: Duration,
+    ) -> UploadDemandChanges {
+        self.upload_demand.update(
+            &mut self.sources,
+            &self.route_graph,
+            packet_sink,
+            now,
+            dwell,
+        )
+    }
+
     pub(in crate::engine::room) fn committed_consumer_routes(
         &self,
     ) -> impl Iterator<Item = ConsumerRouteView<'_>> {
@@ -269,6 +297,7 @@ impl RoomTopology {
         let detached = !routes.is_empty();
         if detached {
             self.invalidate_video_allocation();
+            self.upload_demand.mark_stale();
         }
         let teardown = Self::media_teardowns([], routes).collect();
         (teardown, detached)
@@ -446,6 +475,7 @@ impl RoomTopology {
         let source = self.sources.remove(source_id)?;
         let routes = self.route_graph.detach_source(source_id);
         self.invalidate_video_allocation();
+        self.upload_demand.mark_stale();
         Some((source, routes))
     }
 
@@ -483,7 +513,9 @@ impl RoomTopology {
             rtp,
             active: true,
             activity_revision: SourceActivityRevision::default(),
+            upload: UploadDemand::default(),
         });
+        self.upload_demand.mark_stale();
         Ok(source_id)
     }
 
@@ -583,6 +615,7 @@ impl RoomTopology {
         );
         if previous_session_key.is_some() {
             self.invalidate_video_allocation();
+            self.upload_demand.mark_stale();
         }
         Ok(SessionPlacementCommit {
             transport_session_key,
@@ -596,6 +629,7 @@ impl RoomTopology {
         removed.extend(self.route_graph.remove_receiver(user_id));
         let evictions = self.route_graph.publisher_left(user_id);
         self.invalidate_video_allocation();
+        self.upload_demand.mark_stale();
         let teardown = Self::media_teardowns(sources, removed);
         if let Some(error) = self.router.remove_session(user_id).err() {
             error!(?user_id, ?error, "failed to remove user from room router");
@@ -651,6 +685,7 @@ impl RoomTopology {
             target.source_id,
             allocation,
         )?;
+        self.upload_demand.mark_stale();
         Some(PendingConsumerSetup {
             target,
             reservation,
@@ -661,6 +696,7 @@ impl RoomTopology {
 
     pub(super) fn release_consumer_setup(&mut self, setup: &PendingConsumerSetup) {
         self.route_graph.release_consumer_setup(&setup.reservation);
+        self.upload_demand.mark_stale();
     }
 
     /// Merges sparse intent before projecting activity to an attached route.
@@ -683,6 +719,7 @@ impl RoomTopology {
         if intent.is_empty() {
             return commit;
         }
+        let was_active = self.route_graph.intent(key).is_active();
         commit.evictions = self
             .route_graph
             .merge_intent(key, intent, publisher_present);
@@ -690,6 +727,9 @@ impl RoomTopology {
         let Some(active) = intent.active() else {
             return commit;
         };
+        if active != was_active {
+            self.upload_demand.mark_stale();
+        }
         let Some(source) = self
             .sources
             .id_for_owner_stream(&key.publisher, &key.stream)

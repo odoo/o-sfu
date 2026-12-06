@@ -1,9 +1,16 @@
-use o_sfu_protocol::wire::{ServerMessage, ServerRequest, TrackBinding};
+use std::collections::BTreeMap;
+
+use o_sfu_protocol::wire::{
+    ClientBroadcastPayload, ServerMessage, ServerRequest, TrackBinding, UploadDemand,
+};
 use o_sfu_router::{
     rtp::MediaStream, test_support::rtp_samples::sample_simulcast_video_rtp_parameters,
 };
+use secrecy::SecretString;
+use serde_json::json;
 
 use super::fixtures::*;
+use crate::core::prelude::{SourceSubscriptionIntent, VideoAdaptationTuning};
 
 #[tokio::test]
 async fn protocol_user_does_not_overlap_topology_renegotiations() {
@@ -14,7 +21,7 @@ async fn protocol_user_does_not_overlap_topology_renegotiations() {
     };
 
     assert!(
-        publish_until_ready(&room, StreamType::Camera, "cam-queue")
+        publish_until_ready(&room, &UserId::Integer(81), StreamType::Camera, "cam-queue")
             .await
             .is_some(),
         "publisher should be ready"
@@ -38,9 +45,14 @@ async fn protocol_user_does_not_overlap_topology_renegotiations() {
         };
 
     assert!(
-        publish_until_ready(&room, StreamType::Screen, "screen-queue")
-            .await
-            .is_some(),
+        publish_until_ready(
+            &room,
+            &UserId::Integer(81),
+            StreamType::Screen,
+            "screen-queue"
+        )
+        .await
+        .is_some(),
         "second publish should succeed"
     );
     assert_no_protocol_request_before_idle(&mut subscriber_socket).await;
@@ -128,13 +140,18 @@ async fn answer_initial_offer(websocket: &mut TestWebSocket, answer_name: &str) 
     .await
 }
 
-async fn publish_until_ready(room: &Arc<Room>, stream_type: StreamType, mid: &str) -> Option<()> {
+async fn publish_until_ready(
+    room: &Arc<Room>,
+    user_id: &UserId,
+    stream_type: StreamType,
+    mid: &str,
+) -> Option<()> {
     timeout(Duration::from_secs(1), async {
         loop {
             if room
                 .test_api()
                 .publish_intent(
-                    &UserId::Integer(81),
+                    user_id,
                     &source_publish_intent_for_stream_type(stream_type),
                     sample_video_rtp_parameters(mid),
                 )
@@ -149,6 +166,129 @@ async fn publish_until_ready(room: &Arc<Room>, stream_type: StreamType, mid: &st
     .await
     .ok()
     .flatten()
+}
+
+/// The room stops needing both cameras. Only the client that announced
+/// `uploadDemand` hears of it.
+#[tokio::test]
+async fn uploads_reach_only_clients_that_announced_upload_demand() {
+    let server = TestServerBuilder::new()
+        .spawn()
+        .await
+        .expect("test server should start");
+    let room = create_room(&server, "issuer-upload-demand", CreateRoomQuery::default())
+        .await
+        .expect("test room should be served");
+    let (current_user, legacy_user) = (UserId::Integer(81), UserId::Integer(82));
+    let mut current = negotiated_socket(&server, &room, &current_user, true)
+        .await
+        .expect("current client should negotiate");
+    let mut legacy = negotiated_socket(&server, &room, &legacy_user, false)
+        .await
+        .expect("legacy client should negotiate");
+    let camera_off = BTreeMap::from([(
+        stream_id_for_stream_type(StreamType::Camera),
+        SourceSubscriptionIntent::new(Some(false), None),
+    )]);
+    for (publisher, receiver) in [(&current_user, &legacy_user), (&legacy_user, &current_user)] {
+        publish_until_ready(&room, publisher, StreamType::Camera, "cam-upload")
+            .await
+            .expect("camera should publish");
+        assert!(
+            room.test_api()
+                .update_subscription(receiver, publisher, &camera_off)
+                .await
+        );
+    }
+
+    room.test_api()
+        .update_upload_demand_at(Instant::now() + VideoAdaptationTuning::DEFAULT_UPLOAD_STOP_DWELL)
+        .await;
+    // The room queues `uploads` before this broadcast reaches the legacy client.
+    let broadcast = ClientEnvelope::Message(ClientMessage::Broadcast(ClientBroadcastPayload {
+        message: json!("after uploads"),
+    }))
+    .into_envelope()
+    .expect("broadcast should encode");
+    current
+        .send(tungstenite::Message::Text(
+            serde_json::to_string(&vec![broadcast])
+                .expect("batch should encode")
+                .into(),
+        ))
+        .await
+        .expect("broadcast should send");
+
+    let uploads = loop {
+        let batch = read_protocol_server_batch(&mut current)
+            .await
+            .expect("current client should receive uploads");
+        if let Some(ServerMessage::Uploads(uploads)) = server_messages(batch)
+            .into_iter()
+            .find(|message| matches!(message, ServerMessage::Uploads(_)))
+        {
+            break uploads;
+        }
+    };
+    assert_eq!(
+        uploads,
+        vec![UploadDemand {
+            stream_type: StreamType::Camera,
+            needed: false,
+        }]
+    );
+    loop {
+        let messages = server_messages(
+            read_protocol_server_batch(&mut legacy)
+                .await
+                .expect("legacy client should receive the broadcast"),
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| matches!(message, ServerMessage::Uploads(_)))
+        );
+        if messages
+            .iter()
+            .any(|message| matches!(message, ServerMessage::Broadcast(_)))
+        {
+            break;
+        }
+    }
+    server.shutdown().await;
+}
+
+async fn negotiated_socket(
+    server: &TestServer,
+    room: &Room,
+    user_id: &UserId,
+    upload_demand: bool,
+) -> Option<TestWebSocket> {
+    let token = signed_connect_claims(TEST_ROOM_KEY, room.uuid(), user_id.clone())?;
+    let auth = encode_protocol_auth(AuthPayload {
+        jwt: SecretString::from(token),
+        channel: None,
+        mid_reuse: true,
+        upload_demand,
+    })?;
+    let mut websocket = connect_websocket(server).await?;
+    websocket
+        .send(tungstenite::Message::Text(auth.into()))
+        .await
+        .ok()?;
+    read_welcome(&mut websocket).await?;
+    answer_initial_offer(&mut websocket, "upload-demand-answer").await?;
+    Some(websocket)
+}
+
+fn server_messages(batch: EnvelopeBatch) -> Vec<ServerMessage> {
+    batch
+        .into_iter()
+        .filter_map(|envelope| match ServerEnvelope::decode(envelope).ok()? {
+            ServerEnvelope::Message(message) => Some(message),
+            ServerEnvelope::Request { .. } | ServerEnvelope::Response { .. } => None,
+        })
+        .collect()
 }
 
 type RenegotiationRequest = (RequestId, ServerRequest);

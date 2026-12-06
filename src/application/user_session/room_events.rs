@@ -1,9 +1,13 @@
 use o_sfu_protocol::wire::{
     PeerInfoPayload, PeerLeftPayload, ServerBroadcastPayload, ServerEnvelope, ServerMessage,
+    UploadDemand,
 };
 
 use super::{User, UserError, UserOutput};
-use crate::runtime::room::{RoomEventMessage, UserOutbound};
+use crate::{
+    application::stream_catalog::stream_type_for_stream_id,
+    runtime::room::{RoomEventMessage, UserOutbound},
+};
 
 impl User {
     pub(crate) async fn apply_room_outbound(
@@ -45,6 +49,21 @@ impl User {
                         state,
                     )));
                 }
+                RoomEventMessage::UploadDemandChanged(uploads) if self.upload_demand => {
+                    output.push(ServerEnvelope::Message(ServerMessage::Uploads(
+                        uploads
+                            .into_iter()
+                            .filter_map(|(stream_id, needed)| {
+                                Some(UploadDemand {
+                                    stream_type: stream_type_for_stream_id(&stream_id)?,
+                                    needed,
+                                })
+                            })
+                            .collect(),
+                    )));
+                }
+                // Clients released before `uploadDemand` upload every stream.
+                RoomEventMessage::UploadDemandChanged(_) => {}
             },
             UserOutbound::RemoteTracks(snapshot) => {
                 let requires_negotiation = snapshot.requires_negotiation;

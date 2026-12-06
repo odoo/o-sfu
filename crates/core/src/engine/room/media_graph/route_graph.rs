@@ -192,6 +192,16 @@ impl RouteGraph {
             .count()
     }
 
+    /// Sources an active subscription consumes through a pending or committed
+    /// route. Policy pauses do not withdraw a source.
+    pub(super) fn consumed_sources(&self) -> impl Iterator<Item = PublishedSourceId> + '_ {
+        self.entries
+            .values()
+            .filter(|entry| entry.intent.is_active() && entry.has_consumer_setup_or_route())
+            .filter_map(|entry| entry.current.as_ref())
+            .map(|current| current.source_id)
+    }
+
     pub(super) fn merge_intent(
         &mut self,
         key: &SubscriptionKey,
