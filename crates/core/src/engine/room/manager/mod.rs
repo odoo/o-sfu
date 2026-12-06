@@ -12,7 +12,7 @@ use std::{
     future::Future,
     net::IpAddr,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::{
@@ -323,8 +323,9 @@ impl RoomManager {
 
     /// Yields each requested room after its ordered policy turn completes.
     ///
-    /// Worker reads are shared within the batch. Missing rooms also complete.
-    /// Failed observations schedule a retry before completing their room.
+    /// Worker reads are shared within the batch. Upload demand advances before
+    /// them. Missing rooms also complete. Failed observations schedule a retry,
+    /// no later than the next upload stop, before completing their room.
     /// Dropping the stream cancels pending turns, including accepted effects.
     pub async fn source_policy_turns(
         &self,
@@ -376,12 +377,19 @@ impl RoomManager {
                     .collect::<Option<Vec<_>>>();
                 async move {
                     let room_id = room.instance_id();
+                    // Upload demand reads no worker observation. A slow worker
+                    // must not hold back its stops and resumes.
+                    let upload_stop = room
+                        .lock_source_policy()
+                        .await
+                        .update_upload_demand(Instant::now())
+                        .await;
                     let Some(worker_reads) = worker_reads else {
-                        media_transport.schedule_source_policy_retry(room_id);
+                        media_transport.schedule_source_policy_retry(room_id, upload_stop);
                         return room_id;
                     };
                     let Ok(snapshots) = try_join_all(worker_reads).await else {
-                        media_transport.schedule_source_policy_retry(room_id);
+                        media_transport.schedule_source_policy_retry(room_id, upload_stop);
                         return room_id;
                     };
                     let guard = room.lock_source_policy().await;
@@ -389,7 +397,7 @@ impl RoomManager {
                         return room_id;
                     };
                     if director::policy_worker_indices(&room).await != worker_indices {
-                        media_transport.schedule_source_policy_retry(room_id);
+                        media_transport.schedule_source_policy_retry(room_id, upload_stop);
                         return room_id;
                     }
                     let source_ids = {

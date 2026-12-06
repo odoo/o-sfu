@@ -27,6 +27,12 @@ export type NegotiationUploadSlot = {
     simulcastEncodings?: readonly NegotiationUploadEncoding[];
 };
 
+/** Whether the client sends a published stream's media. */
+export type UploadDemand = {
+    type: StreamType;
+    needed: boolean;
+};
+
 export type TrackBinding = {
     mid: string;
     sessionId: SessionId;
@@ -49,6 +55,7 @@ export const COMMAND_KIND = {
     CLOSE_PEER_CONNECTION: "closePeerConnection",
     SET_AVAILABLE_FEATURES: "setAvailableFeatures",
     SET_RECORDING_STATE: "setRecordingState",
+    SET_UPLOAD_DEMAND: "setUploadDemand",
     EMIT_STATE_CHANGE: "emitStateChange",
     EMIT_UPDATE: "emitUpdate",
     BEGIN_PENDING_REQUEST: "beginPendingRequest",
@@ -98,6 +105,7 @@ export type HostCommand =
     | { kind: typeof COMMAND_KIND.CLOSE_WEB_SOCKET; code: number }
     | { kind: typeof COMMAND_KIND.SET_AVAILABLE_FEATURES; features: AvailableFeatures }
     | { kind: typeof COMMAND_KIND.SET_RECORDING_STATE; state: RecordingFlags }
+    | { kind: typeof COMMAND_KIND.SET_UPLOAD_DEMAND; uploads: UploadDemand[] }
     | { kind: typeof COMMAND_KIND.EMIT_STATE_CHANGE; state: ConnectionState; cause?: string }
     | { kind: typeof COMMAND_KIND.EMIT_UPDATE; update: HostUpdate }
     | { kind: typeof COMMAND_KIND.BEGIN_PENDING_REQUEST; request: PendingRequest }

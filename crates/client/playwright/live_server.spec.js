@@ -1,5 +1,6 @@
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { expect, test } from "./transport_fixtures.mjs";
 import { WS_CLOSE_CODE } from "../dist/protocol_contract.js";
@@ -15,6 +16,7 @@ import {
     latestInfoUpdate,
     latestTrackUpdate,
     localSenderEncodings,
+    localUploads,
     observeNegotiationNeeded,
     observeNegotiations,
     pauseStream,
@@ -24,6 +26,8 @@ import {
     publishSyntheticAudio,
     publishSyntheticCamera,
     publishSyntheticScreen,
+    receivedAudioPackets,
+    reconnectPeer,
     roomUserInfo,
     setStreamDownload,
     setStreamLayout,
@@ -37,6 +41,8 @@ const PUBLISHER_SESSION_ID = 41;
 const REPAIRED_RID_EXTENSION = "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id";
 const SUBSCRIBER_SESSION_ID = 42;
 const STUN_MAGIC_COOKIE = 0x2112a442;
+const UPLOAD_STOP_DWELL_MS = 1_000;
+const UPLOAD_SAMPLE_MS = 1_000;
 
 test("unresponsive STUN does not block the initial answer", async ({ browserName, context }) => {
     test.skip(browserName !== "chromium", "Chromium-specific ICE gathering regression");
@@ -244,6 +250,149 @@ test("late-joining subscriber receives the already-live publication", async ({ c
             kind: "video",
             readyState: "live"
         });
+});
+
+test("uploads stop without consumers and each new subscriber decodes them", async ({
+    browserName,
+    context
+}) => {
+    test.setTimeout(120_000);
+    const firefox = browserName === "firefox";
+    const server = await spawnLiveServer({
+        bindPort: firefox ? 18096 : 18095,
+        rtcMinPort: firefox ? 28712 : 28680,
+        rtcMaxPort: firefox ? 28743 : 28711,
+        uploadStopDwellMs: UPLOAD_STOP_DWELL_MS
+    });
+    try {
+        const channelUuid = await createChannel({
+            authKey: server.authKey,
+            httpBaseUrl: server.httpBaseUrl
+        });
+        const join = async (page, sessionId) => {
+            await connectPeer(page, {
+                channelUuid,
+                jwt: createConnectToken(channelUuid, sessionId),
+                url: server.wsUrl
+            });
+            await expect.poll(async () => (await peerSnapshot(page)).state).toBe("connected");
+        };
+        const publisher = await createPeerPage(context);
+        // Packets per second of each stream over one sample once all streams
+        // send or all stop, with the capture state at its end.
+        const expectUploads = async (sending) => {
+            let sample;
+            await expect
+                .poll(
+                    async () => {
+                        const before = await localUploads(publisher);
+                        await delay(UPLOAD_SAMPLE_MS);
+                        const after = await localUploads(publisher);
+                        sample = Object.fromEntries(
+                            Object.entries(after).map(([streamType, upload]) => [
+                                streamType,
+                                {
+                                    ...upload,
+                                    packetsPerSecond:
+                                        ((upload.packetsSent - before[streamType].packetsSent) *
+                                            1000) /
+                                        UPLOAD_SAMPLE_MS
+                                }
+                            ])
+                        );
+                        return Object.values(sample).map((upload) => upload.packetsPerSecond > 0);
+                    },
+                    { timeout: 20_000 }
+                )
+                .toEqual([sending, sending, sending]);
+            for (const upload of Object.values(sample)) {
+                expect(upload).toMatchObject({ enabled: true, readyState: "live" });
+            }
+            return Object.fromEntries(
+                Object.entries(sample).map(([streamType, upload]) => [
+                    streamType,
+                    upload.packetsPerSecond
+                ])
+            );
+        };
+        // Milliseconds from joining until camera and screen frames decode and
+        // audio packets arrive.
+        const subscribe = async (sessionId) => {
+            const subscriber = await createPeerPage(context);
+            const joinedAt = Date.now();
+            await join(subscriber, sessionId);
+            for (const streamType of ["camera", "screen"]) {
+                await expect
+                    .poll(
+                        async () =>
+                            (await peerSnapshot(subscriber)).consumers[
+                                String(PUBLISHER_SESSION_ID)
+                            ]?.[streamType]
+                    )
+                    .toMatchObject({ readyState: "live" });
+                await waitForDecodedRemoteVideoFrame(subscriber, PUBLISHER_SESSION_ID, streamType);
+            }
+            // The publisher's audio also resumes for a consumed camera, since
+            // speaker detection needs it. Only received packets prove delivery.
+            await expect
+                .poll(() => receivedAudioPackets(subscriber, PUBLISHER_SESSION_ID))
+                .toBeGreaterThan(0);
+            return { subscriber, firstMediaMs: Date.now() - joinedAt };
+        };
+        const unsubscribe = async (subscriber) => {
+            await disconnectPeer(subscriber);
+            await subscriber.close();
+        };
+
+        await join(publisher, PUBLISHER_SESSION_ID);
+        await publishSyntheticAudio(publisher, "demand-audio");
+        await publishSyntheticCamera(publisher, "demand-camera");
+        await publishSyntheticScreen(publisher, "demand-screen");
+        const first = await subscribe(SUBSCRIBER_SESSION_ID);
+        const sendingPacketsPerSecond = await expectUploads(true);
+        await unsubscribe(first.subscriber);
+        const stoppedPacketsPerSecond = await expectUploads(false);
+
+        const afterLeave = await subscribe(SUBSCRIBER_SESSION_ID + 1);
+        await expectUploads(true);
+        await unsubscribe(afterLeave.subscriber);
+        await expectUploads(false);
+
+        const stateChangeCount = (await peerSnapshot(publisher)).stateChanges.length;
+        await reconnectPeer(publisher);
+        await expect
+            .poll(async () =>
+                (await peerSnapshot(publisher)).stateChanges
+                    .slice(stateChangeCount)
+                    .map((change) => change.state)
+            )
+            .toEqual(expect.arrayContaining(["recovering", "connected"]));
+        // The new peer connection uploads until the room's stop reaches it.
+        await expect
+            .poll(async () =>
+                Object.values(await localUploads(publisher)).every(
+                    (upload) => upload.packetsSent > 0
+                )
+            )
+            .toBe(true);
+        await expectUploads(false);
+        const afterReconnect = await subscribe(SUBSCRIBER_SESSION_ID + 2);
+        await expectUploads(true);
+
+        test.info().annotations.push({
+            type: "upload demand",
+            description: JSON.stringify({
+                browserName,
+                sendingPacketsPerSecond,
+                stoppedPacketsPerSecond,
+                firstMediaMs: first.firstMediaMs,
+                firstMediaAfterLeaveMs: afterLeave.firstMediaMs,
+                firstMediaAfterReconnectMs: afterReconnect.firstMediaMs
+            })
+        });
+    } finally {
+        await server.stop();
+    }
 });
 
 test("a publisher joining after another left takes its sections as one sync group", async ({

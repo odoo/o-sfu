@@ -37,6 +37,7 @@ pub(super) fn handle_server_message(core: &mut ProtocolCore, message: ServerMess
                 event: ProtocolEvent::RecordingStateChanged { state: payload },
             },
         ],
+        ServerMessage::Uploads(uploads) => vec![Command::SetUploadDemand { uploads }],
     }
 }
 

@@ -154,6 +154,7 @@ async fn admit(
         claims,
         proof,
         mid_reuse,
+        upload_demand,
     }: AuthenticatedJoin,
     remote: Arc<str>,
     writer: &mut WsWriter,
@@ -179,7 +180,7 @@ async fn admit(
         )
         .await
     {
-        Ok(session) => Some((proof, User::new(session, remote), outbound)),
+        Ok(session) => Some((proof, User::new(session, remote, upload_demand), outbound)),
         Err(_error) if services.shutdown.is_cancelled() => {
             close_writer_bounded(writer, CloseCode::Leaving).await;
             None

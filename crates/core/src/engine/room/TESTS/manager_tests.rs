@@ -1,5 +1,6 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    iter,
     net::{IpAddr, Ipv4Addr},
     num::{NonZeroU64, NonZeroUsize},
     slice,
@@ -13,7 +14,11 @@ use o_sfu_transport::test_support::log_capture::{
     assert_exact, assert_no_event, assert_user_exact, capture,
 };
 use serde_json::Value;
-use tokio::{sync::Notify, task::yield_now, time::timeout};
+use tokio::{
+    sync::Notify,
+    task::yield_now,
+    time::{sleep, timeout},
+};
 
 use super::{
     super::{RoomManagerJoinError, RoomManagerServeError, test_support::NegotiatedPublish},
@@ -201,6 +206,72 @@ async fn source_policy_ignores_paused_workers_without_sources() {
         Some(stalled_room.instance_id())
     );
     assert_eq!(first_batch.next().await, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stalled_policy_observation_does_not_hold_back_an_upload_stop() {
+    let media_transport = real_adapter();
+    let tuning = VideoAdaptationTuning::default()
+        .with_upload_stop_dwell(Duration::from_millis(1))
+        .expect("short upload stop dwell should be valid");
+    let manager =
+        RoomManager::for_test_with_video_adaptation_tuning(media_transport.clone(), tuning);
+    media_transport.test_api().set_packet_loop_delays_ms(vec![
+        Some(0),
+        Some(20),
+        Some(20),
+        Some(20),
+    ]);
+    let room = serve_test_room(&manager, "issuer-upload-stop-stalled-worker").await;
+    let publisher = UserId::Integer(1);
+    let (sender, mut receiver) = test_sender();
+    manager
+        .join_user(
+            room.uuid(),
+            JoinUserRequest {
+                user_id: publisher.clone(),
+                label: None,
+                permissions: UserPermissions::default(),
+                sender,
+                mid_reuse: true,
+            },
+        )
+        .await
+        .expect("publisher should join through manager");
+    assert_home_worker(&room, 1, 0).await;
+    make_session_ready_with_transport(&room, &publisher).await;
+    publish_track(
+        &room,
+        &publisher,
+        TestSourceKind::AudioDetector,
+        test_audio_rtp_parameters(),
+    )
+    .await;
+    // No consumer needs the audio, so its stop is due once the dwell passes.
+    sleep(Duration::from_millis(2)).await;
+    let release_worker = media_transport
+        .test_api()
+        .pause_first_worker()
+        .await
+        .expect("first worker should pause");
+
+    let mut turns = manager
+        .source_policy_turns(&BTreeSet::from([room.instance_id()]))
+        .await;
+    assert!(futures_util::poll!(turns.next()).is_pending());
+    let stopped = BTreeMap::from([(stream_id_for_source(TestSourceKind::AudioDetector), false)]);
+    assert!(
+        iter::from_fn(|| receiver.try_recv().ok()).any(|outbound| matches!(
+            outbound,
+            UserOutbound::Message(RoomEventMessage::UploadDemandChanged(uploads))
+                if uploads == stopped
+        )),
+        "the stop should leave before the paused worker answers"
+    );
+    release_worker
+        .send(())
+        .expect("paused worker should resume");
+    assert_eq!(turns.next().await, Some(room.instance_id()));
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -10,7 +10,7 @@ import {
 } from "../public_api.js";
 import type { NegotiationKind } from "../protocol_contract.js";
 import type { ClientPeerConnection } from "./browser_types.js";
-import { LocalUploads, type UploadSlot } from "./local_uploads.js";
+import { LocalUploads, type UploadDemand, type UploadSlot } from "./local_uploads.js";
 import type { RemoteMedia } from "./remote_media.js";
 import { localDescriptionHasOnlyInactiveMedia } from "./sdp_media_direction.js";
 import type { TurnGuard } from "./turn_queue.js";
@@ -48,6 +48,10 @@ export class PeerSession {
 
     clearPublications(): void {
         this._uploads.clearPublications();
+    }
+
+    setUploadDemand(uploads: readonly UploadDemand[]): Promise<void> {
+        return this._uploads.setUploadDemand(this._activePeer, uploads);
     }
 
     setPublication(

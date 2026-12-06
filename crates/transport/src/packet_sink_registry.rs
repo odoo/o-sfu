@@ -11,7 +11,7 @@ use std::{
 use o_sfu_telemetry::metrics::RtpForwardDestinationKind;
 
 use super::{
-    TransportMediaId, TransportSessionKey,
+    MediaTransport, TransportMediaId, TransportSessionKey,
     sync::{read_unpoisoned, write_unpoisoned},
 };
 use crate::RoomInstanceId;
@@ -155,7 +155,7 @@ impl RoomPacketSinkRegistry {
     /// Registers `sink` for `room_instance_id`, replacing the current entry.
     ///
     /// Sink handles that workers cloned earlier are not revoked.
-    pub fn register_room(
+    pub(crate) fn register_room(
         &self,
         room_instance_id: RoomInstanceId,
         sink: Arc<dyn PacketSink>,
@@ -171,7 +171,7 @@ impl RoomPacketSinkRegistry {
     ///
     /// Cached or cloned sink handles may still receive packets after
     /// `unregister_room` returns.
-    pub fn unregister_room(&self, room_instance_id: RoomInstanceId) {
+    pub(crate) fn unregister_room(&self, room_instance_id: RoomInstanceId) {
         let mut active_rooms = write_unpoisoned(&self.active_rooms);
         active_rooms.remove(&room_instance_id);
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -180,6 +180,43 @@ impl RoomPacketSinkRegistry {
 
     fn active_room_count(&self) -> usize {
         read_unpoisoned(&self.active_rooms).len()
+    }
+
+    fn has_room(&self, room_instance_id: RoomInstanceId) -> bool {
+        // Most runtimes never register a sink, so their turns skip the map lock.
+        self.generation() != 0
+            && read_unpoisoned(&self.active_rooms).contains_key(&room_instance_id)
+    }
+}
+
+/// A room's source policy turn uploads every source while the room has a sink,
+/// so each registry change wakes that turn.
+impl MediaTransport {
+    /// Registers `sink` for `room_instance_id`, replacing the current entry.
+    ///
+    /// Sink handles that workers cloned earlier are not revoked.
+    pub fn register_packet_sink(
+        &self,
+        room_instance_id: RoomInstanceId,
+        sink: Arc<dyn PacketSink>,
+        kind: PacketSinkKind,
+    ) {
+        self.packet_sinks
+            .register_room(room_instance_id, sink, kind);
+        self.source_policy_signal.mark_dirty(room_instance_id);
+    }
+
+    /// Removes the sink of `room_instance_id`.
+    ///
+    /// Cached or cloned sink handles may still receive packets after this returns.
+    pub fn unregister_packet_sink(&self, room_instance_id: RoomInstanceId) {
+        self.packet_sinks.unregister_room(room_instance_id);
+        self.source_policy_signal.mark_dirty(room_instance_id);
+    }
+
+    #[must_use]
+    pub fn has_packet_sink(&self, room_instance_id: RoomInstanceId) -> bool {
+        self.packet_sinks.has_room(room_instance_id)
     }
 }
 

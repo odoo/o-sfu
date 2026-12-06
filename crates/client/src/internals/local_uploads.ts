@@ -1,4 +1,4 @@
-import type { NegotiationUploadSlot } from "../protocol_contract.js";
+import type { NegotiationUploadSlot, UploadDemand } from "../protocol_contract.js";
 import { STREAM_TYPES, type StreamType } from "../public_api.js";
 import { STREAM_KIND, type ClientPeerConnection, type MediaTrack } from "./browser_types.js";
 import { applyUploadPublicationPolicy } from "./publication_policy.js";
@@ -11,12 +11,20 @@ type UploadTransition = {
 };
 
 export type UploadSlot = Pick<NegotiationUploadSlot, "kind" | "mid" | "simulcastEncodings">;
+export type { UploadDemand };
 
+/**
+ * A sender carries the local track only while the user publishes it and the
+ * server needs it. Capture, publication intent and negotiated direction follow
+ * the user alone.
+ */
 export class LocalUploads {
     private _attachableTypes = new Set<StreamType>();
     private _localTracks = new Map<StreamType, MediaTrack>();
     private _peerGeneration = 0;
     private _senderMidByType = new Map<StreamType, string>();
+    /** Streams the latest server `uploads` marks unneeded. Each peer connection starts with none. */
+    private _unneededTypes = new Set<StreamType>();
 
     setPublication(
         type: StreamType,
@@ -53,6 +61,34 @@ export class LocalUploads {
         this._peerGeneration += 1;
         this._senderMidByType.clear();
         this._attachableTypes.clear();
+        this._unneededTypes.clear();
+    }
+
+    /** Replaces the server's upload demand and updates the bound senders it changes. */
+    async setUploadDemand(
+        peerConnection: ClientPeerConnection | null,
+        uploads: readonly UploadDemand[]
+    ): Promise<void> {
+        const previous = this._unneededTypes;
+        this._unneededTypes = new Set(
+            uploads.filter((upload) => !upload.needed).map((upload) => upload.type)
+        );
+        if (!peerConnection) {
+            return;
+        }
+        const generation = this._peerGeneration;
+        for (const [streamType, mid] of [...this._senderMidByType]) {
+            if (previous.has(streamType) === this._unneededTypes.has(streamType)) {
+                continue;
+            }
+            const transceiver = peerConnection
+                .getTransceivers()
+                .find((candidate) => candidate.mid === mid);
+            await transceiver?.sender.replaceTrack(this.uploadTrack(streamType));
+            if (generation !== this._peerGeneration) {
+                return;
+            }
+        }
     }
 
     clearPublications(): void {
@@ -74,18 +110,17 @@ export class LocalUploads {
             throw new Error("cannot attach track without an active peer connection");
         }
         const generation = this._peerGeneration;
-        const track = this._localTracks.get(streamType) ?? null;
         const transceiver = peerConnection
             .getTransceivers()
             .find((candidate) => candidate.mid === mid);
         if (!transceiver) {
             throw new Error(`missing transceiver for mid ${mid}`);
         }
-        await transceiver.sender.replaceTrack(track);
+        await transceiver.sender.replaceTrack(this.uploadTrack(streamType));
         if (generation !== this._peerGeneration) {
             return;
         }
-        if (track) {
+        if (this._localTracks.has(streamType)) {
             enableTransceiverSend(transceiver);
             await applyUploadPublicationPolicy(
                 streamType,
@@ -191,6 +226,13 @@ export class LocalUploads {
                 this._attachableTypes.add(streamType);
             }
         }
+    }
+
+    private uploadTrack(streamType: StreamType): MediaTrack | null {
+        if (this._unneededTypes.has(streamType)) {
+            return null;
+        }
+        return this._localTracks.get(streamType) ?? null;
     }
 
     private hasPendingPublication(streamType: StreamType): boolean {

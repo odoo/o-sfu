@@ -431,6 +431,7 @@ async fn websocket_startup_send_timeout_releases_room_membership() {
         jwt: secrecy::SecretString::from(token),
         channel: Some(room.uuid().to_owned()),
         mid_reuse: true,
+        upload_demand: true,
     });
     assert!(auth_payload.is_some());
     let Some(auth_payload) = auth_payload else {

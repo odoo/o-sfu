@@ -118,6 +118,7 @@ impl MediaTransport {
             #[cfg(any(test, feature = "test-support"))]
             source_diagnostics_requests: Arc::default(),
             source_policy_signal,
+            packet_sinks: deps.packet_sink_registry,
             _tcp_acceptor: tcp_acceptor,
         })
     }

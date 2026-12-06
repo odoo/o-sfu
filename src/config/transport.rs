@@ -229,6 +229,14 @@ fn video_adaptation_tuning_from_env(env: &Env<'_>) -> Result<VideoAdaptationTuni
             VideoAdaptationTuning::DEFAULT_UPGRADE_DWELL,
             Duration::from_millis,
         );
+    let upload_stop_dwell = env
+        .var("ROOM_UPLOAD_STOP_DWELL_MS")
+        .check(positive)
+        .optional()?
+        .map_or(
+            VideoAdaptationTuning::DEFAULT_UPLOAD_STOP_DWELL,
+            Duration::from_millis,
+        );
     let receiver_budget_headroom_percent = env
         .var("ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT")
         .default(VideoAdaptationTuning::DEFAULT_RECEIVER_BUDGET_HEADROOM_PERCENT)?;
@@ -243,6 +251,7 @@ fn video_adaptation_tuning_from_env(env: &Env<'_>) -> Result<VideoAdaptationTuni
         receiver_budget_headroom_percent,
         audio_reserve_per_speaker,
     )
+    .and_then(|tuning| tuning.with_upload_stop_dwell(upload_stop_dwell))
     .map_err(video_adaptation_tuning_error)
 }
 
@@ -273,6 +282,15 @@ fn video_adaptation_tuning_error(error: VideoAdaptationTuningError) -> anyhow::E
         VideoAdaptationTuningError::UpgradeDwellTooLong => {
             anyhow!(
                 "ROOM_UPGRADE_DWELL_MS must not exceed {}",
+                VideoAdaptationTuning::MAX_DWELL.as_millis()
+            )
+        }
+        VideoAdaptationTuningError::UploadStopDwellZero => {
+            anyhow!("ROOM_UPLOAD_STOP_DWELL_MS must be greater than zero")
+        }
+        VideoAdaptationTuningError::UploadStopDwellTooLong => {
+            anyhow!(
+                "ROOM_UPLOAD_STOP_DWELL_MS must not exceed {}",
                 VideoAdaptationTuning::MAX_DWELL.as_millis()
             )
         }

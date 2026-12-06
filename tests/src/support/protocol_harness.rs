@@ -32,6 +32,7 @@ impl ProtocolWebSocketClient {
                 jwt: SecretString::from(token),
                 channel: None,
                 mid_reuse: true,
+                upload_demand: true,
             },
         )
         .await
@@ -48,6 +49,7 @@ impl ProtocolWebSocketClient {
                 jwt: SecretString::from(token),
                 channel: Some(room_id.to_owned()),
                 mid_reuse: true,
+                upload_demand: true,
             },
         )
         .await

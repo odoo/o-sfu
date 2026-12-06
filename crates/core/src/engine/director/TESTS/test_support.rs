@@ -17,7 +17,7 @@ use crate::engine::{
 
 impl SourcePolicyTransaction {
     pub(in crate::engine) async fn execute(self, room: &Room) {
-        self.commit(room).await;
+        self.commit(room, None).await;
     }
 }
 
@@ -45,6 +45,15 @@ impl ConsumerPacketSelectionUpdate {
             packet_gate: None,
             route_activity_changed: true,
             request_keyframe: false,
+        }
+    }
+}
+
+impl RouteAllocation {
+    pub(in crate::engine) const fn paused_for_test(pause_reason: PolicyPauseReason) -> Self {
+        Self {
+            selector: SourceSelector::Open,
+            pause_reason: Some(pause_reason),
         }
     }
 }

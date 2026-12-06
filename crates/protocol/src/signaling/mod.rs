@@ -13,7 +13,7 @@ pub use payloads::{
     AuthPayload, ClientBroadcastPayload, NegotiationUploadEncoding, NegotiationUploadSlot,
     PeerInfoPayload, PeerLeftPayload, RecordingActionResult, ServerBroadcastPayload,
     SessionDescriptionPayload, SourceDescriptor, SourceEncodingDescriptor, StreamIntentPayload,
-    SubscribePayload, TrackBinding, UploadLayerPolicyRole, WelcomePayload,
+    SubscribePayload, TrackBinding, UploadDemand, UploadLayerPolicyRole, WelcomePayload,
 };
 
 pub use self::{

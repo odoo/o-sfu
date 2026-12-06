@@ -104,6 +104,7 @@ fn connect_fake_peer_with_video_answer<'a>(
                         jwt: SecretString::from(token),
                         channel: Some(room_id.to_owned()),
                         mid_reuse: true,
+                        upload_demand: true,
                     },
                 ))])?
                 .into(),

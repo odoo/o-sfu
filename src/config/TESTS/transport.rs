@@ -212,6 +212,7 @@ fn load_transport_config_accepts_video_adaptation_tuning() -> Result<()> {
         ("ROOM_THUMBNAIL_BUDGET_DIVISOR", "3"),
         ("ROOM_SOFT_PAUSE_DWELL_MS", "250"),
         ("ROOM_UPGRADE_DWELL_MS", "1250"),
+        ("ROOM_UPLOAD_STOP_DWELL_MS", "2500"),
         ("ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT", "15"),
         ("ROOM_AUDIO_RESERVE_PER_SPEAKER_BPS", "40000"),
     ])?;
@@ -226,6 +227,7 @@ fn load_transport_config_accepts_video_adaptation_tuning() -> Result<()> {
             15,
             Bitrate::from_bps(40_000)
         )?
+        .with_upload_stop_dwell(Duration::from_millis(2500))?
     );
     Ok(())
 }
@@ -251,6 +253,10 @@ fn load_transport_config_rejects_invalid_video_adaptation_tuning() {
         InvalidTransportCase {
             overrides: &[("ROOM_UPGRADE_DWELL_MS", "0")],
             message: "ROOM_UPGRADE_DWELL_MS must be greater than zero",
+        },
+        InvalidTransportCase {
+            overrides: &[("ROOM_UPLOAD_STOP_DWELL_MS", "0")],
+            message: "ROOM_UPLOAD_STOP_DWELL_MS must be greater than zero",
         },
         InvalidTransportCase {
             overrides: &[("ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT", "150")],
@@ -441,6 +447,10 @@ fn load_transport_config_rejects_unrepresentable_policy_deadlines() {
         InvalidTransportCase {
             overrides: &[("ROOM_UPGRADE_DWELL_MS", "18446744073709551615")],
             message: "ROOM_UPGRADE_DWELL_MS must not exceed 3153600000000",
+        },
+        InvalidTransportCase {
+            overrides: &[("ROOM_UPLOAD_STOP_DWELL_MS", "18446744073709551615")],
+            message: "ROOM_UPLOAD_STOP_DWELL_MS must not exceed 3153600000000",
         },
     ]);
 }

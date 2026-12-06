@@ -21,5 +21,7 @@ pub enum UserError {
 pub struct User {
     remote_address: Arc<str>,
     media: ServerMediaNegotiation,
+    /// The client announced `uploadDemand` in `auth`.
+    upload_demand: bool,
     cleanup_finished: bool,
 }

@@ -55,7 +55,8 @@ for (const closeCode of [WS_CLOSE_CODE.ERROR, WS_CLOSE_CODE.OVERLOADED]) {
                 p: {
                     jwt: "jwt-token",
                     channel: "channel-a",
-                    midReuse: true
+                    midReuse: true,
+                    uploadDemand: true
                 }
             }
         ]);

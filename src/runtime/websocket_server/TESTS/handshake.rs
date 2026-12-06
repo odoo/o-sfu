@@ -26,8 +26,9 @@ fn parse_auth_payload_accepts_single_auth_message() {
     };
     assert_eq!(payload.jwt.expose_secret(), "token");
     assert_eq!(payload.channel.as_deref(), Some("room-1"));
-    // The frame of a client released before MID reuse.
+    // The frame of a client released before MID reuse and upload demand.
     assert!(!payload.mid_reuse);
+    assert!(!payload.upload_demand);
 }
 
 #[test]

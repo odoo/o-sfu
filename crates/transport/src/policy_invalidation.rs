@@ -122,8 +122,10 @@ impl SourcePolicySignal {
     }
 
     /// Preserves an earlier room deadline while retrying unavailable observations.
-    fn schedule_observation_retry(&self, room: RoomInstanceId) {
-        let retry_at = Instant::now() + OBSERVATION_RETRY_DELAY;
+    /// `deadline` brings the retry forward when it comes first.
+    fn schedule_observation_retry(&self, room: RoomInstanceId, deadline: Option<Instant>) {
+        let retry = Instant::now() + OBSERVATION_RETRY_DELAY;
+        let retry_at = deadline.map_or(retry, |deadline| deadline.min(retry));
         let mut pending = lock_unpoisoned(&self.0.pending);
         if pending
             .scheduled_by_room
@@ -167,8 +169,11 @@ impl SourcePolicySignal {
 }
 
 impl MediaTransport {
-    pub fn schedule_source_policy_retry(&self, room: RoomInstanceId) {
-        self.source_policy_signal.schedule_observation_retry(room);
+    /// Retries the room's turn after unavailable observations, at `deadline`
+    /// when that comes first. An earlier scheduled deadline stays.
+    pub fn schedule_source_policy_retry(&self, room: RoomInstanceId, deadline: Option<Instant>) {
+        self.source_policy_signal
+            .schedule_observation_retry(room, deadline);
     }
 
     /// Replaces or cancels the room deadline recomputed by its ordered policy turn.

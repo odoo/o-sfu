@@ -318,6 +318,7 @@ pub(super) async fn authenticate_silent_with_jwt(
         jwt: SecretString::from(token),
         channel: None,
         mid_reuse: true,
+        upload_demand: true,
     })?;
     websocket.send_text(&payload).await?;
     Some(websocket)
@@ -412,6 +413,7 @@ pub(super) async fn authenticate_with_room(
         jwt: SecretString::from(token),
         channel: room_id.map(str::to_owned),
         mid_reuse: true,
+        upload_demand: true,
     })?;
     websocket
         .send(tungstenite::Message::Text(payload.into()))

@@ -31,7 +31,8 @@ use crate::{
     signaling::{
         AuthPayload, ClientBroadcastPayload, ClientEnvelope, ClientMessage, MAX_ENVELOPE_BATCH_LEN,
         NegotiationUploadSlot, PeerSnapshot, RequestId, ServerEnvelope, StreamIntentPayload,
-        SubscribePayload, TrackBinding, WebSocketCloseCode, WelcomePayload, decode_envelope_batch,
+        SubscribePayload, TrackBinding, UploadDemand, WebSocketCloseCode, WelcomePayload,
+        decode_envelope_batch,
     },
     wire::ServerMessage,
 };
@@ -82,6 +83,12 @@ pub enum Command {
     SetRecordingState {
         #[serde(serialize_with = "crate::host_bridge::serialize_recording_state")]
         state: RecordingState,
+    },
+    /// Send each published stream's media only while `uploads` needs it or
+    /// omits it. Replaces the previous list. A new peer connection starts
+    /// with an empty list.
+    SetUploadDemand {
+        uploads: Vec<UploadDemand>,
     },
     /// Emit a protocol-domain event for the host projection layer.
     #[serde(rename = "emitUpdate")]
@@ -371,6 +378,8 @@ impl ProtocolCore {
                 // Host contract: a MID that `tracks` names for another consumer
                 // carries that consumer's media from then on.
                 mid_reuse: true,
+                // Host contract: `SetUploadDemand` gates every upload.
+                upload_demand: true,
             }),
             FlushMode::Immediate,
         )

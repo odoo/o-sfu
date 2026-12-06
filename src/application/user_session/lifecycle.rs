@@ -11,10 +11,11 @@ use crate::{
 
 impl User {
     #[must_use]
-    pub fn new(session: MediaSession, remote_address: Arc<str>) -> Self {
+    pub fn new(session: MediaSession, remote_address: Arc<str>, upload_demand: bool) -> Self {
         Self {
             remote_address,
             media: ServerMediaNegotiation::new(session),
+            upload_demand,
             cleanup_finished: false,
         }
     }

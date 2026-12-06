@@ -72,6 +72,7 @@ impl SourcePolicyTurn {
         }
         let room = guard.room();
         let media_transport = &room.media_transport;
+        let upload_stop = guard.update_upload_demand(now).await;
         let transaction = if let Some(sources) = active_speaker_sources {
             run_packet_selection(room, sources, bandwidth, now).await
         } else {
@@ -80,16 +81,16 @@ impl SourcePolicyTurn {
                 .active_speaker_source_snapshot_for_workers(&worker_indices)
                 .await
             else {
-                media_transport.schedule_source_policy_retry(room.instance_id());
+                media_transport.schedule_source_policy_retry(room.instance_id(), upload_stop);
                 return false;
             };
             run_packet_selection(room, &sources, bandwidth, now).await
         };
         let Some(transaction) = transaction else {
-            media_transport.set_source_policy_deadline(room.instance_id(), None);
+            media_transport.set_source_policy_deadline(room.instance_id(), upload_stop);
             return false;
         };
-        transaction.commit(room).await;
+        transaction.commit(room, upload_stop).await;
         true
     }
 }
@@ -256,7 +257,9 @@ impl SourcePolicyTransaction {
         *self.outstanding_controls.entry(connection).or_default() += 1;
     }
 
-    pub(super) async fn commit(self, room: &Room) {
+    /// Schedules the room's next turn at the earlier of Director's deadline
+    /// and `upload_stop`.
+    pub(super) async fn commit(self, room: &Room, upload_stop: Option<Instant>) {
         let media_transport = &room.media_transport;
         let Self {
             route_effects,
@@ -285,7 +288,7 @@ impl SourcePolicyTransaction {
         }
         let mut updates = [state_updates, accepted_route_updates];
         if updates.iter().all(Vec::is_empty) && receivers.is_empty() && featured_users.is_empty() {
-            media_transport.set_source_policy_deadline(room.instance_id(), None);
+            media_transport.set_source_policy_deadline(room.instance_id(), upload_stop);
             return;
         }
         let mut state = room.state.write().await;
@@ -305,6 +308,7 @@ impl SourcePolicyTransaction {
         if let Some(info_fanout) = info_fanout {
             info_fanout.emit();
         }
+        let deadline = deadline.into_iter().chain(upload_stop).min();
         media_transport.set_source_policy_deadline(room.instance_id(), deadline);
     }
 

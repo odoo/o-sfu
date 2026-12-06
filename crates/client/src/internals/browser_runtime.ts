@@ -338,6 +338,8 @@ export class BrowserRuntime {
             case COMMAND_KIND.SET_AVAILABLE_FEATURES:
             case COMMAND_KIND.SET_RECORDING_STATE:
                 return [];
+            case COMMAND_KIND.SET_UPLOAD_DEMAND:
+                return this._peerSession.setUploadDemand(command.uploads).then(() => []);
             case COMMAND_KIND.EMIT_STATE_CHANGE:
                 if (
                     command.state === SFU_CLIENT_STATE.CLOSED ||

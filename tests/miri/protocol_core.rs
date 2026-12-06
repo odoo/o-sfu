@@ -65,6 +65,7 @@ fn recovery_replay_splits_session_and_publication_phases() {
             jwt: SecretString::from("signed-token"),
             channel: None,
             mid_reuse: true,
+            upload_demand: true,
         }))]
     );
 

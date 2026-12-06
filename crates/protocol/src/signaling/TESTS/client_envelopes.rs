@@ -8,6 +8,7 @@ fn protocol_client_auth_message_round_trips_to_wire_envelope() -> serde_json::Re
         jwt: secrecy::SecretString::from("jwt-token"),
         channel: Some(String::from("channel-1")),
         mid_reuse: true,
+        upload_demand: true,
     }))
     .into_envelope()?;
     assert_eq!(
@@ -18,10 +19,11 @@ fn protocol_client_auth_message_round_trips_to_wire_envelope() -> serde_json::Re
                 "jwt": "jwt-token",
                 "channel": "channel-1",
                 "midReuse": true,
+                "uploadDemand": true,
             },
         })
     );
-    // A client released before MID reuse sends no `midReuse`.
+    // A client released before MID reuse and upload demand sends neither field.
     assert_eq!(
         ClientEnvelope::decode(Envelope::message(
             "auth",
@@ -31,6 +33,7 @@ fn protocol_client_auth_message_round_trips_to_wire_envelope() -> serde_json::Re
             jwt: secrecy::SecretString::from("jwt-token"),
             channel: Some(String::from("channel-1")),
             mid_reuse: false,
+            upload_demand: false,
         })))
     );
     Ok(())

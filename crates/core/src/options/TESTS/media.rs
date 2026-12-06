@@ -132,3 +132,30 @@ fn video_adaptation_tuning_rejects_unrepresentable_deadlines() {
         .is_ok()
     );
 }
+
+#[test]
+fn video_adaptation_tuning_bounds_upload_stop_dwell() {
+    let tuning = VideoAdaptationTuning::default();
+    assert_eq!(
+        tuning.upload_stop_dwell,
+        VideoAdaptationTuning::DEFAULT_UPLOAD_STOP_DWELL
+    );
+    for (dwell, expected) in [
+        (
+            Duration::ZERO,
+            VideoAdaptationTuningError::UploadStopDwellZero,
+        ),
+        (
+            VideoAdaptationTuning::MAX_DWELL + Duration::from_nanos(1),
+            VideoAdaptationTuningError::UploadStopDwellTooLong,
+        ),
+    ] {
+        assert_eq!(tuning.with_upload_stop_dwell(dwell), Err(expected));
+    }
+    assert_eq!(
+        tuning
+            .with_upload_stop_dwell(VideoAdaptationTuning::MAX_DWELL)
+            .map(|tuning| tuning.upload_stop_dwell),
+        Ok(VideoAdaptationTuning::MAX_DWELL)
+    );
+}
