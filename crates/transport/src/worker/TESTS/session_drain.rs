@@ -835,9 +835,9 @@ impl NackDrainFixture {
                 rtc_metrics: &self.rtc_metrics,
             },
             RtcWorkerCommand::ApplyMediaControlBatch {
-                batch: WorkerMediaControlBatch::ReceiverBwe(vec![(
-                    0,
-                    ReceiverBweTargetUpdate::new(self.offender.clone(), target),
+                batch: WorkerMediaControlBatch::ReceiverBwe(vec![ReceiverBweTargetUpdate::new(
+                    self.offender.clone(),
+                    target,
                 )]),
                 response,
             },

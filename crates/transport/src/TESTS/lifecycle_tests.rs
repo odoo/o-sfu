@@ -192,15 +192,8 @@ async fn rtc_worker_finishes_accepted_commands_and_cancelled_drop_is_nonblocking
                 batch: WorkerMediaControlBatch::ReceiverBwe(
                     updates
                         .iter()
-                        .enumerate()
-                        .map(|(index, (session, kbps))| {
-                            (
-                                index,
-                                ReceiverBweTargetUpdate::new(
-                                    session.clone(),
-                                    Bitrate::from_kbps(*kbps),
-                                ),
-                            )
+                        .map(|(session, kbps)| {
+                            ReceiverBweTargetUpdate::new(session.clone(), Bitrate::from_kbps(*kbps))
                         })
                         .collect(),
                 ),

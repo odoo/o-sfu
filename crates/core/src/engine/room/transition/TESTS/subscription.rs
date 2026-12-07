@@ -234,7 +234,7 @@ async fn setup_subscription_room_with_sender(
             .transport_user_key(&publisher_id, publisher_connection_id)
             .await
             .media_worker_id();
-        let delays = (0..media_transport.packet_loop_delays_ms().len())
+        let delays = (0..media_transport.worker_placement_states().len())
             .map(|worker| {
                 Some(if worker == primary_worker.as_usize() {
                     RoomWorkerPolicy::DEFAULT_PACKET_LOOP_DELAY_THRESHOLD_MS

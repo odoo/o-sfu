@@ -14,10 +14,6 @@ use crate::{
     state::PacketLoopState,
 };
 
-fn map_updates<T, R>(updates: Vec<(usize, T)>, mut apply: impl FnMut(T) -> R) -> Vec<R> {
-    updates.into_iter().map(|(_, value)| apply(value)).collect()
-}
-
 pub fn apply_route_control_request(
     state: &mut PacketLoopState,
     metrics: &RtcMetricsRecorder,
@@ -79,39 +75,54 @@ pub fn apply_media_control_batch(
     use WorkerMediaControlBatchOutcome::{Applied, Consumers};
 
     match batch {
-        ReceiverBwe(updates) => Applied(map_updates(updates, |update| {
-            bwe::apply_receiver_bwe_target(&mut state.users, max_bitrate_out, &update)
-        })),
-        ProducerActivity(updates) => Applied(map_updates(updates, |control| {
-            let accepted = state.apply_producer_activity(&control.source, control.update)?;
-            if accepted && control.update.activity().is_active() {
-                worker_request_resumed_video_kf(state, metrics, &control.source, now);
-            }
-            Ok(())
-        })),
-        ConsumerGates { source, updates } => {
-            let updates = updates
+        ReceiverBwe(updates) => Applied(
+            updates
+                .iter()
+                .map(|update| {
+                    bwe::apply_receiver_bwe_target(&mut state.users, max_bitrate_out, update)
+                })
+                .collect(),
+        ),
+        ProducerActivity(updates) => Applied(
+            updates
                 .into_iter()
-                .map(|(_, route, packet_gate)| (route, packet_gate));
-            Applied(state.set_consumer_packet_gates(&source, updates))
+                .map(|control| {
+                    let accepted =
+                        state.apply_producer_activity(&control.source, control.update)?;
+                    if accepted && control.update.activity().is_active() {
+                        worker_request_resumed_video_kf(state, metrics, &control.source, now);
+                    }
+                    Ok(())
+                })
+                .collect(),
+        ),
+        ConsumerGates { source, updates } => {
+            Applied(state.set_consumer_packet_gates(&source, updates.into_iter()))
         }
-        ConsumerFollowUp(updates) => Consumers(map_updates(updates, |control| {
-            if let Some(activity) = control.activity
-                && let Err(error) = state.set_consumer_active(&control.route, activity.is_active())
-            {
-                return ConsumerRouteControlOutcome(Some(ConsumerRouteControlFailure::Activity(
-                    error,
-                )));
-            }
-            if control.request_keyframe
-                && let Err(error) = worker_request_consumer_kf(state, metrics, &control.route)
-            {
-                return ConsumerRouteControlOutcome(Some(ConsumerRouteControlFailure::Keyframe(
-                    error,
-                )));
-            }
-            ConsumerRouteControlOutcome::default()
-        })),
+        ConsumerFollowUp(updates) => Consumers(
+            updates
+                .iter()
+                .map(|control| {
+                    if let Some(activity) = control.activity
+                        && let Err(error) =
+                            state.set_consumer_active(&control.route, activity.is_active())
+                    {
+                        return ConsumerRouteControlOutcome(Some(
+                            ConsumerRouteControlFailure::Activity(error),
+                        ));
+                    }
+                    if control.request_keyframe
+                        && let Err(error) =
+                            worker_request_consumer_kf(state, metrics, &control.route)
+                    {
+                        return ConsumerRouteControlOutcome(Some(
+                            ConsumerRouteControlFailure::Keyframe(error),
+                        ));
+                    }
+                    ConsumerRouteControlOutcome::default()
+                })
+                .collect(),
+        ),
     }
 }
 

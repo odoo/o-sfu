@@ -75,8 +75,8 @@ impl SchedulingHarness {
         let (response, _result) = oneshot::channel();
         assert!(
             self.command_tx
-                .try_send(RtcWorkerCommand::ResolveMediaMid {
-                    transport_media_id: TransportMediaId::new(id),
+                .try_send(RtcWorkerCommand::SourceDiagnosticsSnapshot {
+                    transport_media_ids: vec![TransportMediaId::new(id)],
                     response,
                 })
                 .is_ok()
@@ -171,8 +171,8 @@ fn assert_control(input: &PacketLoopTurnInput, expected: u64) {
     assert!(matches!(
         input,
         PacketLoopTurnInput::Control(
-            RtcWorkerCommand::ResolveMediaMid { transport_media_id, .. }
-        ) if *transport_media_id == TransportMediaId::new(expected)
+            RtcWorkerCommand::SourceDiagnosticsSnapshot { transport_media_ids, .. }
+        ) if *transport_media_ids == [TransportMediaId::new(expected)]
     ));
 }
 

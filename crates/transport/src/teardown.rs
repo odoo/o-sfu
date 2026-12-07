@@ -8,7 +8,7 @@ use crate::obligation::{Execute, Obligation, Work};
 #[derive(Debug)]
 #[must_use = "transport cleanup must execute or transfer its obligation"]
 pub struct TransportTeardown {
-    obligation: Obligation<TransportTeardownAction>,
+    pub(crate) obligation: Obligation<TransportTeardownAction>,
 }
 
 #[derive(Debug)]
@@ -44,12 +44,6 @@ impl TransportTeardown {
     /// Keeps transferred work guarded until transport cleanup finishes.
     pub fn from_obligation(obligation: Obligation<TransportTeardownAction>) -> Self {
         Self { obligation }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn action(&self) -> &TransportTeardownAction {
-        self.obligation.work()
     }
 
     #[must_use]

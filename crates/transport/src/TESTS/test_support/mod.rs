@@ -23,7 +23,7 @@ pub(super) use media_routes::{
     test_consumer_session_key, test_consumer_session_key_on_worker, test_source_session_key,
 };
 #[cfg(test)]
-pub(crate) use media_transport::MediaControlBatchLog;
+pub(crate) use media_transport::WorkerCommandLog;
 pub use media_transport::{
     MediaTransportTestApi, test_media_transport, test_media_transport_config,
     test_media_transport_deps, test_rtc_port_range,

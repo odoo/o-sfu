@@ -337,13 +337,10 @@ fn activity_command(
     let (response, receiver) = oneshot::channel();
     (
         RtcWorkerCommand::ApplyMediaControlBatch {
-            batch: WorkerMediaControlBatch::ProducerActivity(vec![(
-                0,
-                ProducerRouteControl {
-                    source: source.clone(),
-                    update: SourceActivityUpdate::new(activity, revision),
-                },
-            )]),
+            batch: WorkerMediaControlBatch::ProducerActivity(vec![ProducerRouteControl {
+                source: source.clone(),
+                update: SourceActivityUpdate::new(activity, revision),
+            }]),
             response,
         },
         receiver,

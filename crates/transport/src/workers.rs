@@ -5,8 +5,6 @@
 //! workers set up cross-worker relays themselves. Packet-loop hot paths live
 //! in `packet_loop`, `worker`, `egress` and `state`.
 
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::Ordering;
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all, stream};
@@ -127,9 +125,6 @@ impl MediaTransport {
                 let worker = self
                     .worker_for_index(worker_index)
                     .ok_or(TransportAdapterError::TransportUnavailable)?;
-                #[cfg(any(test, feature = "test-support"))]
-                self.source_diagnostics_requests
-                    .fetch_add(1, Ordering::Relaxed);
                 let snapshot = worker
                     .source_diagnostics_snapshot(&transport_media_ids)
                     .await?;
@@ -159,14 +154,6 @@ impl MediaTransport {
             .map(|(worker_index, worker)| {
                 worker.worker_pressure_snapshot(MediaWorkerId::from_raw(worker_index))
             })
-            .collect()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn packet_loop_delays_ms(&self) -> Vec<Option<u64>> {
-        self.workers
-            .iter()
-            .map(RtcWorker::packet_loop_delay_ms)
             .collect()
     }
 
@@ -255,28 +242,6 @@ impl MediaTransport {
             .await
     }
 
-    /// Returns the MID stored by the current transport media handle.
-    ///
-    /// `None` means `transport_media_id` has no registered handle.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TransportAdapterError::TransportUnavailable`] if the selected
-    /// worker is unavailable or cannot answer before the observation deadline.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn transport_media_mid(
-        &self,
-        session_key: &TransportSessionKey,
-        transport_media_id: TransportMediaId,
-    ) -> Result<Option<String>, TransportAdapterError> {
-        self.require_worker_for_user(session_key)?
-            .request_worker(|response| super::RtcWorkerCommand::ResolveMediaMid {
-                transport_media_id,
-                response,
-            })
-            .await
-    }
-
     /// Returns the latest known transport health for one session.
     ///
     /// Health is connectivity evidence only. It should not be used as the
@@ -348,11 +313,6 @@ impl MediaTransport {
 
     pub(super) fn worker_for_index(&self, worker_index: usize) -> Option<&RtcWorker> {
         self.workers.get(worker_index)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn all_workers(&self) -> impl Iterator<Item = &RtcWorker> {
-        self.workers.iter()
     }
 }
 

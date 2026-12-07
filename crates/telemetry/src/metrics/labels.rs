@@ -305,7 +305,6 @@ impl_exported_metric_label!(pub enum RtcDrainFailureStage {
 impl_exported_metric_label!(pub enum RtcWorkerObservationKind {
     ActiveSpeakerSources => (0, "active_speaker_sources"),
     SourceDiagnostics => (1, "source_diagnostics"),
-    ResolveMediaMid => (2, "resolve_media_mid"),
 });
 
 impl_exported_metric_label!(pub enum RtcOutputBudgetLimit {

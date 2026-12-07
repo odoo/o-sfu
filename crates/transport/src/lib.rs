@@ -84,8 +84,6 @@ mod types;
 mod worker;
 mod workers;
 
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::AtomicUsize;
 use std::{ptr, sync::Arc, time::Duration};
 
 pub use build::MediaTransportBuildError;
@@ -155,10 +153,6 @@ pub struct MediaTransport {
     workers: Arc<[RtcWorker]>,
     profile: Arc<RtpProfile>,
     metrics: Arc<RuntimeMetrics>,
-    #[cfg(test)]
-    media_control_batches: test_support::MediaControlBatchLog,
-    #[cfg(any(test, feature = "test-support"))]
-    source_diagnostics_requests: Arc<AtomicUsize>,
     /// Coalesces transport observations for room policy.
     source_policy_signal: SourcePolicySignal,
     _tcp_acceptor: Option<Arc<TcpAcceptor>>,

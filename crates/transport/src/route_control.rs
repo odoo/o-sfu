@@ -169,12 +169,6 @@ impl ConsumerRouteControlOutcome {
             | ConsumerRouteControlFailure::Keyframe(error) => error,
         })
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub const fn keyframe_error(error: TransportAdapterError) -> Self {
-        Self(Some(ConsumerRouteControlFailure::Keyframe(error)))
-    }
 }
 
 /// Returns one result per planned item or fails the whole batch.
@@ -192,8 +186,9 @@ pub(super) fn reconcile_applied(
     }
 }
 
+/// Items by worker, each with its position in the plan's result list.
 type WorkerBatches<T> = BTreeMap<usize, Vec<(usize, T)>>;
-type GateUpdate = (usize, TransportConsumerRoute, PacketLayerGate);
+type GateUpdate = (TransportConsumerRoute, PacketLayerGate);
 
 fn push<K: Ord, T>(batches: &mut BTreeMap<K, Vec<T>>, key: K, item: T) {
     batches.entry(key).or_default().push(item);
@@ -212,10 +207,10 @@ fn into_batches<T>(mut items: Vec<T>) -> impl Iterator<Item = Vec<T>> {
 }
 
 struct MediaControlExecution<P, C> {
-    receiver_bwe: WorkerBatches<ReceiverBweTargetUpdate>,
+    receiver_bwe: BTreeMap<usize, Vec<ReceiverBweTargetUpdate>>,
     producers: WorkerBatches<ProducerRouteControl>,
     producer_results: Vec<(P, TransportResult<()>)>,
-    gates: BTreeMap<(usize, TransportSourceKey), Vec<GateUpdate>>,
+    gates: BTreeMap<(usize, TransportSourceKey), Vec<(usize, GateUpdate)>>,
     consumers: WorkerBatches<ConsumerRouteControl>,
     consumer_results: Vec<(C, ConsumerRouteControlOutcome)>,
 }
@@ -239,9 +234,9 @@ impl<P, C> MediaControlExecution<P, C> {
             consumers: BTreeMap::new(),
             consumer_results: Vec::with_capacity(consumers.len()),
         };
-        for (index, update) in receiver_bwe_targets.into_iter().enumerate() {
+        for update in receiver_bwe_targets {
             let worker = update.session_key().media_worker_id().as_usize();
-            push(&mut execution.receiver_bwe, worker, (index, update));
+            push(&mut execution.receiver_bwe, worker, update);
         }
         for (index, (control, finish)) in producers.into_iter().enumerate() {
             let worker = control.source.session_key().media_worker_id().as_usize();
@@ -273,7 +268,7 @@ impl<P, C> MediaControlExecution<P, C> {
                 push(
                     &mut execution.gates,
                     (worker, control.route.source().clone()),
-                    (index, control.route.clone(), gate),
+                    (index, (control.route.clone(), gate)),
                 );
             }
             if control.activity.is_some() || control.request_keyframe {
@@ -288,7 +283,7 @@ impl<P, C> MediaControlExecution<P, C> {
             for updates in into_batches(updates) {
                 let details: Vec<_> = updates
                     .iter()
-                    .map(|(_, update)| (update.session_key().clone(), update.target()))
+                    .map(|update| (update.session_key().clone(), update.target()))
                     .collect();
                 let response = transport
                     .execute_batch(worker, WorkerBatch::ReceiverBwe(updates))
@@ -317,7 +312,7 @@ impl<P, C> MediaControlExecution<P, C> {
     async fn apply_producers(&mut self, transport: &MediaTransport) {
         for (worker, controls) in take(&mut self.producers) {
             for controls in into_batches(controls) {
-                let indexes: Vec<_> = controls.iter().map(|(index, _)| *index).collect();
+                let (indexes, controls): (Vec<_>, Vec<_>) = controls.into_iter().unzip();
                 let response = transport
                     .execute_batch(worker, WorkerBatch::ProducerActivity(controls))
                     .await;
@@ -331,7 +326,7 @@ impl<P, C> MediaControlExecution<P, C> {
 
     async fn apply_gates(&mut self, transport: &MediaTransport) {
         for ((worker, source), updates) in take(&mut self.gates) {
-            let indexes: Vec<_> = updates.iter().map(|(index, _, _)| *index).collect();
+            let (indexes, updates): (Vec<_>, Vec<_>) = updates.into_iter().unzip();
             let response = transport
                 .execute_batch(worker, WorkerBatch::ConsumerGates { source, updates })
                 .await;
@@ -360,6 +355,7 @@ impl<P, C> MediaControlExecution<P, C> {
                     .iter()
                     .map(|(index, control)| (*index, control.activity.is_some()))
                     .collect();
+                let controls = controls.into_iter().map(|(_, control)| control).collect();
                 let response = transport
                     .execute_batch(worker, WorkerBatch::ConsumerFollowUp(controls))
                     .await;
@@ -399,8 +395,6 @@ impl MediaTransport {
         batch: WorkerBatch,
     ) -> TransportResult<WorkerBatchOutcome> {
         let worker = self.worker_for_index(worker_index).ok_or(UNAVAILABLE)?;
-        #[cfg(test)]
-        self.observe_media_control_batch(worker_index, &batch);
         worker
             .request_worker(|response| RtcWorkerCommand::ApplyMediaControlBatch { batch, response })
             .await

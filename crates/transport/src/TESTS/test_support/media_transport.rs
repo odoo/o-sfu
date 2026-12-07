@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::{
     net::{IpAddr, Ipv4Addr},
-    sync::{Arc, atomic::Ordering, mpsc},
+    sync::{Arc, mpsc},
     time::Instant,
 };
 
@@ -15,17 +15,19 @@ use str0m::media::Mid;
 
 use super::{DebugProbeUnavailable, DebugRouteEntry};
 use crate::{
-    Bitrate, CodecPreferences, ConsumerActivity, MediaCodecFlags, MediaTransport,
-    MediaTransportBuildError, MediaTransportConfig, MediaTransportDeps, RtcPortRange,
-    RtcUdpIoBackend, SessionBitrateLimits, SourceSyncPolicy, TransportAdapterError,
-    TransportMediaId, TransportQualitySample, TransportSessionHealth, TransportSessionKey,
-    TransportSourceKey, VideoBitrateLimits, packet_sink_registry::RoomPacketSinkRegistry,
+    Bitrate, CodecPreferences, ConsumerActivity, ConsumerRouteControlFailure,
+    ConsumerRouteControlOutcome, MediaCodecFlags, MediaTransport, MediaTransportBuildError,
+    MediaTransportConfig, MediaTransportDeps, RtcPortRange, RtcUdpIoBackend, SessionBitrateLimits,
+    SourceSyncPolicy, TransportAdapterError, TransportMediaId, TransportQualitySample,
+    TransportSessionHealth, TransportSessionKey, TransportSourceKey, TransportTeardown,
+    TransportTeardownAction, VideoBitrateLimits, packet_sink_registry::RoomPacketSinkRegistry,
 };
 #[cfg(test)]
-use crate::{WorkerMediaControlBatch, sync::lock_unpoisoned};
+use crate::{RtcWorkerCommand, WorkerMediaControlBatch, sync::lock_unpoisoned};
 
+/// Media-control batches and source-diagnostics reads as `(worker, kind, items)`.
 #[cfg(test)]
-pub(crate) type MediaControlBatchLog = Arc<Mutex<Vec<(usize, &'static str, Vec<usize>)>>>;
+pub(crate) type WorkerCommandLog = Arc<Mutex<Vec<(usize, &'static str, usize)>>>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct MediaTransportTestApi<'a> {
@@ -38,21 +40,61 @@ impl MediaTransport {
         MediaTransportTestApi { transport: self }
     }
 
+    /// Records the commands [`WorkerCommandLog`] lists from now on.
+    ///
+    /// # Panics
+    ///
+    /// Panics once a clone or a TCP acceptor shares the worker list.
     #[cfg(test)]
-    pub(crate) fn observe_media_control_batch(
-        &self,
-        worker: usize,
-        batch: &WorkerMediaControlBatch,
-    ) {
-        use WorkerMediaControlBatch::*;
+    #[allow(
+        clippy::expect_used,
+        reason = "recording must start before anything shares the workers"
+    )]
+    pub(crate) fn record_worker_commands(&mut self) -> WorkerCommandLog {
+        let log = WorkerCommandLog::default();
+        let workers = Arc::get_mut(&mut self.workers).expect("worker list should not be shared");
+        for (worker, rtc_worker) in workers.iter_mut().enumerate() {
+            let log = Arc::clone(&log);
+            rtc_worker.observe_commands(move |command| {
+                if let Some((kind, items)) = command_items(command) {
+                    lock_unpoisoned(&log).push((worker, kind, items));
+                }
+            });
+        }
+        log
+    }
+}
 
-        let (phase, indexes) = match batch {
-            ReceiverBwe(items) => ("bwe", items.iter().map(|item| item.0).collect()),
-            ProducerActivity(items) => ("producer", items.iter().map(|item| item.0).collect()),
-            ConsumerGates { updates, .. } => ("gates", updates.iter().map(|item| item.0).collect()),
-            ConsumerFollowUp(items) => ("consumer", items.iter().map(|item| item.0).collect()),
-        };
-        lock_unpoisoned(&self.media_control_batches).push((worker, phase, indexes));
+#[cfg(test)]
+fn command_items(command: &RtcWorkerCommand) -> Option<(&'static str, usize)> {
+    use WorkerMediaControlBatch::{ConsumerFollowUp, ConsumerGates, ProducerActivity, ReceiverBwe};
+
+    match command {
+        RtcWorkerCommand::ApplyMediaControlBatch { batch, .. } => Some(match batch {
+            ReceiverBwe(updates) => ("bwe", updates.len()),
+            ProducerActivity(controls) => ("producer", controls.len()),
+            ConsumerGates { updates, .. } => ("gates", updates.len()),
+            ConsumerFollowUp(controls) => ("consumer", controls.len()),
+        }),
+        RtcWorkerCommand::SourceDiagnosticsSnapshot {
+            transport_media_ids,
+            ..
+        } => Some(("sources", transport_media_ids.len())),
+        _ => None,
+    }
+}
+
+impl ConsumerRouteControlOutcome {
+    #[must_use]
+    pub const fn keyframe_error(error: TransportAdapterError) -> Self {
+        Self(Some(ConsumerRouteControlFailure::Keyframe(error)))
+    }
+}
+
+impl TransportTeardown {
+    #[must_use]
+    pub fn action(&self) -> &TransportTeardownAction {
+        self.obligation.work()
     }
 }
 
@@ -98,12 +140,7 @@ impl MediaTransportTestApi<'_> {
 
     /// Pauses the first RTC worker until the returned sender receives a value.
     pub async fn pause_first_worker(self) -> Option<mpsc::Sender<()>> {
-        let (release, _probe) = self
-            .transport
-            .all_workers()
-            .next()?
-            .pause_for_test()
-            .await?;
+        let (release, _probe) = self.transport.workers.first()?.pause_for_test().await?;
         Some(release)
     }
 
@@ -133,20 +170,32 @@ impl MediaTransportTestApi<'_> {
     pub fn set_packet_loop_delays_ms(self, delays_ms: Vec<Option<u64>>) {
         assert_eq!(
             delays_ms.len(),
-            self.transport.all_workers().count(),
+            self.transport.workers.len(),
             "packet-loop delay overrides must cover every worker"
         );
-        for (worker, delay_ms) in self.transport.all_workers().zip(delays_ms) {
+        for (worker, delay_ms) in self.transport.workers.iter().zip(delays_ms) {
             worker.debug_set_packet_loop_delay_ms(delay_ms);
         }
     }
 
-    /// Returns the number of worker source-diagnostics commands issued.
-    #[must_use]
-    pub fn source_diagnostics_request_count(self) -> usize {
+    /// Returns the MID of a registered media handle.
+    ///
+    /// `None` means the session worker has no handle for `transport_media_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DebugProbeUnavailable` when the session worker is absent or
+    /// its probe cannot complete.
+    pub async fn transport_media_mid(
+        self,
+        session_key: &TransportSessionKey,
+        transport_media_id: TransportMediaId,
+    ) -> Result<Option<Mid>, DebugProbeUnavailable> {
         self.transport
-            .source_diagnostics_requests
-            .load(Ordering::Relaxed)
+            .worker_for_user(session_key)
+            .ok_or(DebugProbeUnavailable)?
+            .debug_resolve_mid(transport_media_id)
+            .await
     }
 
     /// Overrides a real RTC session health snapshot in test builds.
@@ -257,7 +306,7 @@ impl MediaTransportTestApi<'_> {
         source_transport_media_id: TransportMediaId,
     ) -> Result<Option<DebugRouteEntry>, DebugProbeUnavailable> {
         let mut observed_worker = false;
-        for worker in self.transport.all_workers() {
+        for worker in self.transport.workers.iter() {
             observed_worker = true;
             if let Some(entry) = worker
                 .debug_route_entry_by_media_id(source_transport_media_id)
@@ -337,7 +386,7 @@ impl MediaTransportTestApi<'_> {
         now: Instant,
     ) -> Result<(), DebugProbeUnavailable> {
         let mut observed_worker = false;
-        for worker in self.transport.all_workers() {
+        for worker in self.transport.workers.iter() {
             observed_worker = true;
             worker
                 .debug_observe_audio_activity(

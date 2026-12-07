@@ -1,5 +1,5 @@
 #[cfg(test)]
-use std::{net::SocketAddr, ops::Deref, sync::Arc};
+use std::{mem, net::SocketAddr, ops::Deref, sync::Arc, thread};
 use std::{sync::mpsc as std_mpsc, time::Instant};
 
 use o_sfu_telemetry::metrics::RuntimeMetrics;
@@ -12,14 +12,14 @@ use tokio::{
 #[cfg(test)]
 use super::super::{
     RtpProfile, WorkerAssignment, state::demux::RemoteTransportAddr,
-    state::media_registry::RegisteredMediaHandle, test_support::FailSessionProbe,
-    test_support::RememberRemoteAddrProbe, test_support::SessionStreamRxSsrcProbe,
+    test_support::FailSessionProbe, test_support::RememberRemoteAddrProbe,
+    test_support::SessionStreamRxSsrcProbe,
 };
 use super::{
     super::{
         commands::RtcWorkerCommand,
         control::WorkerCommandContext,
-        state::PacketLoopState,
+        state::{PacketLoopState, media_registry::RegisteredMediaHandle},
         test_support::{
             DebugProbe, DebugProbeRequest, DebugProbeUnavailable, DebugRouteEntry,
             ObserveAudioActivityProbe, ReceiverBweTargetProbe, RecordIncomingMediaProbe,
@@ -67,6 +67,27 @@ impl RtcWorker {
     #[cfg(test)]
     pub(crate) fn test_handle(&self) -> &super::RtcWorkerHandle {
         &self.handle
+    }
+
+    /// Passes each command sent to this worker to `observe` before its mailbox.
+    ///
+    /// Senders cloned earlier bypass `observe`. A relay thread forwards in
+    /// send order through a second queue of mailbox capacity.
+    #[cfg(test)]
+    pub(crate) fn observe_commands(
+        &mut self,
+        mut observe: impl FnMut(&RtcWorkerCommand) + Send + 'static,
+    ) {
+        let (command_tx, mut command_rx) = mpsc::channel(self.handle.command_tx.max_capacity());
+        let mailbox = mem::replace(&mut self.handle.command_tx, command_tx);
+        thread::spawn(move || {
+            while let Some(command) = command_rx.blocking_recv() {
+                observe(&command);
+                if mailbox.blocking_send(command).is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     pub(crate) async fn pause_for_test(
@@ -156,7 +177,6 @@ impl RtcWorker {
         self.probe_debug_worker(read).await
     }
 
-    #[cfg(test)]
     pub async fn debug_resolve_mid(
         &self,
         transport_media_id: TransportMediaId,

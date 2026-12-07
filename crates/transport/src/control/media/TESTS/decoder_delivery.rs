@@ -113,10 +113,9 @@ fn inactive_selection_does_not_request_fallback_refresh() -> Result<(), &'static
         &route.rtc_metrics,
         Bitrate::from_mbps(10),
         now,
-        WorkerMediaControlBatch::ConsumerFollowUp(vec![(
-            0,
+        WorkerMediaControlBatch::ConsumerFollowUp(vec![
             ConsumerRouteControl::new(consumer).activity(ConsumerActivity::Inactive),
-        )]),
+        ]),
     );
     assert!(!route.observe_rid_ready(route.fallback_rid, false, now));
     assert!(drain_ready_sessions(&mut route.state).is_empty());
@@ -168,10 +167,9 @@ fn selected_keyframe_suppresses_sibling_fallback_for_that_packet() -> Result<(),
             &route.rtc_metrics,
             Bitrate::from_mbps(10),
             now,
-            WorkerMediaControlBatch::ConsumerFollowUp(vec![(
-                0,
+            WorkerMediaControlBatch::ConsumerFollowUp(vec![
                 ConsumerRouteControl::new(selected_route).activity(activity),
-            )]),
+            ]),
         ) else {
             return Err("consumer activity should return consumer outcomes");
         };

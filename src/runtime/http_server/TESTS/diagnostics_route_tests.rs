@@ -306,8 +306,12 @@ async fn diagnostics_routes_return_current_room_and_user_details() -> TestResult
             .record_incoming_media(&source_key, bytes, observed_at + elapsed)
             .await?;
     }
-    let source_requests = || transport_test.source_diagnostics_request_count();
-
+    // Only room detail reads source diagnostics from the worker. The other
+    // routes answer while it is paused.
+    let paused_worker = require_some(
+        transport_test.pause_first_worker().await,
+        "worker should pause before summaries",
+    )?;
     let room_summaries: Vec<DiagnosticsRoomSummary> =
         diagnostics_json(&test_state.state, route::diagnostics::ROOMS).await?;
     assert_eq!(room_summaries.len(), 1);
@@ -376,7 +380,7 @@ async fn diagnostics_routes_return_current_room_and_user_details() -> TestResult
     assert_eq!(summary.transport.connected, 1);
     assert_eq!(summary.transport.disconnected, 1);
     assert_eq!(summary.transport.unknown, 1);
-    assert_eq!(source_requests(), 0);
+    drop(paused_worker);
 
     let detail: DiagnosticsRoomDetail = diagnostics_json(
         &test_state.state,
@@ -414,8 +418,11 @@ async fn diagnostics_routes_return_current_room_and_user_details() -> TestResult
     assert_eq!(alice_quality.latest_bwe_bps, Some(1_234_567));
     assert_eq!(alice_quality.rtt_ms, Some(42));
     assert_eq!(alice_quality.sample_count, 4);
-    assert_eq!(source_requests(), 1);
 
+    let paused_worker = require_some(
+        transport_test.pause_first_worker().await,
+        "worker should pause before session details",
+    )?;
     let session_detail: DiagnosticsUserDetail = diagnostics_json(
         &test_state.state,
         room_user_path(room.uuid(), alice_user_id.path_segment().as_ref()),
@@ -452,7 +459,7 @@ async fn diagnostics_routes_return_current_room_and_user_details() -> TestResult
     assert_eq!(selection.selected_video_budget_bps, None);
     assert_eq!(selection.active_video_route_count, 1);
     assert_eq!(selection.selected_video_bitrate_bps, 150_000);
-    assert_eq!(source_requests(), 1);
+    drop(paused_worker);
 
     Ok(())
 }

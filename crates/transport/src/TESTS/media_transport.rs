@@ -23,7 +23,7 @@ use crate::{
     route_control::reconcile_applied,
     sync::lock_unpoisoned,
     test_support::{
-        DebugPacketGate, test_media_transport as build_test_media_transport,
+        DebugPacketGate, WorkerCommandLog, test_media_transport as build_test_media_transport,
         test_media_transport_config, test_media_transport_deps, test_rtc_port_range,
     },
 };
@@ -232,11 +232,12 @@ async fn expect_initial_offer(
 
 async fn assert_media_control_batch_bound(
     adapter: &MediaTransport,
+    commands: &WorkerCommandLog,
     consumer_session: TransportSessionKey,
     source: TransportSourceKey,
     route: TransportConsumerRoute,
 ) {
-    lock_unpoisoned(&adapter.media_control_batches).clear();
+    lock_unpoisoned(commands).clear();
     let mut bounded = MediaControlPlan::default();
     let bwe = ReceiverBweTargetUpdate::new(consumer_session, Bitrate::from_kbps(600));
     bounded.set_receiver_bwe_targets(vec![bwe; 65]);
@@ -276,16 +277,15 @@ async fn assert_media_control_batch_bound(
             .last()
             .is_some_and(|(_, result)| result.error().is_none())
     );
-    let first_chunk = (0..64).collect::<Vec<_>>();
     assert_eq!(
-        *lock_unpoisoned(&adapter.media_control_batches),
-        vec![
-            (1, "bwe", first_chunk.clone()),
-            (1, "bwe", vec![64]),
-            (1, "producer", first_chunk.clone()),
-            (1, "producer", vec![64]),
-            (1, "consumer", first_chunk),
-            (1, "consumer", vec![64]),
+        *lock_unpoisoned(commands),
+        [
+            (1, "bwe", 64),
+            (1, "bwe", 1),
+            (1, "producer", 64),
+            (1, "producer", 1),
+            (1, "consumer", 64),
+            (1, "consumer", 1),
         ]
     );
 }
@@ -293,7 +293,8 @@ async fn assert_media_control_batch_bound(
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one phase-order scenario")]
 async fn media_transport_plan_updates_source_route() {
-    let adapter = test_media_transport(3, test_rtc_port_range());
+    let mut adapter = test_media_transport(3, test_rtc_port_range());
+    let commands = adapter.record_worker_commands();
     let source_session = test_session_key(60, 1, 1, UserId::Integer(1));
     let consumer_session = test_session_key(60, 1, 2, UserId::Integer(2));
     let peer_source_session = test_session_key(60, 2, 3, UserId::Integer(3));
@@ -449,6 +450,8 @@ async fn media_transport_plan_updates_source_route() {
     else {
         panic!("media-control plan should preserve consumer input order");
     };
+    // A rejected gate skips its activity and keyframe phase.
+    assert!(missing_gate.packet_gate_failed());
     assert!(misaddressed_gate.packet_gate_failed());
     assert!(missing_activity.activity_failed());
     assert_eq!(
@@ -473,20 +476,20 @@ async fn media_transport_plan_updates_source_route() {
         [None, None]
     );
     assert_eq!(
-        *lock_unpoisoned(&adapter.media_control_batches),
-        vec![
-            (0, "bwe", vec![3]),
-            (1, "bwe", vec![0, 2]),
-            (2, "bwe", vec![1]),
-            (0, "producer", vec![4]),
-            (1, "producer", vec![0, 2]),
-            (2, "producer", vec![1, 3]),
-            (0, "gates", vec![1]),
-            (1, "gates", vec![3, 5, 7]),
-            (2, "gates", vec![4, 6]),
-            (0, "consumer", vec![2]),
-            (1, "consumer", vec![5, 7]),
-            (2, "consumer", vec![4, 6]),
+        *lock_unpoisoned(&commands),
+        [
+            (0, "bwe", 1),
+            (1, "bwe", 2),
+            (2, "bwe", 1),
+            (0, "producer", 1),
+            (1, "producer", 2),
+            (2, "producer", 2),
+            (0, "gates", 1),
+            (1, "gates", 3),
+            (2, "gates", 2),
+            (0, "consumer", 1),
+            (1, "consumer", 2),
+            (2, "consumer", 2),
         ]
     );
     let route_entry = adapter
@@ -503,7 +506,7 @@ async fn media_transport_plan_updates_source_route() {
             && destination.dest_transport_media_id == consumer_media_id
             && destination.active
     }));
-    assert_media_control_batch_bound(&adapter, consumer_session, source, route).await;
+    assert_media_control_batch_bound(&adapter, &commands, consumer_session, source, route).await;
 }
 
 #[test]
@@ -754,7 +757,8 @@ async fn rtc_rejects_noncanonical_media_worker_id() {
 
 #[tokio::test]
 async fn rtc_diagnostics_group_workers_and_preserve_media_ids() {
-    let adapter = test_media_transport(2, test_rtc_port_range());
+    let mut adapter = test_media_transport(2, test_rtc_port_range());
+    let commands = adapter.record_worker_commands();
     let first_session = test_session_key(50, 0, 1, UserId::Integer(1));
     let second_session = test_session_key(50, 1, 2, UserId::Integer(2));
     let first_rtp = sample_rtp_parameters("first", 71_000);
@@ -820,7 +824,10 @@ async fn rtc_diagnostics_group_workers_and_preserve_media_ids() {
         .await
         .expect("diagnostic observation should complete");
 
-    assert_eq!(test_api.source_diagnostics_request_count(), 2);
+    // The two worker reads run concurrently, so their records arrive in either order.
+    let mut source_reads = lock_unpoisoned(&commands).clone();
+    source_reads.sort_unstable();
+    assert_eq!(source_reads, [(0, "sources", 2), (1, "sources", 1)]);
     let [first_activity, sibling_activity, second_activity] = snapshot.activity.as_slice() else {
         panic!("expected diagnostics for all requested sources");
     };

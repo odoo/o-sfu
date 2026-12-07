@@ -47,26 +47,6 @@ pub struct RelayTarget {
     pub(super) control: mpsc::Sender<RtcWorkerCommand>,
 }
 
-#[cfg(any(test, feature = "internal-benchmarks"))]
-impl RelayTarget {
-    /// Builds a target whose source activity arrives on the returned queue.
-    pub(super) fn with_control_queue(
-        id: RelayTargetId,
-        mailbox: RelayPacketMailbox,
-        capacity: usize,
-    ) -> (Self, mpsc::Receiver<RtcWorkerCommand>) {
-        let (control, control_rx) = mpsc::channel(capacity);
-        (
-            Self {
-                id,
-                mailbox,
-                control,
-            },
-            control_rx,
-        )
-    }
-}
-
 /// command handle used by remote consumers to push control back to a source worker
 ///
 /// a route that consumes media from another worker keeps this handle beside the
@@ -286,15 +266,18 @@ impl RtcSessionOffer {
     }
 }
 
+/// Media-control items for one worker.
+///
+/// The outcome holds one result per item, in item order.
 #[derive(Debug)]
 pub enum WorkerMediaControlBatch {
-    ReceiverBwe(Vec<(usize, ReceiverBweTargetUpdate)>),
-    ProducerActivity(Vec<(usize, ProducerRouteControl)>),
+    ReceiverBwe(Vec<ReceiverBweTargetUpdate>),
+    ProducerActivity(Vec<ProducerRouteControl>),
     ConsumerGates {
         source: TransportSourceKey,
-        updates: Vec<(usize, TransportConsumerRoute, PacketLayerGate)>,
+        updates: Vec<(TransportConsumerRoute, PacketLayerGate)>,
     },
-    ConsumerFollowUp(Vec<(usize, ConsumerRouteControl)>),
+    ConsumerFollowUp(Vec<ConsumerRouteControl>),
 }
 
 #[derive(Debug)]
@@ -407,15 +390,6 @@ pub enum RtcWorkerCommand {
         transport_media_id: TransportMediaId,
         response: RtcWorkerResponse<()>,
     },
-    /// resolve the MID stored by a registered media handle
-    ///
-    /// returns `None` when this worker has no current handle for the id, including
-    /// after media removal
-    #[cfg(any(test, feature = "test-support"))]
-    ResolveMediaMid {
-        transport_media_id: TransportMediaId,
-        response: RtcWorkerResponse<Option<String>>,
-    },
     /// register one browser upload as worker-local producer media
     ///
     /// before the initial answer this declares receive state directly in
@@ -474,8 +448,6 @@ impl RtcWorkerCommand {
             Self::SourceDiagnosticsSnapshot { .. } => {
                 Some(RtcWorkerObservationKind::SourceDiagnostics)
             }
-            #[cfg(any(test, feature = "test-support"))]
-            Self::ResolveMediaMid { .. } => Some(RtcWorkerObservationKind::ResolveMediaMid),
             Self::CreateInitialSessionOffer { .. }
             | Self::CreateSessionRenegotiationOffer { .. }
             | Self::ApplySessionAnswer { .. }
@@ -505,8 +477,6 @@ impl RtcWorkerCommand {
             | Self::ApplyMediaControlBatch { .. }
             | Self::RouteControl(_)
             | Self::RegisterTcpOutbox { .. } => false,
-            #[cfg(any(test, feature = "test-support"))]
-            Self::ResolveMediaMid { .. } => false,
             // A probe may seed session or remote-address indexes.
             #[cfg(any(test, feature = "test-support"))]
             Self::DebugProbe(_) => true,
