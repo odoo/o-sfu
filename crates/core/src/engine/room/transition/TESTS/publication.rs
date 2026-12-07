@@ -164,6 +164,7 @@ async fn cancelled_staged_rollback_diagnoses_unacknowledged_teardown() {
     let session_key = room.transport_user_key(&user_id, connection_id).await;
     assert!(
         media_transport
+            .test_api()
             .transport_media_mid(&session_key, transport_media_id)
             .await
             .expect("MID observation must complete")
@@ -196,6 +197,7 @@ async fn cancelled_staged_rollback_diagnoses_unacknowledged_teardown() {
     }));
     assert!(
         media_transport
+            .test_api()
             .transport_media_mid(&session_key, transport_media_id)
             .await
             .expect("queued cleanup should precede MID observation")
@@ -220,6 +222,7 @@ async fn staged_publish_is_not_visible_in_room_graph_before_answer() {
     );
     assert!(
         media_transport
+            .test_api()
             .transport_media_mid(&session_key, transport_media_id)
             .await
             .expect("MID observation must complete")
@@ -248,6 +251,7 @@ async fn missing_answered_producer_parameters_release_reserved_publish() {
     assert_eq!(room.staged_count(&user_id, connection_id).await, 0);
     assert!(
         media_transport
+            .test_api()
             .transport_media_mid(&session_key, transport_media_id)
             .await
             .expect("MID observation must complete")
@@ -276,6 +280,7 @@ async fn stale_connection_commit_rejects_and_releases_reserved_publish() {
             .expect("reconnect should commit");
         assert!(
             media_transport
+                .test_api()
                 .transport_media_mid(&session_key, transport_media_id)
                 .await
                 .expect("reserved media should remain until commit rejection cleanup")
@@ -315,6 +320,7 @@ async fn stale_connection_commit_rejects_and_releases_reserved_publish() {
         assert_eq!(room.test_api().producer_count().await, 0);
         assert!(
             media_transport
+                .test_api()
                 .transport_media_mid(&session_key, transport_media_id)
                 .await
                 .expect("rejection cleanup should precede MID observation")
@@ -350,6 +356,7 @@ async fn rollback_before_answer_consumes_reserved_publish_once() {
     );
     assert!(
         media_transport
+            .test_api()
             .transport_media_mid(&session_key, transport_media_id)
             .await
             .expect("MID observation must complete")

@@ -13,8 +13,6 @@ use std::{
 use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
 use tokio::sync::oneshot;
 
-#[cfg(any(test, feature = "test-support"))]
-use super::super::state::media_registry::RegisteredMediaHandle;
 use super::{
     super::{
         RtcWorkerConfig,
@@ -114,17 +112,6 @@ pub fn handle_worker_command(
                 &session_key,
                 answer,
             ),
-        ),
-        #[cfg(any(test, feature = "test-support"))]
-        RtcWorkerCommand::ResolveMediaMid {
-            transport_media_id,
-            response,
-        } => respond(
-            response,
-            Ok(state
-                .media_handle(transport_media_id)
-                .and_then(RegisteredMediaHandle::mid)
-                .map(|mid| mid.to_string())),
         ),
         RtcWorkerCommand::CloseSession {
             session_key,

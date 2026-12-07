@@ -24,7 +24,7 @@ pub struct ConsumerGateBatchBenchFixture {
     state: PacketLoopState,
     metrics: Arc<RtcMetricsRecorder>,
     source: Option<TransportSourceKey>,
-    updates: Vec<(usize, TransportConsumerRoute, PacketLayerGate)>,
+    updates: Vec<(TransportConsumerRoute, PacketLayerGate)>,
     src_media: TransportMediaId,
     now: Instant,
 }
@@ -95,13 +95,12 @@ fn route_gate_updates(
     source: &TransportSourceKey,
     consumer_session: &TransportSessionKey,
     destination_count: usize,
-) -> Vec<(usize, TransportConsumerRoute, PacketLayerGate)> {
+) -> Vec<(TransportConsumerRoute, PacketLayerGate)> {
     let mut updates = Vec::with_capacity(destination_count);
     for destination_idx in 0..destination_count {
         let mid = Mid::from(format!("cam-down-{destination_idx}").as_str());
         let consumer_media = scenario.destination(src_media, consumer_session.clone(), mid);
         updates.push((
-            destination_idx,
             TransportConsumerRoute::new(consumer_session.clone(), consumer_media, source.clone()),
             PacketLayerGate::Rid("hi".into()),
         ));

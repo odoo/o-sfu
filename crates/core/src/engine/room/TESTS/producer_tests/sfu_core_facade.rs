@@ -250,6 +250,7 @@ async fn inactive_consumer_answer_releases_room_route_for_later_retry() {
         .await;
     assert_eq!(route_state, Some(ConsumerRouteState::Absent));
     let media_mid = media_transport
+        .test_api()
         .transport_media_mid(&subscriber_session_key, declined_media_id)
         .await
         .expect("MID observation must complete");

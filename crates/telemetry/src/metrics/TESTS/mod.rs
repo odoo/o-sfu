@@ -737,7 +737,7 @@ fn rtc_failure_counters_aggregate_with_bounded_labels() {
     let _ = second.record_rtc_input_failure(RtcInputFailure::Dtls);
     first.record_rtc_drain_failure(RtcDrainFailureStage::PollOutput);
     first.record_rtc_worker_terminal_failure();
-    second.record_rtc_worker_observation_timeout(RtcWorkerObservationKind::ResolveMediaMid);
+    second.record_rtc_worker_observation_timeout(RtcWorkerObservationKind::SourceDiagnostics);
     let snapshot = metrics.snapshot();
     assert_eq!(
         snapshot.counter_value(
@@ -764,7 +764,7 @@ fn rtc_failure_counters_aggregate_with_bounded_labels() {
     assert_eq!(
         snapshot.counter_value(
             MetricName::RtcWorkerObservationTimeoutsTotal,
-            &[("kind", "resolve_media_mid")]
+            &[("kind", "source_diagnostics")]
         ),
         1
     );

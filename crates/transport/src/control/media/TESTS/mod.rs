@@ -93,10 +93,7 @@ fn apply_source_activity(
         rtc_metrics,
         Bitrate::from_mbps(10),
         now,
-        WorkerMediaControlBatch::ProducerActivity(vec![(
-            0,
-            ProducerRouteControl { source, update },
-        )]),
+        WorkerMediaControlBatch::ProducerActivity(vec![ProducerRouteControl { source, update }]),
     );
     let WorkerMediaControlBatchOutcome::Applied(results) = outcome else {
         panic!("producer activity should return applied results");
@@ -212,10 +209,9 @@ fn consumer_inactive_invalidates_repair_cache() -> Result<(), &'static str> {
         &route.rtc_metrics,
         Bitrate::from_mbps(10),
         Instant::now(),
-        WorkerMediaControlBatch::ConsumerFollowUp(vec![(
-            0,
+        WorkerMediaControlBatch::ConsumerFollowUp(vec![
             ConsumerRouteControl::new(consumer_route).activity(ConsumerActivity::Inactive),
-        )]),
+        ]),
     );
 
     assert!(matches!(
@@ -252,9 +248,9 @@ fn consumer_gate_batch_isolates_failures_and_invalidates_repair() -> Result<(), 
         WorkerMediaControlBatch::ConsumerGates {
             source: consumer_route.source().clone(),
             updates: vec![
-                (0, missing, PacketLayerGate::Block),
-                (1, wrong_source, PacketLayerGate::Block),
-                (2, consumer_route, PacketLayerGate::Block),
+                (missing, PacketLayerGate::Block),
+                (wrong_source, PacketLayerGate::Block),
+                (consumer_route, PacketLayerGate::Block),
             ],
         },
     ) else {
@@ -887,9 +883,7 @@ fn consumer_follow_up_failures_are_isolated_and_classified() {
             .activity(ConsumerActivity::Active)
             .request_keyframe(true),
     ]
-    .into_iter()
-    .enumerate()
-    .collect();
+    .into();
     let WorkerMediaControlBatchOutcome::Consumers(results) = apply_media_control_batch(
         &mut route.state,
         &route.rtc_metrics,
@@ -1675,9 +1669,8 @@ fn batched_consumer_packet_gates_keep_remote_relay_open_during_rid_bootstrap() {
         second_consumer_session.clone(),
         second_consumer_mid,
     );
-    let update = |index, session, media, rid: &str| {
+    let update = |session, media, rid: &str| {
         (
-            index,
             TransportConsumerRoute::new(session, media, source.clone()),
             PacketLayerGate::Rid(rid.into()),
         )
@@ -1691,8 +1684,8 @@ fn batched_consumer_packet_gates_keep_remote_relay_open_during_rid_bootstrap() {
         WorkerMediaControlBatch::ConsumerGates {
             source: source.clone(),
             updates: vec![
-                update(0, first_consumer_session, first_consumer_media, "lo"),
-                update(1, second_consumer_session, second_consumer_media, "hi"),
+                update(first_consumer_session, first_consumer_media, "lo"),
+                update(second_consumer_session, second_consumer_media, "hi"),
             ],
         },
     );

@@ -16,6 +16,25 @@ use super::super::{
 };
 use crate::{TransportMediaId, TransportSessionKey, TransportSourceKey};
 
+impl RelayTarget {
+    /// Builds a target whose source activity arrives on the returned queue.
+    pub(crate) fn with_control_queue(
+        id: RelayTargetId,
+        mailbox: RelayPacketMailbox,
+        capacity: usize,
+    ) -> (Self, mpsc::Receiver<RtcWorkerCommand>) {
+        let (control, control_rx) = mpsc::channel(capacity);
+        (
+            Self {
+                id,
+                mailbox,
+                control,
+            },
+            control_rx,
+        )
+    }
+}
+
 /// Builds a consumer-side control path whose own mailbox and queue no source
 /// worker reads.
 pub fn remote_source_control(

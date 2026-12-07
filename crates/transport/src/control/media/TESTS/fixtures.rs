@@ -41,7 +41,7 @@ pub(super) fn set_consumer_packet_gate_at(
         now,
         WorkerMediaControlBatch::ConsumerGates {
             source: route.source().clone(),
-            updates: vec![(0, route.clone(), packet_gate)],
+            updates: vec![(route.clone(), packet_gate)],
         },
     );
 }
@@ -107,10 +107,9 @@ impl LocalVideoRoute {
             &self.rtc_metrics,
             Bitrate::from_mbps(10),
             Instant::now(),
-            WorkerMediaControlBatch::ConsumerFollowUp(vec![(
-                0,
+            WorkerMediaControlBatch::ConsumerFollowUp(vec![
                 ConsumerRouteControl::new(route).request_keyframe(true),
-            )]),
+            ]),
         );
     }
 
@@ -245,10 +244,9 @@ impl RemoteVideoRoute {
             &self.rtc_metrics,
             Bitrate::from_mbps(10),
             Instant::now(),
-            WorkerMediaControlBatch::ConsumerFollowUp(vec![(
-                0,
+            WorkerMediaControlBatch::ConsumerFollowUp(vec![
                 ConsumerRouteControl::new(route).request_keyframe(true),
-            )]),
+            ]),
         )
     }
 }

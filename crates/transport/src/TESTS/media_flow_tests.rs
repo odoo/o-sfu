@@ -403,7 +403,7 @@ async fn rtc_consumer_packet_gate_update_waits_for_live_rid_before_strict_aggreg
             &adapter,
             WorkerMediaControlBatch::ConsumerGates {
                 source: route.source().clone(),
-                updates: vec![(0, route.clone(), PacketLayerGate::Rid("lo".into()))],
+                updates: vec![(route.clone(), PacketLayerGate::Rid("lo".into()))],
             },
         )
         .await,
@@ -421,7 +421,7 @@ async fn rtc_consumer_packet_gate_update_waits_for_live_rid_before_strict_aggreg
             &adapter,
             WorkerMediaControlBatch::ConsumerGates {
                 source: route.source().clone(),
-                updates: vec![(0, route, PacketLayerGate::Open)],
+                updates: vec![(route, PacketLayerGate::Open)],
             },
         )
         .await,

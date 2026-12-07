@@ -156,6 +156,7 @@ async fn offer_leaves_out_a_consumer_the_room_has_not_committed_on_real_rtc() {
     assert_eq!(
         scenario
             .media_transport
+            .test_api()
             .transport_media_mid(&scenario.subscriber_session_key, uncommitted_media)
             .await
             .expect("MID observation must complete"),

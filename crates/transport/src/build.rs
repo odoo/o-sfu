@@ -113,10 +113,6 @@ impl MediaTransport {
             workers,
             profile,
             metrics: deps.metrics,
-            #[cfg(test)]
-            media_control_batches: Arc::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            source_diagnostics_requests: Arc::default(),
             source_policy_signal,
             _tcp_acceptor: tcp_acceptor,
         })

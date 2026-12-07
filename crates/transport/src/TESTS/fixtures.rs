@@ -149,7 +149,7 @@ pub(super) async fn apply_receiver_bwe_batch(
 ) -> Vec<TransportResult<()>> {
     let outcome = apply_worker_media_control(
         adapter,
-        WorkerMediaControlBatch::ReceiverBwe(updates.into_iter().enumerate().collect()),
+        WorkerMediaControlBatch::ReceiverBwe(updates.into_iter().collect()),
     )
     .await;
     let WorkerMediaControlBatchOutcome::Applied(results) = outcome else {

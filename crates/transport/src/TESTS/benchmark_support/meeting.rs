@@ -683,13 +683,10 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             } else {
                 ProducerActivity::Inactive
             };
-            updates.push((
-                updates.len(),
-                ProducerRouteControl {
-                    source,
-                    update: SourceActivityUpdate::new(activity, self.activity_revision),
-                },
-            ));
+            updates.push(ProducerRouteControl {
+                source,
+                update: SourceActivityUpdate::new(activity, self.activity_revision),
+            });
         }
         self.admitted_audio = admitted.to_vec();
         if updates.is_empty() {
@@ -1092,12 +1089,9 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             .iter()
             .enumerate()
             .map(|(participant, entry)| {
-                (
-                    participant,
-                    ReceiverBweTargetUpdate::new(
-                        entry.session_key.clone(),
-                        Bitrate::from_bps(receiver_bandwidth_bps(sample, participant)),
-                    ),
+                ReceiverBweTargetUpdate::new(
+                    entry.session_key.clone(),
+                    Bitrate::from_bps(receiver_bandwidth_bps(sample, participant)),
                 )
             })
             .collect::<Vec<_>>();
@@ -1150,7 +1144,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
                 } else {
                     PacketLayerGate::Rid(Rid::from(THUMBNAIL_RID))
                 };
-                updates.push((updates.len(), destination.route.clone(), gate));
+                updates.push((destination.route.clone(), gate));
             }
             if updates.is_empty() {
                 continue;

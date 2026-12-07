@@ -130,6 +130,7 @@ async fn cancelling_after_transport_teardown_keeps_room_effects_obligation() {
                 }
                 assert!(
                     media_transport
+                        .test_api()
                         .transport_media_mid(&session, TransportMediaId::new(1))
                         .await
                         .expect("worker observation should complete")
