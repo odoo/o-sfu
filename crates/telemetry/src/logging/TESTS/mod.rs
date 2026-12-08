@@ -7,15 +7,16 @@ use std::{
 use o_sfu_model::UserId;
 use serde_json::Value;
 use tracing::{Subscriber, subscriber};
-#[cfg(feature = "otel-tracing")]
-use tracing_opentelemetry::OpenTelemetryLayer;
-use tracing_subscriber::{fmt::MakeWriter, prelude::*};
+use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
 
-use super::*;
-use crate::{TelemetryLogFormat, TelemetryResource, TraceExportConfig};
+use super::{
+    DEFAULT_ENV_FILTER, ResourceFields, activated_span, field, otel::TraceExport, schema,
+    subscriber as build_subscriber,
+};
+use crate::{TelemetryConfig, TelemetryLogFormat, TelemetryResource, TraceExportConfig};
 
 #[derive(Clone, Debug, Default)]
-struct SharedWriter {
+pub(super) struct SharedWriter {
     buffer: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -41,7 +42,7 @@ impl io::Write for SharedWriter {
     }
 }
 
-fn json_values(writer: &SharedWriter) -> Result<Vec<Value>, Box<dyn Error>> {
+pub(super) fn json_values(writer: &SharedWriter) -> Result<Vec<Value>, Box<dyn Error>> {
     let buffer = writer
         .buffer
         .lock()
@@ -59,19 +60,6 @@ fn assert_json_string(value: &Value, pointer: &str, expected: &str) {
     assert_eq!(
         value.pointer(pointer).and_then(Value::as_str),
         Some(expected)
-    );
-}
-
-#[cfg(feature = "otel-tracing")]
-#[test]
-fn normalize_trace_export_endpoint_appends_default_http_trace_path() {
-    assert_eq!(
-        normalize_trace_export_endpoint("http://collector:4318"),
-        "http://collector:4318/v1/traces"
-    );
-    assert_eq!(
-        normalize_trace_export_endpoint("http://collector:4318/v1/traces"),
-        "http://collector:4318/v1/traces"
     );
 }
 
@@ -100,7 +88,7 @@ fn json_formatter_separates_event_fields_from_metadata() -> Result<(), Box<dyn E
     assert_json_string(value, "/service.version", env!("CARGO_PKG_VERSION"));
     assert_json_string(value, "/service.instance.id", "test-instance");
     assert_json_string(value, "/deployment.environment", "test");
-    assert_json_string(value, "/target", "o_sfu_telemetry::setup::tests");
+    assert_json_string(value, "/target", "o_sfu_telemetry::logging::tests");
     assert_json_string(value, "/fields/target", "application-target");
     assert_json_string(value, "/fields/trace_id", "application-trace");
     assert_json_string(value, "/fields/timestamp", "application-time");
@@ -217,12 +205,6 @@ fn json_formatter_preserves_span_fields_and_late_updates() -> Result<(), Box<dyn
             .and_then(Value::as_u64),
         Some(3)
     );
-    #[cfg(feature = "otel-tracing")]
-    assert!(value.get("trace_id").is_some_and(|id| {
-        id.as_str()
-            .is_some_and(|id| id != "00000000000000000000000000000000")
-    }));
-    #[cfg(not(feature = "otel-tracing"))]
     assert!(value.get("trace_id").is_none());
     Ok(())
 }
@@ -230,24 +212,12 @@ fn json_formatter_preserves_span_fields_and_late_updates() -> Result<(), Box<dyn
 #[test]
 fn json_formatter_uses_the_event_parent_scope() -> Result<(), Box<dyn Error>> {
     let writer = SharedWriter::default();
-    let expected_trace_id = subscriber::with_default(json_test_subscriber(writer.clone()), || {
+    subscriber::with_default(json_test_subscriber(writer.clone()), || {
         let parent = tracing::info_span!(parent: None, "parent", room_id = "room-parent");
         let entered = tracing::info_span!(parent: None, "entered", room_id = "room-entered");
         let _guard = entered.enter();
         tracing::info!(parent: &parent, "explicit parent");
         tracing::info!(parent: None, "unparented event");
-        #[cfg(feature = "otel-tracing")]
-        let expected = Some(
-            parent
-                .context()
-                .span()
-                .span_context()
-                .trace_id()
-                .to_string(),
-        );
-        #[cfg(not(feature = "otel-tracing"))]
-        let expected = None::<String>;
-        expected
     });
     let values = json_values(&writer)?;
     let [parented, unparented] = values.as_slice() else {
@@ -263,10 +233,6 @@ fn json_formatter_uses_the_event_parent_scope() -> Result<(), Box<dyn Error>> {
     assert_json_string(parented, "/spans/0/name", "parent");
     assert_json_string(parented, "/spans/0/fields/room_id", "room-parent");
     assert_eq!(
-        parented.get("trace_id").and_then(Value::as_str),
-        expected_trace_id.as_deref()
-    );
-    assert_eq!(
         unparented
             .get("spans")
             .and_then(Value::as_array)
@@ -277,7 +243,11 @@ fn json_formatter_uses_the_event_parent_scope() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn json_test_subscriber(writer: SharedWriter) -> impl Subscriber + Send + Sync {
+/// Builds the JSON subscriber of [`super::init_tracing`] around `trace_export`.
+pub(super) fn json_subscriber(
+    writer: SharedWriter,
+    trace_export: &TraceExport,
+) -> impl Subscriber + Send + Sync + use<> {
     let config = TelemetryConfig {
         log_format: TelemetryLogFormat::Json,
         resource: TelemetryResource {
@@ -288,23 +258,15 @@ fn json_test_subscriber(writer: SharedWriter) -> impl Subscriber + Send + Sync {
         trace_export: TraceExportConfig::default(),
         media_quality_interval: None,
     };
-    let resource = telemetry_resource_fields(&config, 7);
-    #[cfg(feature = "otel-tracing")]
-    let tracer_provider = SdkTracerProvider::builder().build();
-    #[cfg(feature = "otel-tracing")]
-    let tracer = tracer_provider.tracer(TRACE_EXPORTER_NAME);
-    let formatter = RuntimeJsonFormatter::new(resource);
-    let subscriber = Registry::default().with(EnvFilter::new(DEFAULT_ENV_FILTER));
-    #[cfg(feature = "otel-tracing")]
-    let subscriber = subscriber.with(formatter.clone());
-    let subscriber = subscriber.with(
-        fmt_layer()
-            .fmt_fields(JsonFields::new())
-            .event_format(formatter)
-            .with_ansi(false)
-            .with_writer(writer),
-    );
-    #[cfg(feature = "otel-tracing")]
-    let subscriber = subscriber.with(Some(OpenTelemetryLayer::new(tracer)));
-    subscriber
+    build_subscriber(
+        EnvFilter::new(DEFAULT_ENV_FILTER),
+        config.log_format,
+        ResourceFields::new(&config, 7),
+        trace_export,
+        writer,
+    )
+}
+
+fn json_test_subscriber(writer: SharedWriter) -> impl Subscriber + Send + Sync {
+    json_subscriber(writer, &TraceExport::default())
 }
