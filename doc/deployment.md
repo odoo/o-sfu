@@ -368,7 +368,7 @@ an optional discriminator. For the first `transport.health.changed` transition,
 
 The event and field catalog is in
 `crates/telemetry/src/schema.rs` and the formatter is in
-`crates/telemetry/src/setup.rs`.
+`crates/telemetry/src/logging/json.rs`.
 
 `source_policy.route_changed` reports a receiver video route transition only
 after the media transport and current room topology accept it. `outcome` is
