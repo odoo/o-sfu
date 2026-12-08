@@ -26,8 +26,8 @@ const KEYFRAME_COALESCING_REQUESTS_I64: i64 = 512;
 /// fixed selected-RID route-control fixture for readiness benchmarks
 ///
 /// setup creates one remote source with many local destinations blocked on the
-/// same selected RID
-/// the measured method records one RID packet and applies the production
+/// same selected RID and records one delta packet of that RID
+/// the measured method records another RID packet and applies the production
 /// readiness transition that activates the pending gates as a coalesced source
 /// update
 pub struct RidReadinessBenchFixture {
@@ -71,6 +71,12 @@ impl RidReadinessBenchFixture {
                 PacketLayerGate::Rid(rid),
             );
         }
+        // Delta packets reach a RID before the keyframe that opens its gates. The
+        // first one allocates RID liveness, whose cost depends on allocator state
+        // and would otherwise land inside the measured transition.
+        state
+            .routes
+            .observe_producer_packet(src_media, Some(rid), false, now);
 
         Self {
             state,
@@ -83,15 +89,13 @@ impl RidReadinessBenchFixture {
         }
     }
 
+    /// Returns whether the readiness transition changed an effective gate.
     #[must_use]
-    pub fn activate_selected_rid(&mut self) -> usize {
-        let first_observed = self.state.routes.observe_producer_packet(
-            self.src_media,
-            Some(self.rid),
-            false,
-            self.now,
-        );
-        let changed = apply_src_decoder_ready(
+    pub fn activate_selected_rid(&mut self) -> bool {
+        self.state
+            .routes
+            .observe_producer_packet(self.src_media, Some(self.rid), false, self.now);
+        apply_src_decoder_ready(
             &mut self.state,
             &self.rtc_metrics,
             &self.source_session,
@@ -99,8 +103,7 @@ impl RidReadinessBenchFixture {
             Some(self.rid),
             true,
             self.now,
-        );
-        usize::from(first_observed) + usize::from(changed)
+        )
     }
 }
 

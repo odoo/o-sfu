@@ -31,14 +31,16 @@ use super::super::{
 use crate::{Bitrate, CodecPreferences, MediaCodecFlags, SourcePolicySignal};
 
 const SESSION_DRAIN_SESSION_COUNT: u32 = 128;
-// dimpl's first DTLS retry can fire after 750 ms. Stats must be due before
-// any jittered retry so every measured drain consumes the same events.
+// dimpl's first DTLS retry can fire after 750 ms. Both stats samples must be
+// due before any jittered retry so every measured drain consumes the same events.
 const SESSION_DRAIN_STATS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Drains one queued peer-statistics event per initialized RTC session.
 ///
-/// Setup consumes initial RTC output. The stats interval expires before
-/// randomized DTLS retry deadlines.
+/// Setup consumes initial RTC output and the first statistics sample, which
+/// creates each session's quality entry, so the measured drain updates
+/// existing entries as long-lived sessions do. Both stats intervals expire
+/// before randomized DTLS retry deadlines.
 pub struct SessionDrainBenchFixture {
     state: PacketLoopState,
     snapshot_state: Arc<Mutex<RtcSnapshotState>>,
@@ -90,17 +92,21 @@ impl SessionDrainBenchFixture {
             now: Instant::now(),
         };
         fixture.drain_sessions();
-        // Peer stats remain observable before SRTP setup, unlike TWCC estimates.
-        fixture.now += SESSION_DRAIN_STATS_INTERVAL;
-        for key in fixture.state.users.keys().cloned().collect::<Vec<_>>() {
-            let session = fixture.state.users.get_mut(&key).unwrap();
-            session
-                .rtc
-                .handle_input(Input::Timeout(fixture.now))
-                .unwrap();
-            fixture.state.mark_session_dirty(&key);
-        }
+        fixture.queue_peer_stats();
+        fixture.drain_sessions();
+        fixture.queue_peer_stats();
         fixture
+    }
+
+    /// Advances to the next stats interval and marks every session ready.
+    fn queue_peer_stats(&mut self) {
+        // Peer stats remain observable before SRTP setup, unlike TWCC estimates.
+        self.now += SESSION_DRAIN_STATS_INTERVAL;
+        for key in self.state.users.keys().cloned().collect::<Vec<_>>() {
+            let session = self.state.users.get_mut(&key).unwrap();
+            session.rtc.handle_input(Input::Timeout(self.now)).unwrap();
+            self.state.mark_session_dirty(&key);
+        }
     }
 
     pub fn drain_sessions(&mut self) {
@@ -115,7 +121,8 @@ impl SessionDrainBenchFixture {
         let _ = drain_ready_sessions(&mut self.state, &context, &mut self.buffers, self.now);
     }
 
-    /// Verifies every queued peer sample was consumed before its future deadline.
+    /// Verifies the second peer sample of every session was consumed before
+    /// its future deadline.
     pub fn assert_drained(&self) {
         assert_eq!(
             self.state.users.len(),
@@ -130,7 +137,7 @@ impl SessionDrainBenchFixture {
             .transport_quality_snapshot(&keys);
         assert_eq!(quality.len(), keys.len());
         for (key, sample) in &quality {
-            assert_eq!(sample.sample_count, 1);
+            assert_eq!(sample.sample_count, 2);
             let session = self.state.users.get(key).unwrap();
             assert!(!session.packet_loop_dirty);
             assert!(
