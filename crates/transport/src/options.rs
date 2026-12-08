@@ -3,6 +3,6 @@ mod rtc;
 
 pub use codecs::{AudioCodecPreference, CodecPreferences, MediaCodecFlags, VideoCodecPreference};
 pub use rtc::{
-    RtcPortRange, RtcPortRangeError, RtcTcpConfig, RtcUdpIoBackend, SessionBitrateLimits,
-    VideoBitrateLimits,
+    RtcPortRange, RtcPortRangeError, RtcTcpConfig, RtcTcpDeadlines, RtcUdpIoBackend,
+    SessionBitrateLimits, VideoBitrateLimits,
 };

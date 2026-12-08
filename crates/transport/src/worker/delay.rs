@@ -1,5 +1,3 @@
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::AtomicU8;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
@@ -8,12 +6,6 @@ use std::{
 const NO_HEARTBEAT: u64 = u64::MAX;
 const PACKET_LOOP_STARTUP_GRACE: Duration = Duration::from_millis(300);
 const PACKET_LOOP_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(100);
-#[cfg(any(test, feature = "test-support"))]
-const TEST_DELAY_DISABLED: u8 = 0;
-#[cfg(any(test, feature = "test-support"))]
-const TEST_DELAY_NONE: u8 = 1;
-#[cfg(any(test, feature = "test-support"))]
-const TEST_DELAY_SOME: u8 = 2;
 
 /// Recent sustained packet-loop service delay.
 ///
@@ -24,10 +16,10 @@ pub struct PacketLoopDelaySnapshot {
     started_at: Instant,
     delay_ms: AtomicU64,
     next_deadline_elapsed_ms: AtomicU64,
+    /// Delay that harnesses report in place of the heartbeat. The heartbeat
+    /// keeps publishing, so a pin must win at read time.
     #[cfg(any(test, feature = "test-support"))]
-    test_delay_ms: AtomicU64,
-    #[cfg(any(test, feature = "test-support"))]
-    test_delay_state: AtomicU8,
+    pub(super) pin: super::test_support::DelayPin,
 }
 
 impl PacketLoopDelaySnapshot {
@@ -37,9 +29,7 @@ impl PacketLoopDelaySnapshot {
             delay_ms: AtomicU64::new(0),
             next_deadline_elapsed_ms: AtomicU64::new(NO_HEARTBEAT),
             #[cfg(any(test, feature = "test-support"))]
-            test_delay_ms: AtomicU64::new(0),
-            #[cfg(any(test, feature = "test-support"))]
-            test_delay_state: AtomicU8::new(TEST_DELAY_DISABLED),
+            pin: super::test_support::DelayPin::default(),
         }
     }
 
@@ -54,10 +44,8 @@ impl PacketLoopDelaySnapshot {
 
     pub fn packet_loop_delay_ms_at(&self, now: Instant) -> Option<u64> {
         #[cfg(any(test, feature = "test-support"))]
-        match self.test_delay_state.load(Ordering::Acquire) {
-            TEST_DELAY_NONE => return None,
-            TEST_DELAY_SOME => return Some(self.test_delay_ms.load(Ordering::Relaxed)),
-            _ => {}
+        if let super::test_support::PinnedDelay::Pinned(delay_ms) = self.pin.load() {
+            return delay_ms;
         }
         let next_deadline_elapsed_ms = self.next_deadline_elapsed_ms.load(Ordering::Acquire);
         let now_elapsed_ms = self.elapsed_ms(now);
@@ -77,15 +65,6 @@ impl PacketLoopDelaySnapshot {
 
     fn elapsed_ms(&self, instant: Instant) -> u64 {
         millis_u64(instant.saturating_duration_since(self.started_at))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_for_test(&self, delay_ms: Option<u64>) {
-        let state = delay_ms.map_or(TEST_DELAY_NONE, |delay_ms| {
-            self.test_delay_ms.store(delay_ms, Ordering::Relaxed);
-            TEST_DELAY_SOME
-        });
-        self.test_delay_state.store(state, Ordering::Release);
     }
 }
 

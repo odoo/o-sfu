@@ -128,8 +128,8 @@ use super::super::{
         sample_local_forwarded_packet_for_benchmark, test_transport_session_key,
     },
     worker::{
-        PacketLoopConfig, PacketLoopDelaySnapshot,
-        loop_driver::{BenchmarkTurnInput, PacketLoopTurn},
+        PacketLoopConfig, PacketLoopDelaySnapshot, benchmark_support::BenchmarkTurnInput,
+        loop_driver::PacketLoopTurn, session_drain::DirectStr0m,
     },
 };
 use crate::{
@@ -462,7 +462,7 @@ pub struct MeetingFlowBenchFixture<const SAMPLED: bool = false> {
     worker_metrics: Arc<WorkerMetrics>,
     source_policy_signal: SourcePolicySignal,
     source_policy_updates: SourcePolicyUpdateSubscription,
-    turn: PacketLoopTurn,
+    turn: PacketLoopTurn<DirectStr0m>,
     packet_loop_config: PacketLoopConfig,
     relay_rx: mpsc::Receiver<ForwardedPacket>,
     bitrate_registry: Arc<Mutex<BitrateRegistry>>,
@@ -1210,7 +1210,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             worker_metrics: route_metrics,
             source_policy_signal,
             source_policy_updates,
-            turn: PacketLoopTurn::new(Instant::now()),
+            turn: PacketLoopTurn::new(Instant::now(), DirectStr0m),
             packet_loop_config,
             relay_rx,
             bitrate_registry: Arc::new(Mutex::new(BitrateRegistry::default())),

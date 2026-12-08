@@ -14,7 +14,7 @@ use str0m::{
     rtp::{RtpHeader, RtpWrite, Ssrc},
 };
 
-use super::{PacketLoopBuffers, SessionDrainContext, drain_ready_sessions};
+use super::{DirectStr0m, PacketLoopBuffers, SessionDrainContext, drain_ready_sessions};
 use crate::{
     Bitrate, CodecPreferences, MediaCodecFlags, SourcePolicySignal, TransportMediaId,
     TransportSessionKey,
@@ -201,6 +201,7 @@ impl ProducerIngressFixture {
             &self.metrics,
             &self.worker_metrics,
             &source_policy_signal,
+            &DirectStr0m,
         );
         let mut buffers = PacketLoopBuffers::new();
         assert!(!drain_ready_sessions(

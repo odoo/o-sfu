@@ -25,7 +25,7 @@ use super::super::{
     test_support::{sample_forwarded_packet, test_transport_session_key},
     worker::{
         buffers::PacketLoopBuffers,
-        session_drain::{SessionDrainContext, drain_ready_sessions},
+        session_drain::{DirectStr0m, SessionDrainContext, drain_ready_sessions},
     },
 };
 use crate::{Bitrate, CodecPreferences, MediaCodecFlags, SourcePolicySignal};
@@ -117,6 +117,7 @@ impl SessionDrainBenchFixture {
             &self.metrics,
             &self.worker_metrics,
             &self.source_policy_signal,
+            &DirectStr0m,
         );
         let _ = drain_ready_sessions(&mut self.state, &context, &mut self.buffers, self.now);
     }

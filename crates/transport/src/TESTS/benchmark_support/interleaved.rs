@@ -41,8 +41,8 @@ use super::super::{
         test_transport_session_key,
     },
     worker::{
-        PacketLoopConfig, PacketLoopDelaySnapshot,
-        loop_driver::{BenchmarkTurnInput, PacketLoopTurn},
+        PacketLoopConfig, PacketLoopDelaySnapshot, benchmark_support::BenchmarkTurnInput,
+        loop_driver::PacketLoopTurn, session_drain::DirectStr0m,
     },
 };
 use crate::{
@@ -69,7 +69,7 @@ type ActivityResponse = oneshot::Receiver<TransportResult<WorkerMediaControlBatc
 /// packet and command. Relay readback and fixture teardown occur after measurement.
 pub struct InterleavedRelayActivityBenchFixture {
     state: PacketLoopState,
-    turn: PacketLoopTurn,
+    turn: PacketLoopTurn<DirectStr0m>,
     config: PacketLoopConfig,
     bitrate_registry: Arc<Mutex<BitrateRegistry>>,
     snapshot_state: Arc<Mutex<RtcSnapshotState>>,
@@ -159,7 +159,7 @@ impl InterleavedRelayActivityBenchFixture {
         };
         let mut fixture = Self {
             state,
-            turn: PacketLoopTurn::new(now),
+            turn: PacketLoopTurn::new(now, DirectStr0m),
             config,
             bitrate_registry: Arc::new(Mutex::new(bitrate_registry)),
             snapshot_state: Arc::new(Mutex::new(RtcSnapshotState::default())),

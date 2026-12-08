@@ -1,8 +1,3 @@
-#[cfg(test)]
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-};
 use std::{
     io::{
         self,
@@ -32,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::{
-    RtcWorker, UfragWorkerMap,
+    RtcTcpConfig, RtcTcpDeadlines, RtcWorker, UfragWorkerMap,
     packet_loop::{
         IngressPacket,
         ingress_routing::{PacketIndexProbe, packet_index_probe},
@@ -41,36 +36,6 @@ use crate::{
 };
 
 const TCP_ACCEPT_BACKOFF_MAX: Duration = Duration::from_millis(100);
-// SFU is an ICE-lite server, so the peer is the one sending consent freshness, the server
-// only answers. According to RFC 7675, those should come every 4 to 6 seconds. The RFC
-// states that consent expires after 30s. Consider it dead after 35s to avoid false
-// positives.
-#[cfg(not(test))]
-const TCP_STALL_PEER_DELAY: Duration = Duration::from_secs(35);
-#[cfg(test)]
-pub(super) const TCP_STALL_PEER_DELAY: Duration = Duration::from_secs(2);
-#[cfg(not(test))]
-const TCP_RESOLVE_UFRAG_MAX: Duration = Duration::from_millis(2500);
-#[cfg(test)]
-pub(super) const TCP_RESOLVE_UFRAG_MAX: Duration = Duration::from_secs(1);
-#[cfg(not(test))]
-pub(super) const TCP_AUTH_MAX: Duration = Duration::from_secs(15);
-#[cfg(test)]
-pub(super) const TCP_AUTH_MAX: Duration = Duration::from_millis(1500);
-// Both deadlines run from the accept: keep the ufrag one shorter, or which of the two
-// closes a peer that never sent a ufrag is a race.
-
-/// Why the acceptor closed each stream, by peer address. From the client side every closure
-/// is an EOF, and the acceptor runs on its own thread, so tests read the reason from here.
-#[cfg(test)]
-static CLOSED_STREAMS: LazyLock<Mutex<HashMap<SocketAddr, TcpFailure>>> =
-    LazyLock::new(Mutex::default);
-
-/// Takes the reason the stream of `peer_addr` was closed, once the acceptor recorded it.
-#[cfg(test)]
-pub(super) fn take_closure_reason(peer_addr: SocketAddr) -> Option<TcpFailure> {
-    CLOSED_STREAMS.lock().ok()?.remove(&peer_addr)
-}
 
 #[derive(Debug)]
 pub struct TcpAcceptor {
@@ -86,10 +51,9 @@ impl Drop for TcpAcceptor {
 impl TcpAcceptor {
     pub fn spawn(
         listener: StdTcpListener,
-        announced_addr: SocketAddr,
+        config: RtcTcpConfig,
         ufrag_worker_map: UfragWorkerMap,
         workers: Arc<[RtcWorker]>,
-        max_conn: usize,
     ) -> io::Result<Self> {
         let runtime = TokioRuntimeBuilder::new_current_thread()
             .enable_io()
@@ -105,11 +69,10 @@ impl TcpAcceptor {
         builder.spawn(move || {
             runtime.block_on(accept_loop(
                 tokio_listener,
-                announced_addr,
+                config,
                 shutdown_clone,
                 ufrag_worker_map,
                 workers,
-                max_conn,
             ));
         })?;
         Ok(Self { shutdown })
@@ -118,13 +81,12 @@ impl TcpAcceptor {
 
 async fn accept_loop(
     listener: TcpListener,
-    announced_addr: SocketAddr,
+    config: RtcTcpConfig,
     shutdown: CancellationToken,
     ufrag_worker_map: UfragWorkerMap,
     workers: Arc<[RtcWorker]>,
-    max_conn: usize,
 ) {
-    let semaphore = Arc::new(Semaphore::new(max_conn));
+    let semaphore = Arc::new(Semaphore::new(config.max_conn));
     let mut failure_backoff = Duration::from_millis(1);
     loop {
         select! {
@@ -146,13 +108,9 @@ async fn accept_loop(
                             let _permit = permit;
                             select! {
                                 () = task_shutdown.cancelled() => {}
-                                result = serve_tcp_stream(stream, peer, announced_addr, task_worker_map, task_workers) => {
+                                result = serve_tcp_stream(stream, peer, config.announced_addr, config.deadlines, task_worker_map, task_workers) => {
                                     if let Err(error) = result {
                                         debug!(%peer, %error, "TCP stream closed");
-                                        #[cfg(test)]
-                                        if let Ok(mut closed) = CLOSED_STREAMS.lock() {
-                                            closed.insert(peer, error);
-                                        }
                                     }
                                 }
                             }
@@ -179,9 +137,9 @@ async fn accept_loop(
 
 /// Failure encountered while serving a TCP stream.
 #[derive(Debug, Error)]
-pub(super) enum TcpFailure {
-    #[error("authentication didn't succeeded after {:?}", TCP_AUTH_MAX)]
-    AuthTimeout,
+enum TcpFailure {
+    #[error("authentication did not complete within {0:?}")]
+    AuthTimeout(Duration),
     #[error(transparent)]
     FrameTooLarge(#[from] FrameTooLargeError),
     #[error("outbox was already closed by the worker")]
@@ -206,8 +164,8 @@ pub(super) enum TcpFailure {
     WorkerRegistrationFailed,
     #[error("setting TCP_NODELAY failed: {0}")]
     NoDelayFailed(io::Error),
-    #[error("peer didn't send any packets in the last {:?}", TCP_STALL_PEER_DELAY)]
-    StallPeer,
+    #[error("peer did not send any packet in the last {0:?}")]
+    StallPeer(Duration),
 }
 
 /// Reads one chunk from `stream` into `decoder`.
@@ -215,14 +173,15 @@ pub(super) enum TcpFailure {
 /// # Errors
 ///
 /// [`TcpFailure`] when the tcp stream closed, the socket couldn't be read or no packets
-/// were received within [`TCP_STALL_PEER_DELAY`].
+/// were received within `stall_peer`.
 async fn read_into_decoder(
     reader: &ReadHalf<'_>,
     decoder: &mut TcpFrameDecoder,
+    stall_peer: Duration,
 ) -> Result<(), TcpFailure> {
-    timeout(TCP_STALL_PEER_DELAY, reader.readable())
+    timeout(stall_peer, reader.readable())
         .await
-        .map_err(|_e| TcpFailure::StallPeer)?
+        .map_err(|_e| TcpFailure::StallPeer(stall_peer))?
         .map_err(TcpFailure::ReadinessFailed)?;
     match decoder.feed_with(|b| reader.try_read(b)) {
         Ok(0) => Err(TcpFailure::PeerClosed),
@@ -246,17 +205,18 @@ async fn read_into_decoder(
 /// # Errors
 ///
 /// Returns [`TcpFailure::UfragTimeout`] when the ufrag could not be retrieved within
-/// [`TCP_RESOLVE_UFRAG_MAX`] deadline or [`TcpFailure::UnknownUfrag`] when the ufrag is
+/// the `resolve_ufrag` deadline or [`TcpFailure::UnknownUfrag`] when the ufrag is
 /// unknown or other variants of [`TcpFailure`] when an error occured while trying to read
 /// the stream.
 async fn find_worker<'w>(
     peer_addr: SocketAddr,
     reader: &ReadHalf<'_>,
     decoder: &mut TcpFrameDecoder,
+    deadlines: RtcTcpDeadlines,
     ufrag_worker_map: &UfragWorkerMap,
     workers: &'w [RtcWorker],
 ) -> Result<(&'w RtcWorker, String, TcpFrame), TcpFailure> {
-    timeout(TCP_RESOLVE_UFRAG_MAX, async {
+    timeout(deadlines.resolve_ufrag, async {
         loop {
             while let Some(frame) = decoder.next().transpose()? {
                 if let Some(PacketIndexProbe::LocalIceUfrag(ufrag)) =
@@ -270,7 +230,7 @@ async fn find_worker<'w>(
                     return Ok((worker, ufrag.to_owned(), frame));
                 }
             }
-            read_into_decoder(reader, decoder).await?;
+            read_into_decoder(reader, decoder, deadlines.stall_peer).await?;
         }
     })
     .await
@@ -323,6 +283,7 @@ async fn tcp_ingress_loop(
     reader: ReadHalf<'_>,
     peer_addr: SocketAddr,
     announced_addr: SocketAddr,
+    deadlines: RtcTcpDeadlines,
     outbox_tx: mpsc::Sender<TcpFrame>,
     ufrag_worker_map: UfragWorkerMap,
     workers: Arc<[RtcWorker]>,
@@ -332,6 +293,7 @@ async fn tcp_ingress_loop(
         peer_addr,
         &reader,
         &mut decoder,
+        deadlines,
         &ufrag_worker_map,
         &workers,
     )
@@ -350,7 +312,7 @@ async fn tcp_ingress_loop(
             }
             push_ingress(frame, &tx, peer_addr, announced_addr, received_at).await?;
         }
-        read_into_decoder(&reader, &mut decoder).await?;
+        read_into_decoder(&reader, &mut decoder, deadlines.stall_peer).await?;
         received_at = Instant::now();
     }
 }
@@ -360,15 +322,16 @@ async fn tcp_ingress_loop(
 async fn tcp_egress_loop(
     mut writer: WriteHalf<'_>,
     mut outbox_rx: mpsc::Receiver<TcpFrame>,
+    auth: Duration,
 ) -> Result<(), TcpFailure> {
     let mut frame_buffer: Vec<TcpFrame> = Vec::with_capacity(SESSION_DRAIN_MAX_TRANSMITS);
-    let mut auth_wait = Some(TCP_AUTH_MAX);
+    let mut auth_wait = Some(auth);
     loop {
         let receive = outbox_rx.recv_many(&mut frame_buffer, SESSION_DRAIN_MAX_TRANSMITS);
         let added = match auth_wait.take() {
             Some(limit) => timeout(limit, receive)
                 .await
-                .map_err(|_e| TcpFailure::AuthTimeout)?,
+                .map_err(|_e| TcpFailure::AuthTimeout(limit))?,
             None => receive.await,
         };
         if added == 0 {
@@ -393,6 +356,7 @@ async fn serve_tcp_stream(
     mut stream: TcpStream,
     peer_addr: SocketAddr,
     announced_addr: SocketAddr,
+    deadlines: RtcTcpDeadlines,
     ufrag_worker_map: UfragWorkerMap,
     workers: Arc<[RtcWorker]>,
 ) -> Result<(), TcpFailure> {
@@ -405,11 +369,12 @@ async fn serve_tcp_stream(
         reader,
         peer_addr,
         announced_addr,
+        deadlines,
         outbox_tx,
         ufrag_worker_map,
         workers,
     );
-    let egress_future = tcp_egress_loop(writer, outbox_rx);
+    let egress_future = tcp_egress_loop(writer, outbox_rx, deadlines.auth);
     select! {
         result = ingress_future => result,
         result = egress_future => result,

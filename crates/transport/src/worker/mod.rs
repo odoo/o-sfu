@@ -42,7 +42,7 @@ mod TESTS;
 
 #[cfg(any(test, feature = "internal-benchmarks"))]
 #[path = "TESTS/benchmark_support.rs"]
-mod benchmark_support;
+pub(super) mod benchmark_support;
 
 #[cfg(test)]
 #[path = "TESTS/session_drain_peer.rs"]

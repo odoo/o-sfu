@@ -93,14 +93,9 @@ impl MediaTransport {
                 let addr = c.bind_addr;
                 let listener = TcpListener::bind(addr)?;
                 listener.set_nonblocking(true)?;
-                let acceptor: Result<Arc<TcpAcceptor>, io::Error> = TcpAcceptor::spawn(
-                    listener,
-                    c.announced_addr,
-                    ufrag_worker_map,
-                    Arc::clone(&workers),
-                    c.max_conn,
-                )
-                .map(Arc::new);
+                let acceptor: Result<Arc<TcpAcceptor>, io::Error> =
+                    TcpAcceptor::spawn(listener, c, ufrag_worker_map, Arc::clone(&workers))
+                        .map(Arc::new);
                 info!(
                     "booted rtc TCP listener bind_addr={} candidate_addr={}",
                     addr, c.announced_addr,

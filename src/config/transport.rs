@@ -16,7 +16,7 @@ use o_sfu_core::{
 use tokio::sync::Semaphore;
 
 use super::{
-    RtcTcpConfig, TransportConfig,
+    RtcTcpConfig, RtcTcpDeadlines, TransportConfig,
     env::{Env, EnvParse, EnvValue, positive},
 };
 
@@ -200,6 +200,7 @@ fn rtc_tcp_config_from_env(
             announced_addr: actual_announced_addr,
             bind_addr: addr,
             max_conn,
+            deadlines: RtcTcpDeadlines::default(),
         }
     }))
 }

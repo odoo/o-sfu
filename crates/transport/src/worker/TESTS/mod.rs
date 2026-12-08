@@ -40,7 +40,7 @@ use o_sfu_telemetry::{
 };
 use serde_json::Value;
 use str0m::{
-    Event, IceConnectionState, IceCreds, Input, Output,
+    Event, IceConnectionState, IceCreds, Input, Output, Rtc, RtcError,
     ice::{StunMessage, TransId},
     media::{Frequency, KeyframeRequestKind, MediaKind, Mid, Pt, Rid},
     net::{Protocol, Receive},
@@ -97,8 +97,9 @@ use super::{
     input::{PacketLoopInputReceivers, PacketLoopMailboxInput},
     loop_driver::{
         PacketLoopApplyContext, PacketLoopConfig, PacketLoopTurn, PacketLoopTurnInput,
-        WaitPhaseSnapshot,
+        WaitPhaseSnapshot, next_timeout_deadline_at,
     },
+    session_drain::{DirectStr0m, Str0mCalls},
 };
 use crate::{
     Bitrate, CodecPreferences, MediaCodecFlags, ProducerActivity, RtcUdpIoBackend,
@@ -111,6 +112,23 @@ use crate::{
     state::demux::RemoteTransportAddr,
     test_support::log_capture::{assert_exact, capture},
 };
+
+/// Makes every str0m timeout a drain polls due at the drain's clock.
+pub(super) struct ImmediateTimeouts;
+
+impl Str0mCalls for ImmediateTimeouts {
+    fn poll_output(
+        &self,
+        _session_key: &TransportSessionKey,
+        rtc: &mut Rtc,
+        now: Instant,
+    ) -> Result<Output, RtcError> {
+        match rtc.poll_output() {
+            Ok(Output::Timeout(_)) => Ok(Output::Timeout(now)),
+            output => output,
+        }
+    }
+}
 
 pub(super) struct CountingSink {
     packets: AtomicUsize,
@@ -1891,7 +1909,7 @@ fn packet_loop_wakes_immediately_when_forwarding_marks_a_session_dirty() {
     state.update_session_timeout(&session, Some(future_timeout));
     state.mark_session_dirty(&session);
 
-    let deadline = super::loop_driver::next_timeout_deadline(&mut state);
+    let deadline = next_timeout_deadline_at(&mut state, Instant::now());
 
     assert!(deadline.is_some_and(|deadline| deadline <= Instant::now()));
 }
@@ -1920,7 +1938,7 @@ fn idle_worker_schedules_pending_relay_removal_at_the_retry_deadline() {
     state.routes.rollback_remote_source(registration);
     let now = Instant::now();
     assert_eq!(
-        super::loop_driver::next_timeout_deadline_at(&mut state, now),
+        next_timeout_deadline_at(&mut state, now),
         Some(now + super::super::state::route_table::REMOTE_CONTROL_RETRY_INTERVAL)
     );
     assert!(rx.try_recv().is_ok());
@@ -1931,10 +1949,7 @@ fn idle_worker_schedules_pending_relay_removal_at_the_retry_deadline() {
             RouteControlRequest::RemoveRelayTarget { .. }
         ))
     ));
-    assert_eq!(
-        super::loop_driver::next_timeout_deadline_at(&mut state, now),
-        None
-    );
+    assert_eq!(next_timeout_deadline_at(&mut state, now), None);
 }
 
 #[test]
@@ -1978,7 +1993,7 @@ fn due_relay_observation_expires_in_same_pump() -> Result<(), &'static str> {
             .map_err(|_error| "relay packet should enqueue")?;
 
         let started_at = Instant::now();
-        let snapshot = PacketLoopTurn::new(started_at).pump(
+        let snapshot = PacketLoopTurn::new(started_at, DirectStr0m).pump(
             &mut state,
             &bitrate_registry,
             &snapshot_state,
@@ -2011,7 +2026,7 @@ fn packet_loop_waits_for_one_control_then_pumps_before_the_next_control() -> Res
         let bitrate_registry = Arc::new(Mutex::new(BitrateRegistry::default()));
         let config = packet_loop_config_for_test();
         let mut demux = super::super::packet_loop::routing_miss::DemuxRecoveryState::new();
-        let mut turn = PacketLoopTurn::new(Instant::now());
+        let mut turn = PacketLoopTurn::new(Instant::now(), DirectStr0m);
         let (command_tx, command_rx) = mpsc::channel(2);
         let (_relay_tx, relay_rx) = mpsc::channel(1);
         let mut inputs =
@@ -2111,7 +2126,7 @@ fn due_heartbeat_yields_to_ready_control_without_reporting_health() -> Result<()
         let bitrate_registry = Arc::new(Mutex::new(BitrateRegistry::default()));
         let config = packet_loop_config_for_test();
         let mut demux = super::super::packet_loop::routing_miss::DemuxRecoveryState::new();
-        let mut turn = PacketLoopTurn::new(started_at);
+        let mut turn = PacketLoopTurn::new(started_at, DirectStr0m);
         let (command_tx, command_rx) = mpsc::channel(1);
         let (_relay_tx, relay_rx) = mpsc::channel(1);
         let mut inputs =
@@ -2170,7 +2185,7 @@ fn heartbeat_wake_does_not_create_a_timeout_turn() -> Result<(), &'static str> {
         let bitrate_registry = Arc::new(Mutex::new(BitrateRegistry::default()));
         let config = packet_loop_config_for_test();
         let mut demux = super::super::packet_loop::routing_miss::DemuxRecoveryState::new();
-        let mut turn = PacketLoopTurn::new(started_at);
+        let mut turn = PacketLoopTurn::new(started_at, DirectStr0m);
         let (_command_tx, command_rx) = mpsc::channel(1);
         let (_relay_tx, relay_rx) = mpsc::channel(1);
         let mut inputs =
@@ -2227,7 +2242,7 @@ fn packet_loop_wait_takes_one_completed_datagram_per_turn() -> Result<(), &'stat
         let (_relay_tx, relay_rx) = mpsc::channel(1);
         let mut inputs =
             PacketLoopInputReceivers::new(command_rx, relay_rx, CancellationToken::new());
-        let mut turn = PacketLoopTurn::new(Instant::now());
+        let mut turn = PacketLoopTurn::new(Instant::now(), DirectStr0m);
         assert!(sender.send_to(b"one", socket_addr).is_ok());
         assert!(sender.send_to(b"second", socket_addr).is_ok());
 
@@ -2305,7 +2320,7 @@ async fn packet_loop_mailbox_wake_enters_next_pump_with_bounded_relay_drain() {
     let bitrate_registry = Arc::new(Mutex::new(BitrateRegistry::default()));
     let snapshot_state = Arc::new(Mutex::new(RtcSnapshotState::default()));
     let mut demux = super::super::packet_loop::routing_miss::DemuxRecoveryState::new();
-    let mut turn = PacketLoopTurn::new(Instant::now());
+    let mut turn = PacketLoopTurn::new(Instant::now(), DirectStr0m);
 
     for _ in 0..packet_count {
         assert!(
@@ -3135,7 +3150,7 @@ fn packet_loop_observes_keyframe_before_draining_due_retry() -> Result<(), &'sta
     let bitrate_registry = Arc::new(Mutex::new(BitrateRegistry::default()));
     let snapshot_state = Arc::new(Mutex::new(RtcSnapshotState::default()));
     let mut demux = super::super::packet_loop::routing_miss::DemuxRecoveryState::new();
-    let wait = PacketLoopTurn::new(Instant::now()).pump(
+    let wait = PacketLoopTurn::new(Instant::now(), DirectStr0m).pump(
         &mut state,
         &bitrate_registry,
         &snapshot_state,
@@ -3243,6 +3258,7 @@ fn peer_reflexive_tuple_recovers_after_eviction_with_multiple_sessions() -> Resu
         &harness.metrics,
         &harness.worker_metrics,
         &source_policy_signal,
+        &DirectStr0m,
     );
     let mut buffers = PacketLoopBuffers::new();
     assert!(!super::session_drain::drain_ready_sessions(
@@ -3295,6 +3311,7 @@ fn peer_reflexive_tuple_recovers_after_eviction_with_multiple_sessions() -> Resu
         &harness.metrics,
         &harness.worker_metrics,
         &source_policy_signal,
+        &DirectStr0m,
     );
     assert!(!super::session_drain::drain_ready_sessions(
         &mut harness.packet_loop_state,

@@ -16,8 +16,8 @@ pub use o_sfu_core::{
     Bitrate,
     prelude::{
         CodecPreferences, MediaCodecFlags, RoomMediaLimits, RoomWorkerPolicy, RtcPortRange,
-        RtcTcpConfig, RtcUdpIoBackend, VideoAdaptationTuning, VideoAdaptationTuningError,
-        VideoBitrateLimits,
+        RtcTcpConfig, RtcTcpDeadlines, RtcUdpIoBackend, VideoAdaptationTuning,
+        VideoAdaptationTuningError, VideoBitrateLimits,
     },
 };
 
