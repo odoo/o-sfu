@@ -422,7 +422,7 @@ impl UserOutboundSender {
             .try_send(QueuedUserOutbound { outbound, bytes })
         {
             Ok(()) => {
-                self.metrics.add_ws_outbound_queued_messages(1);
+                self.metrics.ws().outbound_queued_messages.add(1);
                 Ok(())
             }
             Err(TrySendError::Full(_outbound)) => {
@@ -482,7 +482,7 @@ impl UserOutboundSender {
             queued_bytes,
             message_bytes,
         );
-        self.metrics.record_ws_outbound_queue_overflow();
+        self.metrics.ws().outbound_queue_overflows.increment();
         let _ = self.overflow.send(Some(overflow));
         overflow
     }
@@ -538,7 +538,7 @@ impl UserOutboundReceiver {
 
     fn record_received(&self, message: QueuedUserOutbound) -> UserOutbound {
         self.queued_bytes.fetch_sub(message.bytes, Ordering::AcqRel);
-        self.metrics.add_ws_outbound_queued_messages(-1);
+        self.metrics.ws().outbound_queued_messages.add(-1);
         message.outbound
     }
 }
@@ -552,7 +552,7 @@ impl Drop for UserOutboundReceiver {
             bytes = bytes.saturating_add(message.bytes);
         }
         if pending > 0 {
-            self.metrics.add_ws_outbound_queued_messages(-pending);
+            self.metrics.ws().outbound_queued_messages.add(-pending);
         }
         if bytes > 0 {
             self.queued_bytes.fetch_sub(bytes, Ordering::AcqRel);

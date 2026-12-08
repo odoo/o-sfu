@@ -12,8 +12,7 @@ use o_sfu_router::{
     rtp::{MediaFormat, MediaStream, PayloadType},
 };
 use o_sfu_telemetry::metrics::{
-    RtcMetricsRecorder, RtpMetricsRecorder, RuntimeMetrics,
-    test_support::RuntimeMetricsSnapshotTestExt,
+    RtcRouteControlOutcome, RtpForwardDestinationKind, RuntimeMetrics, WorkerMetrics,
 };
 use str0m::media::{Mid, Rid};
 use tokio::sync::mpsc;
@@ -71,23 +70,20 @@ struct ForwardingHarness {
     packet_sinks: RoomPacketSinkRegistry,
     source_policy_signal: SourcePolicySignal,
     metrics: RuntimeMetrics,
-    rtp_metrics: Arc<RtpMetricsRecorder>,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
 }
 
 impl ForwardingHarness {
     fn new() -> Self {
         let metrics = RuntimeMetrics::default();
-        let rtp = metrics.register_rtp_worker();
-        let control = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         Self {
             state: PacketLoopState::default(),
             forwarder: PacketForwarder::default(),
             packet_sinks: RoomPacketSinkRegistry::default(),
             source_policy_signal: SourcePolicySignal::default(),
             metrics,
-            rtp_metrics: rtp,
-            rtc_metrics: control,
+            worker_metrics,
         }
     }
 
@@ -171,9 +167,7 @@ impl ForwardingHarness {
             &ForwardingEffects {
                 packet_sinks: &self.packet_sinks,
                 source_policy_signal: &self.source_policy_signal,
-                metrics: &self.metrics,
-                rtp_metrics: &self.rtp_metrics,
-                rtc_metrics: &self.rtc_metrics,
+                metrics: &self.worker_metrics,
             },
         );
     }
@@ -215,7 +209,7 @@ fn batch_does_not_reuse_a_previous_packets_sink_or_media() {
         vec![(second_media, b"second".to_vec())]
     );
     assert_eq!(
-        harness.metrics.snapshot().rtp_forwarded_packets_recording(),
+        harness.metrics.worker_totals().forwarded_packets[RtpForwardDestinationKind::Recording],
         3
     );
     assert!(harness.forwarder.forwards.is_empty());
@@ -259,7 +253,7 @@ fn successive_batches_refresh_added_replaced_and_removed_sinks() {
         vec![(media, b"replacement".to_vec())]
     );
     assert_eq!(
-        harness.metrics.snapshot().rtp_forwarded_packets_recording(),
+        harness.metrics.worker_totals().forwarded_packets[RtpForwardDestinationKind::Recording],
         2
     );
     assert!(harness.forwarder.forwards.is_empty());
@@ -322,10 +316,19 @@ fn batch_keeps_remote_demand_open_and_reuses_completed_observation_scratch()
         updates.take_pending_updates(),
         BTreeSet::from([producer.room_instance_id()])
     );
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_layer_dropped(), 0);
-    assert_eq!(snapshot.rtc_route_control_layer_allowed(), 2);
-    assert_eq!(snapshot.rtp_forwarded_packets_intra_node_relay(), 2);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerDropped],
+        0
+    );
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerAllowed],
+        2
+    );
+    assert_eq!(
+        snapshot.forwarded_packets[RtpForwardDestinationKind::IntraNodeRelay],
+        2
+    );
     let scratch_capacities = harness.completed_scratch_capacities();
     assert!(scratch_capacities.into_iter().all(|capacity| capacity > 0));
     let [mut delta, _] = packets;
@@ -339,10 +342,8 @@ fn batch_keeps_remote_demand_open_and_reuses_completed_observation_scratch()
         Err(mpsc::error::TryRecvError::Empty)
     ));
     assert_eq!(
-        harness
-            .metrics
-            .snapshot()
-            .rtp_forwarded_packets_intra_node_relay(),
+        harness.metrics.worker_totals().forwarded_packets
+            [RtpForwardDestinationKind::IntraNodeRelay],
         3
     );
     assert!(updates.take_pending_updates().is_empty());

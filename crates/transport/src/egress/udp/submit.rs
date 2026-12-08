@@ -14,7 +14,6 @@
 use std::sync::Arc;
 use std::{io, vec::Drain};
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
 use str0m::net::Transmit;
 #[cfg(target_os = "linux")]
 use tracing::field;
@@ -23,14 +22,14 @@ use tracing::warn;
 use super::{RtcUdpSocket, plan::UdpMessage};
 #[cfg(target_os = "linux")]
 use crate::RtcUdpIoBackend;
-use crate::packet_loop::io_failures::report_udp_send_failure;
+use crate::packet_loop::io_failures::UdpFailureReporter;
 
 #[cfg(target_os = "linux")]
 mod batch;
 
 pub(super) async fn submit(
     socket: &mut RtcUdpSocket,
-    rtc_metrics: &RtcMetricsRecorder,
+    failures: &mut UdpFailureReporter,
     messages: &[UdpMessage],
     transmits: &mut Drain<'_, Transmit>,
     count: usize,
@@ -49,7 +48,7 @@ pub(super) async fn submit(
         #[cfg(target_os = "linux")]
         RtcUdpSocket::TokioBatch(sender) if valid_plan => {
             let (window, _) = transmits.as_slice().split_at(count);
-            let retired = batch::submit(sender, rtc_metrics, window).await;
+            let retired = batch::submit(sender, failures, window).await;
             // Only ENOSYS leaves an unaccepted suffix. The receive task keeps the
             // same socket while all later flushes use individual sends.
             if retired < count {
@@ -66,13 +65,13 @@ pub(super) async fn submit(
         _ => count,
     };
     for transmit in transmits.by_ref().take(unsent) {
-        send_datagram(socket, rtc_metrics, transmit).await;
+        send_datagram(socket, failures, transmit).await;
     }
 }
 
 async fn send_datagram(
     socket: &RtcUdpSocket,
-    rtc_metrics: &RtcMetricsRecorder,
+    failures: &mut UdpFailureReporter,
     transmit: Transmit,
 ) {
     let expected_bytes = transmit.contents.len();
@@ -96,7 +95,7 @@ async fn send_datagram(
         }
     };
     if let Err(error) = result.and_then(|sent| validate_length(sent, expected_bytes)) {
-        report_udp_send_failure(rtc_metrics, transmit.destination, &error);
+        failures.send(transmit.destination, &error);
     }
 }
 

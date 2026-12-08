@@ -198,8 +198,9 @@ pub mod http {
         /// sum by (stage) (rate(osfu_ws_connections_total[5m]))
         /// ```
         ///
-        /// [`metrics::MetricName`] lists exported names and their meanings.
-        /// The scrape response includes each metric's `HELP`, `TYPE` and labels.
+        /// [`metrics::MetricName`] groups exported names by domain, and each
+        /// domain enum documents its names and meanings. The scrape response
+        /// includes each metric's `HELP`, `TYPE` and labels.
         pub mod metrics {
             pub use o_sfu_telemetry::{
                 metrics::MetricName, prometheus::PROMETHEUS_CONTENT_TYPE as CONTENT_TYPE,

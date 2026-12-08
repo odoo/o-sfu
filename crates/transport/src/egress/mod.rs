@@ -9,7 +9,7 @@
 
 use std::{net::SocketAddr, sync::Arc};
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::net::{Protocol, Transmit};
 use tracing::warn;
 
@@ -37,10 +37,10 @@ impl RtcEgress {
     pub fn new(
         socket: RtcUdpSocket,
         candidate_addr: SocketAddr,
-        rtc_metrics: Arc<RtcMetricsRecorder>,
+        metrics: Arc<WorkerMetrics>,
     ) -> Self {
         Self {
-            udp: UdpEgress::new(socket, candidate_addr, rtc_metrics),
+            udp: UdpEgress::new(socket, candidate_addr, metrics),
             tcp: TcpEgress::default(),
         }
     }

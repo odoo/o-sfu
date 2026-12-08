@@ -37,7 +37,6 @@ secrecy = { workspace = true, features = ["serde"] }
 workspace = true
 
 [dev-dependencies]
-o-sfu-telemetry = { workspace = true, features = ["test-support"] }
 o-sfu-router = { workspace = true, features = ["test-support"] }
 o-sfu-transport = { workspace = true, features = ["test-support"] }
 str0m.workspace = true

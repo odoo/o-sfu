@@ -97,7 +97,7 @@ use o_sfu_router::{
     MediaKind as RouterMediaKind,
     rtp::{MediaFormat, MediaStream as RouterRtpParameters, PayloadType, StreamBinding},
 };
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::{
     Event,
     bwe::{Bitrate as Str0mBitrate, BweKind},
@@ -459,7 +459,7 @@ pub struct MeetingFlowBenchFixture<const SAMPLED: bool = false> {
     state: PacketLoopState,
     snapshot_state: Arc<Mutex<RtcSnapshotState>>,
     metrics: Arc<RuntimeMetrics>,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     source_policy_signal: SourcePolicySignal,
     source_policy_updates: SourcePolicyUpdateSubscription,
     turn: PacketLoopTurn,
@@ -698,7 +698,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             .saturating_add(updates.len());
         let _ = apply_media_control_batch(
             &mut self.state,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             Bitrate::from_mbps(SESSION_MAX_BITRATE),
             self.now,
             WorkerMediaControlBatch::ProducerActivity(updates),
@@ -1074,7 +1074,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             observe_rtc_event_for_benchmark(
                 &self.snapshot_state,
                 &self.metrics,
-                &self.rtc_metrics,
+                &self.worker_metrics,
                 &self.source_policy_signal,
                 ROOM_ID,
                 &entry.session_key,
@@ -1101,7 +1101,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             .saturating_add(updates.len());
         let _ = apply_media_control_batch(
             &mut self.state,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             Bitrate::from_mbps(SESSION_MAX_BITRATE),
             self.now,
             WorkerMediaControlBatch::ReceiverBwe(updates),
@@ -1155,7 +1155,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
                 .saturating_add(updates.len());
             let _ = apply_media_control_batch(
                 &mut self.state,
-                &self.rtc_metrics,
+                &self.worker_metrics,
                 Bitrate::from_mbps(SESSION_MAX_BITRATE),
                 self.now,
                 WorkerMediaControlBatch::ConsumerGates { source, updates },
@@ -1173,8 +1173,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
 
     fn build(seconds: u64) -> Self {
         let metrics = Arc::new(RuntimeMetrics::default());
-        let route_metrics = metrics.register_rtc_worker();
-        let packet_metrics = metrics.register_rtp_worker();
+        let route_metrics = metrics.register_worker(0);
         let source_policy_signal = SourcePolicySignal::default();
         let source_policy_updates = source_policy_signal.subscribe();
         let packet_loop_config = PacketLoopConfig {
@@ -1197,8 +1196,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             packet_sink_registry: Arc::new(RoomPacketSinkRegistry::default()),
             source_policy_signal: source_policy_signal.clone(),
             metrics: Arc::clone(&metrics),
-            rtp_metrics: Arc::clone(&packet_metrics),
-            rtc_metrics: Arc::clone(&route_metrics),
+            worker_metrics: Arc::clone(&route_metrics),
             packet_loop_delay: Arc::new(PacketLoopDelaySnapshot::new(Instant::now())),
         };
         // this fixture models one worker, so no peer worker ever enqueues relay
@@ -1209,7 +1207,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             state: PacketLoopState::default(),
             snapshot_state: Arc::new(Mutex::new(RtcSnapshotState::default())),
             metrics,
-            rtc_metrics: route_metrics,
+            worker_metrics: route_metrics,
             source_policy_signal,
             source_policy_updates,
             turn: PacketLoopTurn::new(Instant::now()),

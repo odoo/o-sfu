@@ -7,7 +7,7 @@ use tungstenite::http::StatusCode;
 use super::fixtures::*;
 use crate::runtime::{
     auth::{MAX_JWT_TOKEN_BYTES, duration_since_epoch},
-    telemetry::metrics::{MetricName, test_support::RuntimeMetricsSnapshotLookup},
+    telemetry::metrics::{WsConnectionStage, WsHandshakeRejection, WsPreAuthRejection},
 };
 
 async fn wait_for_pre_auth_permit(server: &TestServer) {
@@ -67,10 +67,13 @@ async fn websocket_rejects_pre_auth_connections_over_configured_capacity() {
         other => panic!("expected websocket HTTP rejection, got {other:?}"),
     }
 
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_handshake_rejected_error(), 0);
+    let metrics = &server.state.metrics;
     assert_eq!(
-        metrics.counter_value(MetricName::WsPreAuthRejectionsTotal, &[("limit", "global")]),
+        metrics.ws().handshake_rejections[WsHandshakeRejection::Error].get(),
+        0
+    );
+    assert_eq!(
+        metrics.ws().pre_auth_rejections[WsPreAuthRejection::Global].get(),
         1
     );
     assert!(first.close(None).await.is_ok());
@@ -108,10 +111,13 @@ async fn websocket_rejects_pre_auth_connections_over_origin_capacity() {
         other => panic!("expected websocket HTTP rejection, got {other:?}"),
     }
 
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_handshake_rejected_error(), 0);
+    let metrics = &server.state.metrics;
     assert_eq!(
-        metrics.counter_value(MetricName::WsPreAuthRejectionsTotal, &[("limit", "origin")]),
+        metrics.ws().handshake_rejections[WsHandshakeRejection::Error].get(),
+        0
+    );
+    assert_eq!(
+        metrics.ws().pre_auth_rejections[WsPreAuthRejection::Origin].get(),
         1
     );
     assert!(first.close(None).await.is_ok());
@@ -170,9 +176,15 @@ async fn websocket_times_out_when_client_never_authenticates() {
             WebSocketCloseCode::AuthTimeout
         )))
     );
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_connections_accepted(), 1);
-    assert_eq!(metrics.ws_handshake_rejected_timeout(), 1);
+    let metrics = &server.state.metrics;
+    assert_eq!(
+        metrics.ws().connections[WsConnectionStage::Accepted].get(),
+        1
+    );
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::AuthTimeout].get(),
+        1
+    );
     server.shutdown().await;
 }
 
@@ -318,11 +330,20 @@ async fn websocket_closes_authenticated_user_when_room_is_full() -> TestResult {
             .has_session(room.uuid(), &bob_id)
             .await
     );
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_handshake_credentials_received(), 2);
-    assert_eq!(metrics.ws_users_joined(), 1);
-    assert_eq!(metrics.ws_handshake_rejected_authentication_failed(), 1);
-    assert_eq!(metrics.ws_handshake_rejected_room_full(), 0);
+    let metrics = &server.state.metrics;
+    assert_eq!(
+        metrics.ws().connections[WsConnectionStage::CredentialsReceived].get(),
+        2
+    );
+    assert_eq!(metrics.ws().connections[WsConnectionStage::Joined].get(), 1);
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::AuthFailed].get(),
+        1
+    );
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::RoomFull].get(),
+        0
+    );
 
     let mut bob = require_some(
         authenticate_with_jwt(&server, &bob_token).await,
@@ -348,11 +369,20 @@ async fn websocket_closes_authenticated_user_when_room_is_full() -> TestResult {
             .has_session(room.uuid(), &bob_id)
             .await
     );
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_handshake_credentials_received(), 3);
-    assert_eq!(metrics.ws_users_joined(), 1);
-    assert_eq!(metrics.ws_handshake_rejected_authentication_failed(), 1);
-    assert_eq!(metrics.ws_handshake_rejected_room_full(), 1);
+    let metrics = &server.state.metrics;
+    assert_eq!(
+        metrics.ws().connections[WsConnectionStage::CredentialsReceived].get(),
+        3
+    );
+    assert_eq!(metrics.ws().connections[WsConnectionStage::Joined].get(), 1);
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::AuthFailed].get(),
+        1
+    );
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::RoomFull].get(),
+        1
+    );
     assert!(alice.close(None).await.is_ok());
     server.shutdown().await;
     Ok(())
@@ -450,8 +480,8 @@ async fn websocket_startup_send_timeout_releases_room_membership() {
     let cleaned = timeout(Duration::from_secs(8), async {
         let mut saw_slow_user_join = false;
         loop {
-            let metrics = server.state.metrics.snapshot();
-            saw_slow_user_join |= metrics.ws_users_joined() == 1;
+            let metrics = &server.state.metrics;
+            saw_slow_user_join |= metrics.ws().connections[WsConnectionStage::Joined].get() == 1;
             if saw_slow_user_join
                 && server.state.room_manager.room_gauges().await.users == SLOW_READER_PEER_COUNT
             {
@@ -466,8 +496,8 @@ async fn websocket_startup_send_timeout_releases_room_membership() {
         Some(true),
         "startup send timeout should clean the admitted user"
     );
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_user_loops_started(), 0);
+    let metrics = &server.state.metrics;
+    assert_eq!(metrics.ws().user_loops_started.get(), 0);
     server.shutdown().await;
 }
 
@@ -588,7 +618,10 @@ async fn websocket_rejects_missing_or_malformed_participant_identity() -> TestRe
             )))
         );
     }
-    assert_eq!(server.state.metrics.snapshot().ws_users_joined(), 0);
+    assert_eq!(
+        server.state.metrics.ws().connections[WsConnectionStage::Joined].get(),
+        0
+    );
     server.shutdown().await;
     Ok(())
 }
@@ -744,11 +777,8 @@ async fn websocket_rejects_non_auth_handshake_frame_with_protocol_metric() {
 
     let rejection_recorded = timeout(Duration::from_secs(2), async {
         loop {
-            if server
-                .state
-                .metrics
-                .snapshot()
-                .ws_handshake_rejected_protocol_error()
+            if server.state.metrics.ws().handshake_rejections[WsHandshakeRejection::ProtocolError]
+                .get()
                 == 1
             {
                 break;
@@ -761,10 +791,19 @@ async fn websocket_rejects_non_auth_handshake_frame_with_protocol_metric() {
         rejection_recorded.is_ok(),
         "protocol rejection metric should be recorded"
     );
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_handshake_credentials_received(), 0);
-    assert_eq!(metrics.ws_handshake_rejected_protocol_error(), 1);
-    assert_eq!(metrics.ws_handshake_rejected_error(), 0);
+    let metrics = &server.state.metrics;
+    assert_eq!(
+        metrics.ws().connections[WsConnectionStage::CredentialsReceived].get(),
+        0
+    );
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::ProtocolError].get(),
+        1
+    );
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::Error].get(),
+        0
+    );
     server.shutdown().await;
 }
 
@@ -851,7 +890,10 @@ async fn websocket_requires_unexpired_credentials() -> TestResult {
             )))
         );
     }
-    assert_eq!(server.state.metrics.snapshot().ws_users_joined(), 0);
+    assert_eq!(
+        server.state.metrics.ws().connections[WsConnectionStage::Joined].get(),
+        0
+    );
     server.shutdown().await;
     Ok(())
 }
@@ -881,10 +923,13 @@ async fn websocket_rejects_seventeenth_trusted_origin_in_same_ipv6_subnet() -> T
     assert!(matches!(rejected,
         Err(tungstenite::Error::Http(response)) if response.status() == StatusCode::SERVICE_UNAVAILABLE
     ));
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_handshake_rejected_error(), 0);
+    let metrics = &server.state.metrics;
     assert_eq!(
-        metrics.counter_value(MetricName::WsPreAuthRejectionsTotal, &[("limit", "origin")]),
+        metrics.ws().handshake_rejections[WsHandshakeRejection::Error].get(),
+        0
+    );
+    assert_eq!(
+        metrics.ws().pre_auth_rejections[WsPreAuthRejection::Origin].get(),
         1
     );
     sockets.push(require_some(
@@ -922,9 +967,15 @@ async fn websocket_reports_unavailable_workers_as_server_error() -> TestResult {
             .has_session(room.uuid(), &user_id)
             .await
     );
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_handshake_rejected_error(), 1);
-    assert_eq!(metrics.ws_handshake_rejected_authentication_failed(), 0);
+    let metrics = &server.state.metrics;
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::Error].get(),
+        1
+    );
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::AuthFailed].get(),
+        0
+    );
     server.shutdown().await;
     Ok(())
 }

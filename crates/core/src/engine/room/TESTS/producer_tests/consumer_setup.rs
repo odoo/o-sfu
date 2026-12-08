@@ -1,3 +1,4 @@
+use o_sfu_telemetry::metrics::RtcKeyframeRequestOutcome;
 use o_sfu_transport::{ConsumerActivity, TransportSourceKey};
 
 use super::support::*;
@@ -219,8 +220,9 @@ async fn stale_refresh_does_not_request_replaced_receiver_keyframes() {
 }
 
 fn keyframe_request_count(metrics: &RuntimeMetrics) -> u64 {
-    let snapshot = metrics.snapshot();
-    snapshot.rtc_keyframe_requests_forwarded() + snapshot.rtc_keyframe_requests_absorbed()
+    let snapshot = metrics.worker_totals();
+    snapshot.keyframe_requests[RtcKeyframeRequestOutcome::Forwarded]
+        + snapshot.keyframe_requests[RtcKeyframeRequestOutcome::Absorbed]
 }
 
 #[tokio::test]

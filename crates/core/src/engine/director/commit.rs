@@ -263,10 +263,8 @@ pub(super) fn record_committed_selection_updates(
 ) {
     for update in updates {
         if update.packet_gate.is_some() {
-            room.metrics
-                .record_source_selection_update(observability::source_selection_kind(
-                    update.allocation.selector(),
-                ));
+            let selector = observability::source_selection_kind(update.allocation.selector());
+            room.metrics.room().source_selection_updates[selector].increment();
         }
         let Some(transition) = update.transition else {
             continue;
@@ -282,7 +280,7 @@ pub(super) fn record_committed_selection_updates(
                 Some(cleared_reason),
             ),
         };
-        room.metrics.record_budget_solver_outcome(metric_outcome);
+        room.metrics.room().budget_solver_outcomes[metric_outcome].increment();
         let consumer = update.route.consumer_session_key();
         let source = update.route.source_session_key();
         let selector = update.allocation.selector();

@@ -18,7 +18,7 @@ use crate::runtime::{
     RuntimeMetrics, RuntimeState,
     auth::{self, HttpDisconnectClaims},
     room::RoomManager,
-    telemetry,
+    telemetry::{self, metrics::HttpDisconnectResponseStatus},
 };
 
 const MAX_BODY_BYTES: usize = 16 * 1024;
@@ -82,7 +82,8 @@ async fn disconnect(
                     .disconnect_users(room_id, user_ids)
                     .await;
             }
-            services.metrics.record_http_disconnect_success();
+            services.metrics.http().disconnect_responses[HttpDisconnectResponseStatus::Success]
+                .increment();
             StatusCode::OK.into_response()
         }
         .instrument(telemetry::http_request_span("disconnect")),
@@ -115,12 +116,13 @@ impl FromRequest<RuntimeState> for VerifiedDisconnectClaims {
 }
 
 fn record_rejection(state: &RuntimeState, status: StatusCode) -> Response {
-    match status {
-        StatusCode::BAD_REQUEST => state.metrics.record_http_disconnect_bad_request(),
-        StatusCode::UNPROCESSABLE_ENTITY => {
-            state.metrics.record_http_disconnect_unprocessable_entity();
-        }
-        _ => {}
+    let response = match status {
+        StatusCode::BAD_REQUEST => Some(HttpDisconnectResponseStatus::BadRequest),
+        StatusCode::UNPROCESSABLE_ENTITY => Some(HttpDisconnectResponseStatus::UnprocessableEntity),
+        _ => None,
+    };
+    if let Some(response) = response {
+        state.metrics.http().disconnect_responses[response].increment();
     }
     status.into_response()
 }

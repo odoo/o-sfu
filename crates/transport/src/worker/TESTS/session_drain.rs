@@ -29,10 +29,7 @@ mod clock_mapping;
 mod ingress;
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{
-    self, RuntimeMetrics,
-    test_support::{RuntimeMetricsSnapshotLookup, RuntimeMetricsSnapshotTestExt},
-};
+use o_sfu_telemetry::metrics::RuntimeMetrics;
 
 use super::{
     super::{
@@ -421,11 +418,11 @@ impl LocalWriteDrainFixture {
 
     fn route_nack(&mut self, datagram: &TestDatagram, received_at: Instant) {
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         route_pkt_to_session_at(
             &mut self.state,
             &mut DemuxRecoveryState::new(),
-            &rtc_metrics,
+            &worker_metrics,
             &IngressPacket {
                 source_addr: datagram.source,
                 candidate_addr: datagram.destination,
@@ -439,7 +436,7 @@ impl LocalWriteDrainFixture {
 
     fn drain(&mut self) -> PacketLoopBuffers {
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let bitrate_registry = Arc::new(Mutex::new(BitrateRegistry::default()));
         let snapshot_state = Arc::new(Mutex::new(RtcSnapshotState::default()));
         let source_policy_signal = SourcePolicySignal::default();
@@ -447,7 +444,7 @@ impl LocalWriteDrainFixture {
             &snapshot_state,
             &bitrate_registry,
             &metrics,
-            &rtc_metrics,
+            &worker_metrics,
             &source_policy_signal,
         );
         let mut buffers = PacketLoopBuffers::new();
@@ -682,7 +679,7 @@ struct NackDrainFixture {
     source_addr: SocketAddr,
     now: Instant,
     metrics: RuntimeMetrics,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     bitrate_registry: Arc<Mutex<BitrateRegistry>>,
     snapshot_state: Arc<Mutex<RtcSnapshotState>>,
     source_policy_signal: SourcePolicySignal,
@@ -736,7 +733,7 @@ impl NackDrainFixture {
                 .remember_remote_addr(RemoteTransportAddr::udp(source_addr), &offender)
         );
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let offender_egress = state
             .users
             .get(&offender)
@@ -753,7 +750,7 @@ impl NackDrainFixture {
                 .lock()
                 .map_err(|_error| "snapshot state should lock")?
                 .set_transport_health(session_key, TransportSessionHealth::Connected);
-            metrics.record_transport_health_transition(
+            metrics.transport().record_health_transition(
                 previous.map(transport_health_state),
                 Some(transport_health_state(TransportSessionHealth::Connected)),
             );
@@ -768,7 +765,7 @@ impl NackDrainFixture {
             source_addr,
             now,
             metrics,
-            rtc_metrics,
+            worker_metrics,
             bitrate_registry,
             snapshot_state,
             source_policy_signal: SourcePolicySignal::default(),
@@ -793,7 +790,7 @@ impl NackDrainFixture {
         route_pkt_to_session_at(
             &mut self.state,
             &mut DemuxRecoveryState::new(),
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &IngressPacket {
                 source_addr: datagram.source,
                 candidate_addr: datagram.destination,
@@ -813,7 +810,7 @@ impl NackDrainFixture {
             &self.snapshot_state,
             &self.bitrate_registry,
             &self.metrics,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &self.source_policy_signal,
         );
         context.output_limits = output_limits;
@@ -832,7 +829,7 @@ impl NackDrainFixture {
                 now,
                 config: &self.config,
                 runtime_metrics: &self.metrics,
-                rtc_metrics: &self.rtc_metrics,
+                worker_metrics: &self.worker_metrics,
             },
             RtcWorkerCommand::ApplyMediaControlBatch {
                 batch: WorkerMediaControlBatch::ReceiverBwe(vec![ReceiverBweTargetUpdate::new(
@@ -861,7 +858,7 @@ impl NackDrainFixture {
                 now: self.now,
                 config: &self.config,
                 runtime_metrics: &self.metrics,
-                rtc_metrics: &self.rtc_metrics,
+                worker_metrics: &self.worker_metrics,
             },
             RtcWorkerCommand::RegisterTcpOutbox {
                 peer_addr,
@@ -978,22 +975,22 @@ fn write_nackable_rtp(
 }
 
 fn assert_output_budget_metrics(metrics: &RuntimeMetrics, exhausted: Option<RtcOutputBudgetLimit>) {
-    let snapshot = metrics.snapshot();
+    let snapshot = metrics.worker_totals();
     for limit in [
         RtcOutputBudgetLimit::Packets,
         RtcOutputBudgetLimit::PayloadBytes,
         RtcOutputBudgetLimit::PacketsAndPayloadBytes,
     ] {
         assert_eq!(
-            snapshot.rtc_output_budget_exhaustions(limit),
+            snapshot.output_budget_exhaustions[limit],
             u64::from(exhausted == Some(limit))
         );
     }
     assert_eq!(
-        snapshot.rtc_output_budget_session_closes(),
+        snapshot.output_budget_session_closes,
         u64::from(exhausted.is_some())
     );
-    assert_eq!(snapshot.rtc_rtcp_ingress_budget_drops(), 0);
+    assert_eq!(snapshot.rtcp_ingress_budget_drops, 0);
 }
 
 fn assert_authenticated_nack_exhaustion(
@@ -1234,7 +1231,7 @@ fn assert_terminal_drain_failure(stage: RtcDrainFailureStage) -> Result<(), &'st
         &fixture.snapshot_state,
         &fixture.bitrate_registry,
         &fixture.metrics,
-        &fixture.rtc_metrics,
+        &fixture.worker_metrics,
         &fixture.source_policy_signal,
     );
     context.forced_failure = Some((fixture.offender.clone(), stage));
@@ -1286,17 +1283,7 @@ fn assert_terminal_drain_failure(stage: RtcDrainFailureStage) -> Result<(), &'st
             .map(|transmit| &*transmit.contents),
         Some(b"healthy-prefix".as_slice())
     );
-    let label = match stage {
-        RtcDrainFailureStage::PollOutput => "poll_output",
-        RtcDrainFailureStage::TimeoutInput => "timeout_input",
-    };
-    assert_eq!(
-        fixture.metrics.snapshot().counter_value(
-            metrics::MetricName::RtcDrainFailuresTotal,
-            &[("stage", label)],
-        ),
-        1
-    );
+    assert_eq!(fixture.metrics.worker_totals().drain_failures[stage], 1);
     assert_retired_owner_cleanup(&mut fixture)?;
     Ok(())
 }
@@ -1376,7 +1363,7 @@ fn repeated_immediate_timeouts_yield_after_a_bounded_drain() -> Result<(), &'sta
         &fixture.snapshot_state,
         &fixture.bitrate_registry,
         &fixture.metrics,
-        &fixture.rtc_metrics,
+        &fixture.worker_metrics,
         &fixture.source_policy_signal,
     );
     context.force_immediate_timeout = true;

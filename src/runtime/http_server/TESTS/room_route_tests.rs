@@ -5,6 +5,7 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE},
 };
+use o_sfu_telemetry::metrics::{HttpRoomResponseStatus, HttpRoute};
 use secrecy::{ExposeSecret, SecretString};
 
 use super::fixtures::*;
@@ -247,10 +248,16 @@ async fn room_route_updates_metrics_for_unauthorized_and_success_paths() -> Test
     )
     .await?;
 
-    let metrics = state.metrics.snapshot();
-    assert_eq!(metrics.http_room_requests(), 2);
-    assert_eq!(metrics.http_room_unauthorized(), 1);
-    assert_eq!(metrics.http_room_success(), 1);
+    let metrics = &state.metrics;
+    assert_eq!(metrics.http().requests(HttpRoute::Room), 2);
+    assert_eq!(
+        metrics.http().room_responses[HttpRoomResponseStatus::Unauthorized].get(),
+        1
+    );
+    assert_eq!(
+        metrics.http().room_responses[HttpRoomResponseStatus::Success].get(),
+        1
+    );
     Ok(())
 }
 
@@ -341,10 +348,16 @@ async fn room_route_returns_conflict_for_a_reservation_with_another_key() -> Tes
     )
     .await?;
 
-    let metrics = state.metrics.snapshot();
-    assert_eq!(metrics.http_room_requests(), 3);
-    assert_eq!(metrics.http_room_success(), 2);
-    assert_eq!(metrics.http_room_conflict(), 1);
+    let metrics = &state.metrics;
+    assert_eq!(metrics.http().requests(HttpRoute::Room), 3);
+    assert_eq!(
+        metrics.http().room_responses[HttpRoomResponseStatus::Success].get(),
+        2
+    );
+    assert_eq!(
+        metrics.http().room_responses[HttpRoomResponseStatus::Conflict].get(),
+        1
+    );
     Ok(())
 }
 
@@ -370,7 +383,10 @@ async fn room_route_returns_conflict_for_a_reservation_with_another_config() -> 
     )
     .await?;
 
-    assert_eq!(state.metrics.snapshot().http_room_conflict(), 1);
+    assert_eq!(
+        state.metrics.http().room_responses[HttpRoomResponseStatus::Conflict].get(),
+        1
+    );
     Ok(())
 }
 
@@ -411,7 +427,10 @@ async fn room_route_reuses_a_reservation_that_repeats_key_and_config() -> TestRe
         first.uuid, other_requester.uuid,
         "another requester should not reuse the reservation"
     );
-    assert_eq!(test_state.state.metrics.snapshot().http_room_conflict(), 0);
+    assert_eq!(
+        test_state.state.metrics.http().room_responses[HttpRoomResponseStatus::Conflict].get(),
+        0
+    );
     Ok(())
 }
 
@@ -431,9 +450,12 @@ async fn malformed_room_route_query_counts_as_bad_request() -> TestResult {
     )
     .await?;
 
-    let metrics = state.metrics.snapshot();
-    assert_eq!(metrics.http_room_requests(), 1);
-    assert_eq!(metrics.http_room_bad_request(), 1);
+    let metrics = &state.metrics;
+    assert_eq!(metrics.http().requests(HttpRoute::Room), 1);
+    assert_eq!(
+        metrics.http().room_responses[HttpRoomResponseStatus::BadRequest].get(),
+        1
+    );
     Ok(())
 }
 
@@ -479,7 +501,10 @@ async fn room_reservation_matches_equivalent_base64_keys() -> TestResult {
             uuid = Some(room.uuid);
         }
     }
-    assert_eq!(state.metrics.snapshot().http_room_conflict(), 0);
+    assert_eq!(
+        state.metrics.http().room_responses[HttpRoomResponseStatus::Conflict].get(),
+        0
+    );
     Ok(())
 }
 

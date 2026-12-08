@@ -14,7 +14,7 @@ use o_sfu_router::{
     MediaKind as RouterMediaKind,
     rtp::{MediaFormat, PayloadType},
 };
-pub(super) use o_sfu_telemetry::metrics::test_support::RuntimeMetricsSnapshotTestExt;
+pub(super) use o_sfu_telemetry::metrics::{TransportHealthState, TransportLifetimeBucket};
 pub(super) use str0m::media::{MediaKind as Str0mMediaKind, Mid};
 
 use crate::RtcTcpConfig;

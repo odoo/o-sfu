@@ -1,5 +1,6 @@
 use std::fmt::Debug;
 
+use o_sfu_telemetry::metrics::{WsBusFailureKind, WsHandshakeRejection};
 use serde_json::Value;
 
 use super::fixtures::*;
@@ -77,10 +78,15 @@ async fn websocket_rejects_unknown_protocol_envelope_tag() {
         Some(CloseCode::Protocol),
     );
 
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_bus_parse_failures(), 1);
-    assert_eq!(metrics.ws_bus_invalid_input_failures(), 0);
-    assert_eq!(metrics.ws_bus_unsupported_feature_failures(), 1);
+    let metrics = &server.state.metrics;
+    assert_eq!(metrics.ws().bus_parse_failures(), 1);
+    assert_eq!(metrics.ws().bus_failures(WsBusFailureKind::InvalidInput), 0);
+    assert_eq!(
+        metrics
+            .ws()
+            .bus_failures(WsBusFailureKind::UnsupportedFeature),
+        1
+    );
     server.shutdown().await;
 }
 
@@ -100,10 +106,15 @@ async fn websocket_rejects_invalid_json_payload() {
         Some(CloseCode::Protocol),
     );
 
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_bus_parse_failures(), 1);
-    assert_eq!(metrics.ws_bus_invalid_input_failures(), 1);
-    assert_eq!(metrics.ws_bus_unsupported_feature_failures(), 0);
+    let metrics = &server.state.metrics;
+    assert_eq!(metrics.ws().bus_parse_failures(), 1);
+    assert_eq!(metrics.ws().bus_failures(WsBusFailureKind::InvalidInput), 1);
+    assert_eq!(
+        metrics
+            .ws()
+            .bus_failures(WsBusFailureKind::UnsupportedFeature),
+        0
+    );
     server.shutdown().await;
 }
 
@@ -136,8 +147,11 @@ async fn websocket_rejects_oversized_auth_frame() {
         Some(CloseCode::Error),
     );
 
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_handshake_rejected_error(), 1);
+    let metrics = &server.state.metrics;
+    assert_eq!(
+        metrics.ws().handshake_rejections[WsHandshakeRejection::Error].get(),
+        1
+    );
     server.shutdown().await;
 }
 
@@ -161,10 +175,15 @@ async fn websocket_rejects_batches_over_protocol_envelope_limit() {
         Some(CloseCode::Protocol),
     );
 
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_bus_parse_failures(), 1);
-    assert_eq!(metrics.ws_bus_invalid_input_failures(), 1);
-    assert_eq!(metrics.ws_bus_unsupported_feature_failures(), 0);
+    let metrics = &server.state.metrics;
+    assert_eq!(metrics.ws().bus_parse_failures(), 1);
+    assert_eq!(metrics.ws().bus_failures(WsBusFailureKind::InvalidInput), 1);
+    assert_eq!(
+        metrics
+            .ws()
+            .bus_failures(WsBusFailureKind::UnsupportedFeature),
+        0
+    );
     server.shutdown().await;
 }
 

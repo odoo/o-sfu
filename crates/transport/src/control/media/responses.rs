@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 
 use crate::{
     Bitrate, ConsumerRouteControlFailure, ConsumerRouteControlOutcome, TransportSourceKey,
@@ -16,7 +16,7 @@ use crate::{
 
 pub fn apply_route_control_request(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     now: Instant,
     request: RouteControlRequest,
 ) {
@@ -66,7 +66,7 @@ pub fn apply_route_control_request(
 
 pub fn apply_media_control_batch(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     max_bitrate_out: Bitrate,
     now: Instant,
     batch: WorkerMediaControlBatch,

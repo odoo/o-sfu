@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::media::Rid;
 use tracing::debug;
 
@@ -15,7 +15,7 @@ use crate::{TransportMediaId, TransportSessionKey, state::PacketLoopState};
 /// returns `true` when an effective packet gate changed
 pub fn observe_src_rid_ready(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     src_key: &TransportSessionKey,
     src_media: TransportMediaId,
     rid: Rid,

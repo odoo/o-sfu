@@ -14,9 +14,8 @@ use std::mem::take;
 use std::time::Instant;
 
 use o_sfu_telemetry::metrics::{
-    RtcKeyframeRequestOutcome, RtcMetricsRecorder, RtcProducerSsrcBindingOutcome,
-    RtcRouteControlOutcome, RtpDecoderRefreshScope, RtpForwardDestinationKind, RtpMetricsRecorder,
-    RtpRelayDropKind, RuntimeMetrics,
+    RtcKeyframeRequestOutcome, RtcProducerSsrcBindingOutcome, RtcRouteControlOutcome,
+    RtpDecoderRefreshScope, RtpForwardDestinationKind, RtpRelayDropKind, WorkerMetrics,
 };
 use str0m::media::{MediaKind, Rid};
 use tokio::sync::mpsc;
@@ -48,9 +47,7 @@ pub(super) mod test_support;
 pub(in super::super) struct ForwardingEffects<'a> {
     pub packet_sinks: &'a RoomPacketSinkRegistry,
     pub source_policy_signal: &'a SourcePolicySignal,
-    pub metrics: &'a RuntimeMetrics,
-    pub rtp_metrics: &'a RtpMetricsRecorder,
-    pub rtc_metrics: &'a RtcMetricsRecorder,
+    pub metrics: &'a WorkerMetrics,
 }
 
 /// Per-worker forwarding state with scratch retained across packet batches.
@@ -108,13 +105,7 @@ impl PacketForwarder {
         for packet in packets {
             // A later refresh must not admit an earlier delta from this batch.
             let visits_origin = packet.visits_origin_sinks();
-            let Some(facts) = record_incoming_packet(
-                state,
-                effects.rtc_metrics,
-                effects.rtp_metrics,
-                self,
-                packet,
-            ) else {
+            let Some(facts) = record_incoming_packet(state, effects.metrics, self, packet) else {
                 continue;
             };
             if let Some(decision) = plan_forwards(
@@ -124,33 +115,20 @@ impl PacketForwarder {
                 &self.packet_sink_cache,
                 &mut self.forwards,
             ) {
-                effects
-                    .rtc_metrics
-                    .record_rtc_route_control(match decision {
-                        PacketGateDecision::Allowed => RtcRouteControlOutcome::LayerAllowed,
-                        PacketGateDecision::Dropped => RtcRouteControlOutcome::LayerDropped,
-                    });
+                let outcome = match decision {
+                    PacketGateDecision::Allowed => RtcRouteControlOutcome::LayerAllowed,
+                    PacketGateDecision::Dropped => RtcRouteControlOutcome::LayerDropped,
+                };
+                effects.metrics.route_control[outcome].increment();
             }
-            flush_packet_forwards(
-                state,
-                effects.metrics,
-                effects.rtp_metrics,
-                effects.rtc_metrics,
-                packet,
-                &self.forwards,
-            );
+            flush_packet_forwards(state, effects.metrics, packet, &self.forwards);
             #[cfg(feature = "internal-benchmarks")]
             {
                 self.planned_forwards = self.planned_forwards.saturating_add(self.forwards.len());
             }
             self.forwards.clear();
         }
-        finish_incoming_stats(
-            state,
-            effects.source_policy_signal,
-            effects.rtc_metrics,
-            self,
-        );
+        finish_incoming_stats(state, effects.source_policy_signal, effects.metrics, self);
         self.observed_rids.clear();
     }
 
@@ -201,7 +179,7 @@ impl PacketForwarder {
 
 fn admit_producer_packet(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     packet: &mut ForwardedPacket,
 ) -> bool {
     let Some(update) = packet.admit_source(state) else {
@@ -213,7 +191,7 @@ fn admit_producer_packet(
         ProducerSsrcUpdate::Replaced => RtcProducerSsrcBindingOutcome::Replaced,
         ProducerSsrcUpdate::Rejected => RtcProducerSsrcBindingOutcome::Rejected,
     };
-    metrics.record_rtc_producer_ssrc_binding(metric);
+    metrics.producer_ssrc_bindings[metric].increment();
     let Some(session_key) = packet.src_key(state).cloned() else {
         return false;
     };
@@ -248,12 +226,11 @@ fn admit_producer_packet(
 /// requested immediately.
 pub(in super::super) fn record_incoming_packet<'a>(
     state: &mut PacketLoopState,
-    control: &RtcMetricsRecorder,
-    rtp: &RtpMetricsRecorder,
+    metrics: &WorkerMetrics,
     forwarder: &mut PacketForwarder,
     packet: &'a mut ForwardedPacket,
 ) -> Option<&'a PacketFacts> {
-    if !admit_producer_packet(state, control, packet) {
+    if !admit_producer_packet(state, metrics, packet) {
         return None;
     }
     let facts = packet.cached_facts()?;
@@ -271,7 +248,7 @@ pub(in super::super) fn record_incoming_packet<'a>(
             .routes
             .observe_decoder_refresh(transport_media_id, facts.rid);
         for _ in 0..cleared {
-            control.record_rtc_keyframe_request(RtcKeyframeRequestOutcome::Cleared);
+            metrics.keyframe_requests[RtcKeyframeRequestOutcome::Cleared].increment();
         }
     }
     if audio_policy_changed {
@@ -295,7 +272,7 @@ pub(in super::super) fn record_incoming_packet<'a>(
         } else {
             RtpDecoderRefreshScope::Source
         };
-        rtp.record_decoder_refresh(scope);
+        metrics.decoder_refreshes[scope].increment();
     }
     // Readiness scans every destination for the source. Delta packets cannot open
     // a gate, so one scan per source/RID per turn is enough. Decoder refreshes
@@ -306,7 +283,7 @@ pub(in super::super) fn record_incoming_packet<'a>(
         let route_changed = packet.src_key(state).cloned().is_some_and(|src_key| {
             apply_src_decoder_ready(
                 state,
-                control,
+                metrics,
                 &src_key,
                 transport_media_id,
                 packet_rid,
@@ -349,7 +326,7 @@ pub(in super::super) fn record_incoming_packet<'a>(
             packet.received_at(),
         );
     }
-    rtp.record_ingress(payload_len);
+    metrics.record_rtp_ingress(payload_len);
     Some(facts)
 }
 
@@ -358,16 +335,16 @@ pub(in super::super) fn record_incoming_packet<'a>(
 pub(in super::super) fn finish_incoming_stats(
     state: &mut PacketLoopState,
     source_policy_signal: &SourcePolicySignal,
-    control: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     forwarder: &mut PacketForwarder,
 ) {
-    flush_first_video_kfs(state, control, forwarder);
+    flush_first_video_kfs(state, metrics, forwarder);
     forwarder.flush_source_policy_dirty(source_policy_signal);
 }
 
 fn flush_first_video_kfs(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     forwarder: &mut PacketForwarder,
 ) {
     for pending in forwarder.pending_first_video_keyframes.drain(..) {
@@ -396,7 +373,7 @@ fn flush_first_video_kfs(
 /// Requests source-wide recovery when active video ingress starts or resumes.
 fn request_first_video_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     source: &ForwardedPacketSource,
     transport_media_id: TransportMediaId,
     now: Instant,
@@ -409,7 +386,7 @@ fn request_first_video_kf(
 
 fn request_first_video_kf_for_session(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     src_key: &TransportSessionKey,
     transport_media_id: TransportMediaId,
     now: Instant,
@@ -450,7 +427,7 @@ pub fn drain_relay_packets(
     relay_rx: &mut mpsc::Receiver<ForwardedPacket>,
     pending_packets: &mut Vec<ForwardedPacket>,
     max_packets: usize,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
 ) -> usize {
     let mut drained_packets = 0;
     while drained_packets < max_packets {
@@ -466,7 +443,7 @@ pub fn drain_relay_packets(
     }
     let cap_hit = max_packets > 0 && drained_packets == max_packets && !relay_rx.is_empty();
     if drained_packets > 0 {
-        metrics.record_rtc_relay_drain_batch(drained_packets, cap_hit);
+        metrics.record_relay_drain_batch(drained_packets, cap_hit);
     }
     drained_packets
 }
@@ -478,9 +455,7 @@ pub fn drain_relay_packets(
 /// dirty.
 pub(in super::super) fn flush_packet_forwards(
     state: &mut PacketLoopState,
-    metrics: &RuntimeMetrics,
-    rtp_metrics: &RtpMetricsRecorder,
-    rtc_recorder: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     packet: &ForwardedPacket,
     forwards: &[ForwardingDestination],
 ) {
@@ -489,28 +464,28 @@ pub(in super::super) fn flush_packet_forwards(
         match destination {
             ForwardingDestination::LocalRtc(destination) => {
                 if let Some(payload_len) = destination.send(state, packet) {
-                    rtp_metrics.record_forwarded(RtpForwardDestinationKind::LocalRtc, payload_len);
+                    metrics.record_rtp_forwarded(RtpForwardDestinationKind::LocalRtc, payload_len);
                 }
             }
             ForwardingDestination::PacketSink(destination) => {
                 destination.send(state, packet);
-                rtp_metrics.record_forwarded(destination.metrics_kind(), payload_len);
+                metrics.record_rtp_forwarded(destination.metrics_kind(), payload_len);
             }
             ForwardingDestination::Relay(destination) => {
                 let Some(report) = destination.send(state, packet) else {
                     continue;
                 };
-                rtc_recorder.record_rtc_relay_enqueue(relay_enqueue_result(report));
-                rtc_recorder.record_rtc_relay_mailbox_depth(report.mailbox_depth);
+                metrics.relay_enqueues[relay_enqueue_result(report)].increment();
+                metrics.record_relay_mailbox_depth(report.mailbox_depth);
                 match report.outcome {
                     RelayEnqueueOutcome::Enqueued => {
-                        rtp_metrics.record_forwarded(
+                        metrics.record_rtp_forwarded(
                             RtpForwardDestinationKind::IntraNodeRelay,
                             payload_len,
                         );
                     }
                     RelayEnqueueOutcome::Overloaded => {
-                        metrics.record_rtp_relay_overload_drop(RtpRelayDropKind::IntraNodeRelay);
+                        metrics.relay_overload_drops[RtpRelayDropKind::IntraNodeRelay].increment();
                     }
                     // Only an exited worker closes its relay mailbox.
                     RelayEnqueueOutcome::Closed => {

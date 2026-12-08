@@ -19,9 +19,9 @@ async fn rtc_metrics_track_live_transport_users_without_double_counting() {
     let adapter = TestRtcWorker::default();
     let session_key = transport_key(1, 16, UserId::Integer(16));
 
-    assert_eq!(adapter.metrics.snapshot().active_transport_users(), 0);
+    assert_eq!(adapter.metrics.transport().active_users.get(), 0);
     let _offer = expect_initial_offer(&adapter, &session_key).await;
-    assert_eq!(adapter.metrics.snapshot().active_transport_users(), 1);
+    assert_eq!(adapter.metrics.transport().active_users.get(), 1);
 
     assert!(matches!(
         adapter
@@ -29,13 +29,18 @@ async fn rtc_metrics_track_live_transport_users_without_double_counting() {
             .await,
         Err(TransportAdapterError::InvalidInput)
     ));
-    assert_eq!(adapter.metrics.snapshot().active_transport_users(), 1);
+    assert_eq!(adapter.metrics.transport().active_users.get(), 1);
 
     assert!(adapter.close_session(&session_key).await.is_ok());
-    let snapshot = adapter.metrics.snapshot();
-    assert_eq!(snapshot.active_transport_users(), 0);
-    assert_eq!(snapshot.transport_user_lifetime_le_1_second(), 1);
-    assert_eq!(snapshot.transport_user_lifetime_count(), 1);
+    let transport = adapter.metrics.transport();
+    assert_eq!(transport.active_users.get(), 0);
+    assert_eq!(
+        transport
+            .user_lifetime
+            .bucket(TransportLifetimeBucket::Le1Second),
+        1
+    );
+    assert_eq!(transport.user_lifetime.count(), 1);
 }
 
 #[tokio::test]

@@ -15,7 +15,7 @@ use std::{
 };
 
 use o_sfu_telemetry::metrics::{
-    RtcDrainFailureStage, RtcMetricsRecorder, RtcOutputBudgetLimit, RuntimeMetrics,
+    RtcDrainFailureStage, RtcOutputBudgetLimit, RuntimeMetrics, WorkerMetrics,
 };
 use str0m::{Event, Input, Output, RtcError};
 use tracing::{trace, warn};
@@ -94,7 +94,7 @@ pub struct SessionDrainContext<'a> {
     snapshot_state: &'a Arc<Mutex<RtcSnapshotState>>,
     bitrate_registry: &'a Arc<Mutex<BitrateRegistry>>,
     metrics: &'a RuntimeMetrics,
-    rtc_metrics: &'a RtcMetricsRecorder,
+    worker_metrics: &'a WorkerMetrics,
     source_policy_signal: &'a SourcePolicySignal,
     output_limits: SessionOutputLimits,
     #[cfg(test)]
@@ -109,14 +109,14 @@ impl<'a> SessionDrainContext<'a> {
         snapshot_state: &'a Arc<Mutex<RtcSnapshotState>>,
         bitrate_registry: &'a Arc<Mutex<BitrateRegistry>>,
         metrics: &'a RuntimeMetrics,
-        rtc_metrics: &'a RtcMetricsRecorder,
+        worker_metrics: &'a WorkerMetrics,
         source_policy_signal: &'a SourcePolicySignal,
     ) -> Self {
         Self {
             snapshot_state,
             bitrate_registry,
             metrics,
-            rtc_metrics,
+            worker_metrics,
             source_policy_signal,
             output_limits: SESSION_OUTPUT_LIMITS,
             #[cfg(test)]
@@ -180,9 +180,7 @@ pub fn drain_ready_sessions(
                 // Budget failure aborts one session drain as a unit. No packet,
                 // feedback or datagram staged by the offender may survive.
                 buffers.rollback_session_drain(&checkpoint);
-                context
-                    .rtc_metrics
-                    .record_rtc_output_budget_exhaustion(limit);
+                context.worker_metrics.output_budget_exhaustions[limit].increment();
                 worker_close_session(
                     state,
                     context.bitrate_registry,
@@ -191,13 +189,16 @@ pub fn drain_ready_sessions(
                     SessionCloseDisposition::TerminalFailure,
                     context.metrics,
                 );
-                context.rtc_metrics.record_rtc_output_budget_session_close();
+                context
+                    .worker_metrics
+                    .output_budget_session_closes
+                    .increment();
                 topology_changed = true;
             }
             SessionDrainOutcome::Failed(session_key, failure_stage, error) => {
                 // A failed str0m drain can leave partial output in this turn.
                 buffers.rollback_session_drain(&checkpoint);
-                context.rtc_metrics.record_rtc_drain_failure(failure_stage);
+                context.worker_metrics.drain_failures[failure_stage].increment();
                 warn!(
                     user_id = ?session_key.user_id(),
                     media_worker_id = session_key.media_worker_id().as_usize(),
@@ -299,8 +300,8 @@ fn drain_single_session(
                 let was_repair = session_state.take_rtp_repair(packet.header.ssrc);
                 if was_repair {
                     context
-                        .rtc_metrics
-                        .record_rtc_rtx_received_from_publisher(packet.payload.len());
+                        .worker_metrics
+                        .record_rtx_from_publisher(packet.payload.len());
                 }
                 buffers
                     .pending_packets
@@ -350,7 +351,7 @@ fn drain_single_session(
                 observe_rtc_event(RtcEventContext {
                     snapshot_state: context.snapshot_state,
                     metrics: context.metrics,
-                    rtc_metrics: context.rtc_metrics,
+                    worker_metrics: context.worker_metrics,
                     nack_totals: &mut session_state.nack_totals,
                     source_policy_signal: context.source_policy_signal,
                     room_id: session_state.room_id.as_ref(),

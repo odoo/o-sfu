@@ -12,8 +12,8 @@ use std::{
 
 use o_sfu_telemetry::{
     metrics::{
-        MediaQualityLossDirection, MediaQualitySample, RtcMetricsRecorder, RtcNackDirection,
-        RuntimeMetrics, TransportIceState,
+        MediaQualityLossDirection, MediaQualitySample, RtcNackDirection, RuntimeMetrics,
+        TransportIceState, WorkerMetrics,
     },
     schema,
 };
@@ -66,7 +66,7 @@ pub(in super::super) fn log_rtc_event(session_key: &TransportSessionKey, event: 
 pub(in super::super) struct RtcEventContext<'a> {
     pub(in super::super) snapshot_state: &'a Arc<Mutex<RtcSnapshotState>>,
     pub(in super::super) metrics: &'a RuntimeMetrics,
-    pub(in super::super) rtc_metrics: &'a RtcMetricsRecorder,
+    pub(in super::super) worker_metrics: &'a WorkerMetrics,
     pub(in super::super) nack_totals: &'a mut RtcNackTotals,
     pub(in super::super) source_policy_signal: &'a SourcePolicySignal,
     pub(in super::super) room_id: &'a str,
@@ -79,7 +79,7 @@ pub(in super::super) fn observe_rtc_event(context: RtcEventContext<'_>) {
     let RtcEventContext {
         snapshot_state,
         metrics,
-        rtc_metrics,
+        worker_metrics,
         nack_totals,
         source_policy_signal,
         room_id,
@@ -88,10 +88,10 @@ pub(in super::super) fn observe_rtc_event(context: RtcEventContext<'_>) {
     } = context;
     match event {
         Event::IceConnectionStateChange(state) => {
-            metrics.record_transport_ice_state_change(transport_ice_state(*state));
+            metrics.transport().ice_state_changes[transport_ice_state(*state)].increment();
         }
         Event::Connected => {
-            metrics.record_transport_dtls_connected();
+            metrics.transport().dtls_connected.increment();
         }
         Event::EgressBitrateEstimate(kind) => {
             observe_receiver_bandwidth(snapshot_state, source_policy_signal, session_key, kind);
@@ -103,7 +103,7 @@ pub(in super::super) fn observe_rtc_event(context: RtcEventContext<'_>) {
             observe_media_ingress_quality(
                 snapshot_state,
                 metrics,
-                rtc_metrics,
+                worker_metrics,
                 nack_totals,
                 session_key,
                 stats,
@@ -113,7 +113,7 @@ pub(in super::super) fn observe_rtc_event(context: RtcEventContext<'_>) {
             observe_media_egress_quality(
                 snapshot_state,
                 metrics,
-                rtc_metrics,
+                worker_metrics,
                 nack_totals,
                 session_key,
                 stats,
@@ -130,7 +130,7 @@ pub(in super::super) fn observe_rtc_event(context: RtcEventContext<'_>) {
         };
         snapshot_state.set_transport_health(session_key, health)
     };
-    metrics.record_transport_health_transition(
+    metrics.transport().record_health_transition(
         previous.map(transport_health_state),
         Some(transport_health_state(health)),
     );
@@ -161,18 +161,22 @@ fn observe_peer_quality(
     session_key: &TransportSessionKey,
     stats: &PeerStats,
 ) {
-    metrics.record_media_quality_sample(MediaQualitySample::Peer);
+    metrics.transport().media_quality_samples[MediaQualitySample::Peer].increment();
     if let Some(rtt) = stats.rtt {
-        metrics.record_media_quality_rtt(MediaQualitySample::Peer, rtt);
+        metrics.transport().media_quality_rtt[MediaQualitySample::Peer].observe(rtt);
     }
     if let Some(bwe_bps) = stats.bwe_tx.map(|bwe| bwe.as_u64()) {
-        metrics.record_media_quality_bwe_bps(bwe_bps);
+        metrics.transport().record_bwe_bps(bwe_bps);
     }
     if let Some(loss_ppm) = loss_fraction_ppm(stats.ingress_loss_fraction) {
-        metrics.record_media_quality_loss_ppm(MediaQualityLossDirection::Ingress, loss_ppm);
+        metrics
+            .transport()
+            .record_loss_ppm(MediaQualityLossDirection::Ingress, loss_ppm);
     }
     if let Some(loss_ppm) = loss_fraction_ppm(stats.egress_loss_fraction) {
-        metrics.record_media_quality_loss_ppm(MediaQualityLossDirection::Egress, loss_ppm);
+        metrics
+            .transport()
+            .record_loss_ppm(MediaQualityLossDirection::Egress, loss_ppm);
     }
     let Ok(mut snapshot_state) = snapshot_state.lock() else {
         return;
@@ -196,20 +200,22 @@ fn observe_peer_quality(
 fn observe_media_ingress_quality(
     snapshot_state: &Arc<Mutex<RtcSnapshotState>>,
     metrics: &RuntimeMetrics,
-    rtc_metrics: &RtcMetricsRecorder,
+    worker_metrics: &WorkerMetrics,
     nack_totals: &mut RtcNackTotals,
     session_key: &TransportSessionKey,
     stats: &MediaIngressStats,
 ) {
-    metrics.record_media_quality_sample(MediaQualitySample::MediaIngress);
+    metrics.transport().media_quality_samples[MediaQualitySample::MediaIngress].increment();
     if let Some(rtt) = stats.rtt {
-        metrics.record_media_quality_rtt(MediaQualitySample::MediaIngress, rtt);
+        metrics.transport().media_quality_rtt[MediaQualitySample::MediaIngress].observe(rtt);
     }
     if let Some(loss_ppm) = loss_fraction_ppm(stats.loss) {
-        metrics.record_media_quality_loss_ppm(MediaQualityLossDirection::Ingress, loss_ppm);
+        metrics
+            .transport()
+            .record_loss_ppm(MediaQualityLossDirection::Ingress, loss_ppm);
     }
     let nack_delta = nack_totals.sent_to_publisher(stats.mid, stats.rid, stats.nacks);
-    rtc_metrics.record_rtc_nacks(RtcNackDirection::SentToPublisher, nack_delta);
+    worker_metrics.nacks[RtcNackDirection::SentToPublisher].add_u64(nack_delta);
     let Ok(mut snapshot_state) = snapshot_state.lock() else {
         return;
     };
@@ -226,23 +232,27 @@ fn observe_media_ingress_quality(
 fn observe_media_egress_quality(
     snapshot_state: &Arc<Mutex<RtcSnapshotState>>,
     metrics: &RuntimeMetrics,
-    rtc_metrics: &RtcMetricsRecorder,
+    worker_metrics: &WorkerMetrics,
     nack_totals: &mut RtcNackTotals,
     session_key: &TransportSessionKey,
     stats: &MediaEgressStats,
 ) {
-    metrics.record_media_quality_sample(MediaQualitySample::MediaEgress);
+    metrics.transport().media_quality_samples[MediaQualitySample::MediaEgress].increment();
     if let Some(rtt) = stats.rtt {
-        metrics.record_media_quality_rtt(MediaQualitySample::MediaEgress, rtt);
+        metrics.transport().media_quality_rtt[MediaQualitySample::MediaEgress].observe(rtt);
     }
     if let Some(loss_ppm) = loss_fraction_ppm(stats.loss) {
-        metrics.record_media_quality_loss_ppm(MediaQualityLossDirection::Egress, loss_ppm);
+        metrics
+            .transport()
+            .record_loss_ppm(MediaQualityLossDirection::Egress, loss_ppm);
     }
     if let Some(remote) = stats.remote.as_ref() {
-        metrics.record_media_quality_jitter_rtp_timestamp_units(u64::from(remote.jitter));
+        metrics
+            .transport()
+            .record_jitter_rtp_timestamp_units(u64::from(remote.jitter));
     }
     let nack_delta = nack_totals.received_from_subscriber(stats.mid, stats.rid, stats.nacks);
-    rtc_metrics.record_rtc_nacks(RtcNackDirection::ReceivedFromSubscriber, nack_delta);
+    worker_metrics.nacks[RtcNackDirection::ReceivedFromSubscriber].add_u64(nack_delta);
     let Ok(mut snapshot_state) = snapshot_state.lock() else {
         return;
     };
@@ -316,7 +326,7 @@ fn observe_receiver_bandwidth(
 pub fn observe_rtc_event_for_benchmark(
     snapshot_state: &Arc<Mutex<RtcSnapshotState>>,
     metrics: &RuntimeMetrics,
-    rtc_metrics: &RtcMetricsRecorder,
+    worker_metrics: &WorkerMetrics,
     source_policy_signal: &SourcePolicySignal,
     room_id: &str,
     session_key: &TransportSessionKey,
@@ -326,7 +336,7 @@ pub fn observe_rtc_event_for_benchmark(
     observe_rtc_event(RtcEventContext {
         snapshot_state,
         metrics,
-        rtc_metrics,
+        worker_metrics,
         nack_totals: &mut nack_totals,
         source_policy_signal,
         room_id,

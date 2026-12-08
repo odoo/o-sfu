@@ -36,7 +36,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RtpMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use tokio::{
     sync::mpsc,
     task::yield_now,
@@ -79,8 +79,7 @@ pub struct PacketLoopConfig {
     pub packet_sink_registry: Arc<RoomPacketSinkRegistry>,
     pub source_policy_signal: SourcePolicySignal,
     pub metrics: Arc<RuntimeMetrics>,
-    pub rtp_metrics: Arc<RtpMetricsRecorder>,
-    pub rtc_metrics: Arc<RtcMetricsRecorder>,
+    pub worker_metrics: Arc<WorkerMetrics>,
     pub packet_loop_delay: Arc<PacketLoopDelaySnapshot>,
 }
 
@@ -256,7 +255,7 @@ impl PacketLoopTurn {
             snapshot_state,
             bitrate_registry,
             &config.metrics,
-            &config.rtc_metrics,
+            &config.worker_metrics,
             &config.source_policy_signal,
         );
         #[cfg(test)]
@@ -275,12 +274,12 @@ impl PacketLoopTurn {
             relay_rx,
             &mut self.buffers.pending_packets,
             MAX_RELAY_PACKETS_PER_ITERATION,
-            &config.rtc_metrics,
+            &config.worker_metrics,
         );
-        state.routes.flush_remote_control(&config.rtc_metrics);
+        state.routes.flush_remote_control(&config.worker_metrics);
         flush_pending_kf_reqs_at(
             state,
-            &config.rtc_metrics,
+            &config.worker_metrics,
             &mut self.buffers.pending_keyframe_requests,
             &mut self.buffers.coalesced_keyframe_requests,
             now,
@@ -291,9 +290,7 @@ impl PacketLoopTurn {
             &ForwardingEffects {
                 packet_sinks: &config.packet_sink_registry,
                 source_policy_signal: &config.source_policy_signal,
-                metrics: &config.metrics,
-                rtp_metrics: &config.rtp_metrics,
-                rtc_metrics: &config.rtc_metrics,
+                metrics: &config.worker_metrics,
             },
         );
         config
@@ -301,11 +298,11 @@ impl PacketLoopTurn {
             .mark_dirty_rooms(state.take_expired_speaker_rooms(now));
         drain_due_kf_retries(
             state,
-            &config.rtc_metrics,
+            &config.worker_metrics,
             &mut self.buffers.keyframe_retries,
             now,
         );
-        drain_due_publisher_kf(state, &config.rtc_metrics, now);
+        drain_due_publisher_kf(state, &config.worker_metrics, now);
         (
             WaitPhaseSnapshot {
                 next_timeout: next_timeout_deadline_at(state, now),
@@ -416,7 +413,7 @@ impl PacketLoopTurn {
                         now: Instant::now(),
                         config: &context.config.worker,
                         runtime_metrics: &context.config.metrics,
-                        rtc_metrics: &context.config.rtc_metrics,
+                        worker_metrics: &context.config.worker_metrics,
                     },
                     command,
                 );
@@ -428,7 +425,7 @@ impl PacketLoopTurn {
                 route_pkt_to_session_at(
                     context.packet_loop_state,
                     context.demux,
-                    &context.config.rtc_metrics,
+                    &context.config.worker_metrics,
                     &datagram,
                 );
                 context.ingress.recycle(datagram.packet);
@@ -585,7 +582,7 @@ pub async fn run_packet_loop(
 pub fn route_queued_ingress_datagrams_for_benchmark(
     packet_loop_state: &mut PacketLoopState,
     demux: &mut DemuxRecoveryState,
-    rtc_metrics: &RtcMetricsRecorder,
+    worker_metrics: &WorkerMetrics,
     ingress: &mut RtcIngress,
     max_datagrams: usize,
 ) -> usize {
@@ -594,7 +591,7 @@ pub fn route_queued_ingress_datagrams_for_benchmark(
         let Some(datagram) = ingress.try_recv() else {
             break;
         };
-        route_pkt_to_session_at(packet_loop_state, demux, rtc_metrics, &datagram);
+        route_pkt_to_session_at(packet_loop_state, demux, worker_metrics, &datagram);
         ingress.recycle(datagram.packet);
         routed += 1;
     }

@@ -414,7 +414,7 @@ fn ensure_session_ready_for_offer(
         }
     }
     if created_session {
-        config.metrics.add_active_transport_users(1);
+        config.metrics.transport().active_users.add(1);
     }
     Ok(())
 }

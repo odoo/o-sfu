@@ -17,7 +17,7 @@ fn receive_failure_backoff_caps_at_one_hundred_milliseconds() {
 async fn shared_receive_success_resets_backoff() {
     let (tx, mut rx) = mpsc::channel(1);
     let shutdown = CancellationToken::new();
-    let mut failures = ReceiveFailureControl::new(Arc::new(RtcMetricsRecorder::default()));
+    let mut failures = ReceiveFailureControl::new(Arc::new(WorkerMetrics::default()));
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 1234));
     failures.backoff = RECEIVE_FAILURE_BACKOFF_MAX;
     let stopped = ingress_should_stop(
@@ -44,14 +44,12 @@ fn assert_active_receive_backoff_cancels() {
         task::{Context, Poll, Waker},
     };
 
-    use o_sfu_telemetry::metrics::{
-        MetricName, RuntimeMetrics, test_support::RuntimeMetricsSnapshotLookup,
-    };
+    use o_sfu_telemetry::metrics::{RtcTransportIoFailure, RuntimeMetrics};
 
     let (tx, _rx) = mpsc::channel(1);
     let shutdown = CancellationToken::new();
     let metrics = RuntimeMetrics::default();
-    let recorder = metrics.register_rtc_worker();
+    let recorder = metrics.register_worker(0);
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 1234));
     let mut failures = ReceiveFailureControl::new(recorder);
     failures.backoff = RECEIVE_FAILURE_BACKOFF_MAX;
@@ -67,10 +65,7 @@ fn assert_active_receive_backoff_cancels() {
     let mut context = Context::from_waker(Waker::noop());
     assert!(matches!(pending.as_mut().poll(&mut context), Poll::Pending));
     assert_eq!(
-        metrics.snapshot().counter_value(
-            MetricName::RtcTransportIoFailuresTotal,
-            &[("direction", "receive"), ("category", "other")],
-        ),
+        metrics.worker_totals().transport_io_failures[RtcTransportIoFailure::ReceiveOther],
         1
     );
     shutdown.cancel();

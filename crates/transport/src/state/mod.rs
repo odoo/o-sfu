@@ -25,6 +25,8 @@ use std::{
     time::Instant,
 };
 
+use o_sfu_telemetry::metrics::RtcInputFailure;
+
 mod consumer_egress;
 mod consumer_routes;
 mod media_lifecycle;
@@ -64,7 +66,7 @@ use self::{
 };
 use super::{
     egress::RtcEgress,
-    packet_loop::{RtcIngress, UdpReceiveTask},
+    packet_loop::{RtcIngress, UdpReceiveTask, io_failures::FailureLog},
 };
 use crate::{TransportMediaId, UfragWorkerMap, state::ufrag_registry::UfragRegistry};
 
@@ -123,4 +125,6 @@ pub(super) struct PacketLoopState {
     /// handle shared across workers, already protected by an Arc<Mutex<>>. Written by
     /// workers and read from the TCP acceptor thread.
     pub(super) ufrag_worker_map: UfragWorkerMap,
+    /// warning throttle for datagrams str0m rejects
+    pub(super) input_failure_log: FailureLog<RtcInputFailure>,
 }

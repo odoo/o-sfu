@@ -154,8 +154,7 @@ impl InterleavedRelayActivityBenchFixture {
             packet_sink_registry: Arc::new(RoomPacketSinkRegistry::default()),
             source_policy_signal: SourcePolicySignal::default(),
             metrics: Arc::clone(&metrics),
-            rtp_metrics: metrics.register_rtp_worker(),
-            rtc_metrics: metrics.register_rtc_worker(),
+            worker_metrics: metrics.register_worker(0),
             packet_loop_delay: Arc::new(PacketLoopDelaySnapshot::new(now)),
         };
         let mut fixture = Self {
@@ -178,7 +177,7 @@ impl InterleavedRelayActivityBenchFixture {
         fixture
             .state
             .routes
-            .flush_remote_control(&fixture.config.rtc_metrics);
+            .flush_remote_control(&fixture.config.worker_metrics);
         let mut revision = SourceActivityRevision::default();
         // Exercise both turn branches before measurement, then empty the relay.
         for (activity, sequence) in [
@@ -246,7 +245,7 @@ impl InterleavedRelayActivityBenchFixture {
                 now: self.now,
                 config: &self.config.worker,
                 runtime_metrics: &self.config.metrics,
-                rtc_metrics: &self.config.rtc_metrics,
+                worker_metrics: &self.config.worker_metrics,
             },
             command,
         );

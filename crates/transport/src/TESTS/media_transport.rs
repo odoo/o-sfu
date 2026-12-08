@@ -9,7 +9,6 @@ use o_sfu_router::{
     MediaKind,
     rtp::{MediaStream, StreamBinding},
 };
-use o_sfu_telemetry::metrics::{MetricName, test_support::RuntimeMetricsSnapshotLookup};
 use str0m::media::Mid;
 
 use crate::{
@@ -136,10 +135,7 @@ async fn assert_relay_target_counts(
 }
 
 fn transport_cleanup_failures(adapter: &MediaTransport) -> u64 {
-    adapter.metrics.snapshot().counter_value(
-        MetricName::TransportCleanupFailuresTotal,
-        &[("kind", "terminal")],
-    )
+    adapter.metrics.transport().cleanup_failures.get()
 }
 
 async fn assert_local_route_active(
@@ -589,12 +585,7 @@ fn media_transport_build_rejects_occupied_port_range() {
         MediaTransport::build(test_media_transport_config(1, port_range(port, port)), deps,).err(),
         Some(MediaTransportBuildError::WorkerStartup { worker_index: 0 })
     );
-    assert_eq!(
-        metrics
-            .snapshot()
-            .counter_value(MetricName::RtcWorkerTerminalFailuresTotal, &[]),
-        0
-    );
+    assert_eq!(metrics.worker_totals().terminal_failures, 0);
 }
 
 #[test]

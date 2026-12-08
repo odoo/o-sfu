@@ -98,7 +98,7 @@ async fn serve_connections(
             (stream, remote_address) = Listener::accept(&mut listener) => {
                 let accepted_at = Instant::now();
                 let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-                    metrics.record_http_connection_rejection();
+                    metrics.http().connection_rejections.increment();
                     continue;
                 };
                 connections.spawn(serve_connection(

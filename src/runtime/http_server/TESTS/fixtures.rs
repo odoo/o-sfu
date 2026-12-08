@@ -25,8 +25,8 @@ pub(super) use crate::runtime::{
     media_transport::MediaTransport,
     room::{Room, RoomConfig, UserOutboundReceiver},
     test_support::{
-        RuntimeMetricsSnapshotTestExt, RuntimeTestBuilder, RuntimeTestState, TEST_AUTH_KEY,
-        TEST_ROOM_KEY, test_outbound_sender, test_room_key,
+        RuntimeTestBuilder, RuntimeTestState, TEST_AUTH_KEY, TEST_ROOM_KEY, test_outbound_sender,
+        test_room_key,
     },
 };
 

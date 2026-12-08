@@ -5,7 +5,7 @@ use std::{
 };
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::net::Protocol;
 
 pub use super::codec::client_rtp_capabilities_from_answer;
@@ -52,7 +52,7 @@ pub fn route_packet_loop_ingress_demux(
 struct IngressDemuxFuzzFixture {
     state: PacketLoopState,
     demux: DemuxRecoveryState,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     session_key: TransportSessionKey,
     datagram: IngressPacket,
 }
@@ -76,7 +76,7 @@ impl IngressDemuxFuzzFixture {
         Self {
             state,
             demux: DemuxRecoveryState::new(),
-            rtc_metrics: metrics.register_rtc_worker(),
+            worker_metrics: metrics.register_worker(0),
             session_key,
             datagram: IngressPacket {
                 source_addr,
@@ -113,7 +113,7 @@ impl IngressDemuxFuzzFixture {
         route_pkt_to_session_at(
             &mut self.state,
             &mut self.demux,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &self.datagram,
         );
     }

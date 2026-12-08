@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use tokio::sync::mpsc;
 
 #[cfg(test)]
@@ -40,13 +40,13 @@ impl RelayTarget {
 pub fn remote_source_control(
     control_tx: mpsc::Sender<RtcWorkerCommand>,
     target_id: RelayTargetId,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
 ) -> RemoteSourceControl {
     let (mailbox_tx, _mailbox_rx) = mpsc::channel(1);
     RemoteSourceControl::new(
         control_tx,
         RelayTarget::with_control_queue(target_id, RelayPacketMailbox::new(mailbox_tx), 1).0,
-        rtc_metrics,
+        worker_metrics,
     )
 }
 
@@ -78,9 +78,9 @@ pub fn register_remote_source_control(
     source: &TransportSourceKey,
     control_tx: mpsc::Sender<RtcWorkerCommand>,
     target_id: RelayTargetId,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
 ) {
-    let control = remote_source_control(control_tx, target_id, rtc_metrics);
+    let control = remote_source_control(control_tx, target_id, worker_metrics);
     assert!(state.routes.register_remote_source(source, control).is_ok());
 }
 
@@ -91,10 +91,10 @@ pub fn register_saturated_remote_source(
     src_media: TransportMediaId,
     src_key: &TransportSessionKey,
     target_id: RelayTargetId,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
 ) -> mpsc::Receiver<RtcWorkerCommand> {
     let source = TransportSourceKey::new(src_key.clone(), src_media);
     let (control_tx, control_rx) = mpsc::channel(1);
-    register_remote_source_control(state, &source, control_tx, target_id, rtc_metrics);
+    register_remote_source_control(state, &source, control_tx, target_id, worker_metrics);
     control_rx
 }

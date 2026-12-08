@@ -9,7 +9,7 @@ use o_sfu_telemetry::metrics::RuntimeMetrics;
 use str0m::net::{Protocol, Transmit};
 
 use super::{RtcUdpSocket, UdpMessage, submit, validate_length};
-use crate::RtcUdpIoBackend;
+use crate::{RtcUdpIoBackend, packet_loop::io_failures::UdpFailureReporter};
 
 #[test]
 fn udp_completion_requires_the_entire_datagram() {
@@ -35,7 +35,7 @@ async fn incomplete_plan_preserves_original_datagrams() -> io::Result<()> {
     receiver.set_read_timeout(Some(Duration::from_secs(1)))?;
     let destination = receiver.local_addr()?;
     let metrics = RuntimeMetrics::default();
-    let recorder = metrics.register_rtc_worker();
+    let mut failures = UdpFailureReporter::new(metrics.register_worker(0));
     for messages in [
         vec![],
         vec![UdpMessage {
@@ -57,12 +57,12 @@ async fn incomplete_plan_preserves_original_datagrams() -> io::Result<()> {
         let capacity = transmits.capacity();
         {
             let mut remaining = transmits.drain(..);
-            submit(&mut socket, &recorder, &messages, &mut remaining, 2).await;
+            submit(&mut socket, &mut failures, &messages, &mut remaining, 2).await;
             assert_eq!(remaining.len(), 1);
             let tail = [UdpMessage {
                 datagrams: NonZeroUsize::MIN,
             }];
-            submit(&mut socket, &recorder, &tail, &mut remaining, 1).await;
+            submit(&mut socket, &mut failures, &tail, &mut remaining, 1).await;
         }
         for byte in [42, 43, 44] {
             let mut packet = [0; 1];

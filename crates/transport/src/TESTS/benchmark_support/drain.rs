@@ -13,7 +13,7 @@ use std::{
 };
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::Input;
 use tokio::sync::mpsc;
 
@@ -45,7 +45,7 @@ pub struct SessionDrainBenchFixture {
     state: PacketLoopState,
     snapshot_state: Arc<Mutex<RtcSnapshotState>>,
     metrics: RuntimeMetrics,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     bitrate_registry: Arc<Mutex<BitrateRegistry>>,
     source_policy_signal: SourcePolicySignal,
     buffers: PacketLoopBuffers,
@@ -57,7 +57,7 @@ impl SessionDrainBenchFixture {
     pub fn new() -> Self {
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let candidate_addr = SocketAddr::from(([127, 0, 0, 1], 46_300));
         let profile =
             RtpProfile::compile(MediaCodecFlags::default(), CodecPreferences::default()).unwrap();
@@ -85,7 +85,7 @@ impl SessionDrainBenchFixture {
             state,
             snapshot_state: Arc::new(Mutex::new(RtcSnapshotState::default())),
             metrics,
-            rtc_metrics,
+            worker_metrics,
             bitrate_registry: Arc::new(Mutex::new(BitrateRegistry::default())),
             source_policy_signal: SourcePolicySignal::default(),
             buffers: PacketLoopBuffers::new(),
@@ -115,7 +115,7 @@ impl SessionDrainBenchFixture {
             &self.snapshot_state,
             &self.bitrate_registry,
             &self.metrics,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &self.source_policy_signal,
         );
         let _ = drain_ready_sessions(&mut self.state, &context, &mut self.buffers, self.now);
@@ -160,7 +160,7 @@ pub struct RelayDrainBenchFixture {
     rx: mpsc::Receiver<ForwardedPacket>,
     tx: mpsc::Sender<ForwardedPacket>,
     buffers: PacketLoopBuffers,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
 }
 
 impl RelayDrainBenchFixture {
@@ -173,7 +173,7 @@ impl RelayDrainBenchFixture {
         let (tx, rx) = mpsc::channel(packet_count);
         let source_session = test_transport_session_key(2, 0, 3, UserId::Integer(4));
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         while tx
             .try_send(sample_forwarded_packet(
                 source_session.clone(),
@@ -188,7 +188,7 @@ impl RelayDrainBenchFixture {
             rx,
             tx,
             buffers: PacketLoopBuffers::new(),
-            rtc_metrics,
+            worker_metrics,
         }
     }
 
@@ -219,7 +219,7 @@ impl RelayDrainBenchFixture {
             &mut self.rx,
             &mut self.buffers.pending_packets,
             self.packet_count,
-            &self.rtc_metrics,
+            &self.worker_metrics,
         )
     }
 }

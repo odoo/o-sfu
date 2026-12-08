@@ -13,7 +13,7 @@ use o_sfu_router::{
     test_support::rtp_samples::{sample_client_rtp_capabilities, sample_video_rtp_parameters},
 };
 use o_sfu_telemetry::{
-    metrics::{RuntimeMetrics, test_support::RuntimeMetricsSnapshotTestExt},
+    metrics::{RtcKeyframeRequestOutcome, RuntimeMetrics},
     schema::event as telemetry_event,
 };
 use o_sfu_transport::{
@@ -390,7 +390,10 @@ impl RouteFixture {
         let mut routes = RoomRouteEffects::default();
         routes.keyframe(self.target.clone());
         routes.execute(&self.room).await;
-        assert_eq!(self.metrics.snapshot().rtc_keyframe_requests_forwarded(), 1);
+        assert_eq!(
+            self.metrics.worker_totals().keyframe_requests[RtcKeyframeRequestOutcome::Forwarded],
+            1
+        );
     }
 
     async fn pause_route_activity(&self) -> Result<(), io::Error> {
@@ -445,8 +448,9 @@ impl RouteFixture {
     }
 
     fn keyframe_request_count(&self) -> u64 {
-        let snapshot = self.metrics.snapshot();
-        snapshot.rtc_keyframe_requests_forwarded() + snapshot.rtc_keyframe_requests_absorbed()
+        let snapshot = self.metrics.worker_totals();
+        snapshot.keyframe_requests[RtcKeyframeRequestOutcome::Forwarded]
+            + snapshot.keyframe_requests[RtcKeyframeRequestOutcome::Absorbed]
     }
 }
 

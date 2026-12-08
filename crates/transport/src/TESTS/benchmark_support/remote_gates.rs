@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::media::Mid;
 use tokio::sync::mpsc;
 
@@ -28,7 +28,7 @@ pub const REMOTE_GATE_RETRY_TURNS: usize = 8;
 pub struct RemoteGateRetryBenchFixture {
     state: PacketLoopState,
     sources: Vec<TransportMediaId>,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     _metrics: RuntimeMetrics,
     _control_rxs: Vec<mpsc::Receiver<RtcWorkerCommand>>,
 }
@@ -47,7 +47,7 @@ impl RemoteGateRetryBenchFixture {
     fn with_sources(source_count: usize) -> Self {
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let mut sources = Vec::with_capacity(source_count);
         let mut registrations = Vec::with_capacity(source_count);
         let consumer_session = test_transport_session_key(171, 1, 172, UserId::Integer(173));
@@ -80,14 +80,14 @@ impl RemoteGateRetryBenchFixture {
                 src_media,
                 &source_session,
                 target_id,
-                Arc::clone(&rtc_metrics),
+                Arc::clone(&worker_metrics),
             ));
         }
 
         Self {
             state,
             sources,
-            rtc_metrics,
+            worker_metrics,
             _metrics: metrics,
             _control_rxs: control_rxs,
         }
@@ -104,7 +104,7 @@ impl RemoteGateRetryBenchFixture {
             for source_id in &self.sources {
                 self.state.routes.publish_remote_pkt_gate(*source_id, gate);
             }
-            self.state.routes.flush_remote_control(&self.rtc_metrics);
+            self.state.routes.flush_remote_control(&self.worker_metrics);
         }
 
         self.sources

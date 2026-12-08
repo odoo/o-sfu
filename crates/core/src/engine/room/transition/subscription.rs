@@ -106,7 +106,9 @@ impl Room {
             intents,
         )?;
         self.metrics
-            .record_subscription_intent_evictions(commit.work.evictions);
+            .room()
+            .subscription_intent_evictions
+            .add(commit.work.evictions);
         RoomEffects::from(commit).execute(self).await;
         Some(())
     }

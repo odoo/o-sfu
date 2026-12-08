@@ -6,7 +6,7 @@ use std::{
 
 use o_sfu_model::UserId;
 use o_sfu_router::rtp::{MediaStream, StreamBinding};
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RtpMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::{
     Input, Rtc,
     format::{Codec, PayloadParams},
@@ -47,8 +47,7 @@ struct ProducerIngressFixture {
     receiver_report_interval: Duration,
     now: Instant,
     metrics: RuntimeMetrics,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
-    rtp_metrics: Arc<RtpMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     packet_sinks: RoomPacketSinkRegistry,
     sink: Arc<CountingSink>,
     forwarder: PacketForwarder,
@@ -131,8 +130,7 @@ impl ProducerIngressFixture {
             payload_type,
             receiver_report_interval,
             now,
-            rtc_metrics: metrics.register_rtc_worker(),
-            rtp_metrics: metrics.register_rtp_worker(),
+            worker_metrics: metrics.register_worker(0),
             metrics,
             packet_sinks,
             sink,
@@ -201,7 +199,7 @@ impl ProducerIngressFixture {
             &snapshot_state,
             &bitrate_registry,
             &self.metrics,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &source_policy_signal,
         );
         let mut buffers = PacketLoopBuffers::new();
@@ -218,9 +216,7 @@ impl ProducerIngressFixture {
             &ForwardingEffects {
                 packet_sinks: &self.packet_sinks,
                 source_policy_signal: &source_policy_signal,
-                metrics: &self.metrics,
-                rtp_metrics: &self.rtp_metrics,
-                rtc_metrics: &self.rtc_metrics,
+                metrics: &self.worker_metrics,
             },
         );
         Ok(buffers.pending_packets)

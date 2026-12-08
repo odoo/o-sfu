@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::net::Protocol;
 use tokio::{net::UdpSocket as TokioUdpSocket, sync::mpsc, time::sleep};
 #[cfg(target_os = "linux")]
@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use super::ingress::RtcIngress;
 use super::{
     super::worker::buffers::RECEIVE_BUFFER_LEN, ingress::IngressPacket,
-    io_failures::report_udp_receive_failure,
+    io_failures::UdpFailureReporter,
 };
 use crate::RtcUdpIoBackend;
 
@@ -40,14 +40,14 @@ pub(in super::super) mod test_support;
 const RECEIVE_FAILURE_BACKOFF_MAX: Duration = Duration::from_millis(100);
 
 struct ReceiveFailureControl {
-    metrics: Arc<RtcMetricsRecorder>,
+    reporter: UdpFailureReporter,
     backoff: Duration,
 }
 
 impl ReceiveFailureControl {
-    fn new(metrics: Arc<RtcMetricsRecorder>) -> Self {
+    fn new(metrics: Arc<WorkerMetrics>) -> Self {
         Self {
-            metrics,
+            reporter: UdpFailureReporter::new(metrics),
             backoff: Duration::from_millis(1),
         }
     }
@@ -147,7 +147,7 @@ impl UdpReceiveTask {
         socket: RtcUdpSocket,
         bind_addr: SocketAddr,
         candidate_addr: SocketAddr,
-        metrics: Arc<RtcMetricsRecorder>,
+        metrics: Arc<WorkerMetrics>,
         packet_tx: mpsc::Sender<IngressPacket>,
         recycle_rx: mpsc::Receiver<Vec<u8>>,
     ) -> Self {
@@ -219,7 +219,7 @@ fn spawn_ingress(
     tx: mpsc::Sender<IngressPacket>,
     recycle_rx: mpsc::Receiver<Vec<u8>>,
     shutdown: CancellationToken,
-    metrics: Arc<RtcMetricsRecorder>,
+    metrics: Arc<WorkerMetrics>,
 ) {
     match socket {
         RtcUdpSocket::Tokio(socket) => {
@@ -263,7 +263,7 @@ async fn run_tokio_ingress(
     tx: mpsc::Sender<IngressPacket>,
     mut recycle_rx: mpsc::Receiver<Vec<u8>>,
     shutdown: CancellationToken,
-    metrics: Arc<RtcMetricsRecorder>,
+    metrics: Arc<WorkerMetrics>,
 ) {
     let mut failures = ReceiveFailureControl::new(metrics);
     loop {
@@ -299,7 +299,7 @@ async fn run_io_uring_ingress(
     tx: mpsc::Sender<IngressPacket>,
     mut recycle_rx: mpsc::Receiver<Vec<u8>>,
     shutdown: CancellationToken,
-    metrics: Arc<RtcMetricsRecorder>,
+    metrics: Arc<WorkerMetrics>,
 ) {
     let mut failures = ReceiveFailureControl::new(metrics);
     loop {
@@ -357,7 +357,7 @@ async fn ingress_should_stop(
             }
         }
         Err(error) => {
-            report_udp_receive_failure(&failures.metrics, &error);
+            failures.reporter.receive(&error);
             let wait = advance_receive_failure_backoff(&mut failures.backoff);
             tokio::select! {
                 biased;

@@ -6,9 +6,7 @@ use std::{
     time::Duration,
 };
 
-use o_sfu_telemetry::metrics::{
-    MetricName, RuntimeMetrics, test_support::RuntimeMetricsSnapshotLookup,
-};
+use o_sfu_telemetry::metrics::{RtcTransportIoFailure, RuntimeMetrics};
 use serde_json::Value;
 use str0m::net::{Protocol, Transmit};
 #[cfg(target_os = "linux")]
@@ -69,7 +67,7 @@ fn sockets(
     let destination = receiver.local_addr()?;
     let socket = RtcUdpSocket::from_std(sender, backend)?;
     let metrics = RuntimeMetrics::default();
-    let egress = RtcEgress::new(socket, candidate_addr, metrics.register_rtc_worker());
+    let egress = RtcEgress::new(socket, candidate_addr, metrics.register_worker(0));
     assert_ne!(candidate_addr, bound_addr);
     Ok((egress, receiver, candidate_addr, destination, metrics))
 }
@@ -120,10 +118,7 @@ async fn flush_preserves_order_and_capacity(
     assert_eq!(staged.capacity(), capacity);
     receive(&receiver, bound_addr, b"next")?;
     assert_eq!(
-        metrics.snapshot().counter_value(
-            MetricName::RtcTransportIoFailuresTotal,
-            &[("direction", "send"), ("category", "other")],
-        ),
+        metrics.worker_totals().transport_io_failures[RtcTransportIoFailure::SendOther],
         0
     );
     Ok(())
@@ -265,10 +260,7 @@ fn assert_sampled_send_failures(
         assert!(send_failure.pointer(&format!("/fields/{field}")).is_none());
     }
     assert_eq!(
-        metrics.snapshot().counter_value(
-            MetricName::RtcTransportIoFailuresTotal,
-            &[("direction", "send"), ("category", "other")],
-        ),
+        metrics.worker_totals().transport_io_failures[RtcTransportIoFailure::SendOther],
         3
     );
     Ok(())
@@ -303,7 +295,7 @@ async fn tokio_batch_egress_preserves_destinations() -> Result<(), Box<dyn Error
         sender.set_nonblocking(true)?;
         let socket = RtcUdpSocket::from_std(sender, RtcUdpIoBackend::TokioBatch)?;
         let metrics = RuntimeMetrics::default();
-        let mut egress = RtcEgress::new(socket, source, metrics.register_rtc_worker());
+        let mut egress = RtcEgress::new(socket, source, metrics.register_worker(0));
         let receivers = [UdpSocket::bind(bind_addr)?, UdpSocket::bind(bind_addr)?];
         let mut staged = Vec::new();
         for receiver in &receivers {
@@ -350,7 +342,7 @@ async fn tokio_batch_flush_allows_receive_progress() -> Result<(), Box<dyn Error
         _ => return Err(io::Error::other("expected tokio_batch socket").into()),
     };
     let metrics = RuntimeMetrics::default();
-    let recorder = metrics.register_rtc_worker();
+    let recorder = metrics.register_worker(0);
     let mut egress = RtcEgress::new(socket.clone(), source, Arc::clone(&recorder));
     let probe_sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     let probe_source = probe_sender.local_addr()?;

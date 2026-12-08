@@ -1,7 +1,7 @@
 use std::{mem::take, sync::Arc, time::Instant};
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::media::Mid;
 
 use super::super::{
@@ -22,7 +22,7 @@ use crate::{
 /// batch through the production worker route-control helper
 pub struct ConsumerGateBatchBenchFixture {
     state: PacketLoopState,
-    metrics: Arc<RtcMetricsRecorder>,
+    metrics: Arc<WorkerMetrics>,
     source: Option<TransportSourceKey>,
     updates: Vec<(TransportConsumerRoute, PacketLayerGate)>,
     src_media: TransportMediaId,
@@ -57,7 +57,7 @@ impl ConsumerGateBatchBenchFixture {
 
         Self {
             state,
-            metrics: RuntimeMetrics::default().register_rtc_worker(),
+            metrics: RuntimeMetrics::default().register_worker(0),
             source: Some(source),
             updates,
             src_media,

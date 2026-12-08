@@ -1,12 +1,11 @@
 use std::{array, io, net::SocketAddr};
 
-use o_sfu_telemetry::metrics::{
-    MetricName, RuntimeMetrics, test_support::RuntimeMetricsSnapshotLookup,
-};
+use o_sfu_telemetry::metrics::{RtcTransportIoFailure, RuntimeMetrics};
 use rustix::io::Errno;
 use str0m::net::{Protocol, Transmit};
 
 use super::{BATCH_SIZE, Completion, Progress, complete};
+use crate::packet_loop::io_failures::UdpFailureReporter;
 
 fn datagrams() -> [Transmit; 4] {
     array::from_fn(|index| Transmit {
@@ -17,17 +16,14 @@ fn datagrams() -> [Transmit; 4] {
     })
 }
 
-fn failures(metrics: &RuntimeMetrics, category: &'static str) -> u64 {
-    metrics.snapshot().counter_value(
-        MetricName::RtcTransportIoFailuresTotal,
-        &[("direction", "send"), ("category", category)],
-    )
+fn failures(metrics: &RuntimeMetrics, category: RtcTransportIoFailure) -> u64 {
+    metrics.worker_totals().transport_io_failures[category]
 }
 
 #[test]
 fn partial_completion_retires_bad_lengths_without_retrying_accepted_datagrams() {
     let metrics = RuntimeMetrics::default();
-    let recorder = metrics.register_rtc_worker();
+    let mut reporter = UdpFailureReporter::new(metrics.register_worker(0));
     let transmits = datagrams();
     // The kernel accepted an empty datagram, one short write and one full write.
     // Unaccepted lengths must not contribute failures or retire the final entry.
@@ -37,7 +33,7 @@ fn partial_completion_retires_bad_lengths_without_retrying_accepted_datagrams() 
     }
     assert_eq!(
         complete(
-            &recorder,
+            &mut reporter,
             &transmits,
             Ok(Completion {
                 accepted: 3,
@@ -46,16 +42,16 @@ fn partial_completion_retires_bad_lengths_without_retrying_accepted_datagrams() 
         ),
         Progress::Retired(3),
     );
-    assert_eq!(failures(&metrics, "other"), 1);
+    assert_eq!(failures(&metrics, RtcTransportIoFailure::SendOther), 1);
 }
 
 #[test]
 fn zero_acceptance_retires_one_datagram_and_reports_an_invariant_failure() {
     let metrics = RuntimeMetrics::default();
-    let recorder = metrics.register_rtc_worker();
+    let mut reporter = UdpFailureReporter::new(metrics.register_worker(0));
     assert_eq!(
         complete(
-            &recorder,
+            &mut reporter,
             &datagrams(),
             Ok(Completion {
                 accepted: 0,
@@ -64,28 +60,28 @@ fn zero_acceptance_retires_one_datagram_and_reports_an_invariant_failure() {
         ),
         Progress::Retired(1),
     );
-    assert_eq!(failures(&metrics, "other"), 1);
+    assert_eq!(failures(&metrics, RtcTransportIoFailure::SendOther), 1);
 }
 
 #[test]
 fn retry_and_fallback_preserve_the_first_unsent_datagram_without_reporting() {
     let metrics = RuntimeMetrics::default();
-    let recorder = metrics.register_rtc_worker();
+    let mut reporter = UdpFailureReporter::new(metrics.register_worker(0));
     for (error, progress) in [
         (Errno::AGAIN, Progress::WaitWritable),
         (Errno::INTR, Progress::Retry),
         (Errno::NOSYS, Progress::Unsupported),
     ] {
         assert_eq!(
-            complete(&recorder, &datagrams(), Err(error.into())),
+            complete(&mut reporter, &datagrams(), Err(error.into())),
             progress
         );
     }
     for category in [
-        "other",
-        "would_block",
-        "permission_denied",
-        "network_unavailable",
+        RtcTransportIoFailure::SendOther,
+        RtcTransportIoFailure::SendWouldBlock,
+        RtcTransportIoFailure::SendPermissionDenied,
+        RtcTransportIoFailure::SendNetworkUnavailable,
     ] {
         assert_eq!(failures(&metrics, category), 0);
     }
@@ -94,15 +90,18 @@ fn retry_and_fallback_preserve_the_first_unsent_datagram_without_reporting() {
 #[test]
 fn ordinary_errors_retire_and_report_only_the_first_unsent_datagram() {
     for (error, category) in [
-        (Errno::PERM, "permission_denied"),
-        (Errno::ACCESS, "permission_denied"),
-        (Errno::MSGSIZE, "other"),
-        (Errno::NETUNREACH, "network_unavailable"),
+        (Errno::PERM, RtcTransportIoFailure::SendPermissionDenied),
+        (Errno::ACCESS, RtcTransportIoFailure::SendPermissionDenied),
+        (Errno::MSGSIZE, RtcTransportIoFailure::SendOther),
+        (
+            Errno::NETUNREACH,
+            RtcTransportIoFailure::SendNetworkUnavailable,
+        ),
     ] {
         let metrics = RuntimeMetrics::default();
-        let recorder = metrics.register_rtc_worker();
+        let mut reporter = UdpFailureReporter::new(metrics.register_worker(0));
         assert_eq!(
-            complete(&recorder, &datagrams(), Err(io::Error::from(error))),
+            complete(&mut reporter, &datagrams(), Err(io::Error::from(error))),
             Progress::Retired(1),
         );
         assert_eq!(failures(&metrics, category), 1);

@@ -9,7 +9,7 @@ use o_sfu_router::{
     MediaKind as RouterMediaKind,
     rtp::{MediaFormat, MediaStream as RouterRtpParameters, PayloadType, StreamBinding},
 };
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RtpMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::{
     media::{Frequency, Mid, Pt, Rid},
     rtp::{Ssrc, Vp8Descriptor},
@@ -48,8 +48,7 @@ pub struct IncomingObservationBenchFixture {
     forwarder: PacketForwarder,
     source_policy_signal: SourcePolicySignal,
     source_policy_updates: SourcePolicyUpdateSubscription,
-    route_metrics: Arc<RtcMetricsRecorder>,
-    rtp_metrics: Arc<RtpMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
 }
 
 impl IncomingObservationBenchFixture {
@@ -117,9 +116,7 @@ impl IncomingObservationBenchFixture {
             bitrate_registry.register_incoming_media(&source_session, src_media, now);
         state.register_incoming_bitrate_counter(src_media, bitrate_counter);
 
-        let metrics = RuntimeMetrics::default();
-        let route_metrics = metrics.register_rtc_worker();
-        let rtp_metrics = metrics.register_rtp_worker();
+        let worker_metrics = RuntimeMetrics::default().register_worker(0);
         let source_policy_signal = SourcePolicySignal::default();
         let source_policy_updates = source_policy_signal.subscribe();
         let mut buffers = PacketLoopBuffers::new();
@@ -173,8 +170,7 @@ impl IncomingObservationBenchFixture {
             forwarder: PacketForwarder::default(),
             source_policy_signal,
             source_policy_updates,
-            route_metrics,
-            rtp_metrics,
+            worker_metrics,
         }
     }
 
@@ -187,8 +183,7 @@ impl IncomingObservationBenchFixture {
             record_incoming_stats_for_benchmark(
                 &mut self.state,
                 &self.source_policy_signal,
-                &self.route_metrics,
-                &self.rtp_metrics,
+                &self.worker_metrics,
                 &mut self.forwarder,
                 &mut self.buffers.pending_packets,
             );

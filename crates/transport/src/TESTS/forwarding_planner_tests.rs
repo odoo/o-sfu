@@ -4,23 +4,20 @@ use o_sfu_model::UserId;
 use o_sfu_telemetry::metrics::{RtcRouteControlOutcome, RtpForwardDestinationKind, RuntimeMetrics};
 use str0m::media::Mid;
 
-use super::{
-    super::{
-        packet_loop::{
-            ForwardingDestination, PacketGateDecision, forwarded_packet::ForwardedPacket,
-            plan_forwards as plan_pkt_forwards,
-        },
-        state::{
-            PacketLoopState,
-            relay_registry::{RelayPacketMailbox, RelayTargetId},
-            route_control::PacketLayerGate,
-        },
-        test_support::{
-            MediaWorkerScenario, sample_already_relayed_packet, sample_forwarded_packet,
-            sample_forwarded_packet_with_rid, test_transport_session_key,
-        },
+use super::super::{
+    packet_loop::{
+        ForwardingDestination, PacketGateDecision, forwarded_packet::ForwardedPacket,
+        plan_forwards as plan_pkt_forwards,
     },
-    fixtures::RuntimeMetricsSnapshotTestExt,
+    state::{
+        PacketLoopState,
+        relay_registry::{RelayPacketMailbox, RelayTargetId},
+        route_control::PacketLayerGate,
+    },
+    test_support::{
+        MediaWorkerScenario, sample_already_relayed_packet, sample_forwarded_packet,
+        sample_forwarded_packet_with_rid, test_transport_session_key,
+    },
 };
 use crate::{
     TransportMediaId, TransportSessionKey,
@@ -51,7 +48,7 @@ fn populate_forward_routes(
 ) {
     let mut packet_sink_cache = PacketSinkRouteCache::default();
     packet_sink_cache.refresh_from(packet_sinks);
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     for packet in pending_packets {
         let visits_origin = packet.visits_origin_sinks();
         let Some(facts) = packet.resolve_facts(state) else {
@@ -64,10 +61,11 @@ fn populate_forward_routes(
             &packet_sink_cache,
             forwards,
         ) {
-            rtc_metrics.record_rtc_route_control(match decision {
+            let outcome = match decision {
                 PacketGateDecision::Allowed => RtcRouteControlOutcome::LayerAllowed,
                 PacketGateDecision::Dropped => RtcRouteControlOutcome::LayerDropped,
-            });
+            };
+            worker_metrics.route_control[outcome].increment();
         }
     }
 }
@@ -504,9 +502,15 @@ fn plan_forwards_enforces_per_consumer_rid_gates_after_aggregate_admits() {
             ExpectedForward::Local(&lo_consumer_session),
         ],
     );
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_layer_allowed(), 2);
-    assert_eq!(snapshot.rtc_route_control_layer_dropped(), 0);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerAllowed],
+        2
+    );
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerDropped],
+        0
+    );
 }
 
 #[test]
@@ -560,9 +564,15 @@ fn plan_forwards_enforces_per_relay_target_gates_after_aggregate_admits() {
             ExpectedForward::Kind(RtpForwardDestinationKind::IntraNodeRelay),
         ],
     );
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_layer_allowed(), 2);
-    assert_eq!(snapshot.rtc_route_control_layer_dropped(), 0);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerAllowed],
+        2
+    );
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerDropped],
+        0
+    );
 }
 
 #[test]
@@ -624,9 +634,15 @@ fn plan_forwards_activates_relay_targets_from_their_gates() {
             assert!(hi_rx.try_recv().is_err());
         }
     }
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_layer_allowed(), 3);
-    assert_eq!(snapshot.rtc_route_control_layer_dropped(), 0);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerAllowed],
+        3
+    );
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerDropped],
+        0
+    );
 }
 
 #[test]
@@ -693,9 +709,15 @@ fn plan_forwards_gates_only_the_selected_source_media() {
             ExpectedForward::Local(&open_consumer_session),
         ],
     );
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_layer_dropped(), 1);
-    assert_eq!(snapshot.rtc_route_control_layer_allowed(), 1);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerDropped],
+        1
+    );
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerAllowed],
+        1
+    );
 }
 
 #[test]
@@ -770,7 +792,13 @@ fn plan_forwards_omits_gate_metrics_without_routed_destinations() {
         &mut forwards,
     );
     assert_forward_plan(&state, &forwards, &[]);
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_layer_allowed(), 0);
-    assert_eq!(snapshot.rtc_route_control_layer_dropped(), 0);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerAllowed],
+        0
+    );
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerDropped],
+        0
+    );
 }

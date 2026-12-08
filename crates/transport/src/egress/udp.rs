@@ -7,11 +7,12 @@
 
 use std::{net::SocketAddr, sync::Arc, vec::Drain};
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::net::Transmit;
 
 use self::plan::{UdpMessage, plan_messages};
 use super::{RtcUdpSocket, TransmitRejection, report_rejection};
+use crate::packet_loop::io_failures::UdpFailureReporter;
 
 mod plan;
 mod submit;
@@ -21,7 +22,7 @@ const UDP_TX_WINDOW: usize = 64;
 pub(super) struct UdpEgress {
     socket: RtcUdpSocket,
     candidate_addr: SocketAddr,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    failures: UdpFailureReporter,
     messages: Vec<UdpMessage>,
 }
 
@@ -29,12 +30,12 @@ impl UdpEgress {
     pub fn new(
         socket: RtcUdpSocket,
         candidate_addr: SocketAddr,
-        rtc_metrics: Arc<RtcMetricsRecorder>,
+        metrics: Arc<WorkerMetrics>,
     ) -> Self {
         Self {
             socket,
             candidate_addr,
-            rtc_metrics,
+            failures: UdpFailureReporter::new(metrics),
             messages: Vec::with_capacity(UDP_TX_WINDOW),
         }
     }
@@ -62,7 +63,7 @@ impl UdpEgress {
             plan_messages(window, &mut self.messages);
             submit::submit(
                 &mut self.socket,
-                &self.rtc_metrics,
+                &mut self.failures,
                 &self.messages,
                 &mut transmits,
                 count,

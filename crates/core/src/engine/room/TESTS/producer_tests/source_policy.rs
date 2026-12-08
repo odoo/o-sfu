@@ -6,7 +6,7 @@ use std::{
 
 use o_sfu_model::UserInfo;
 use o_sfu_telemetry::{
-    metrics::{MetricName, test_support::RuntimeMetricsSnapshotLookup},
+    metrics::{BudgetSolverOutcome, RtcKeyframeRequestOutcome, SourceSelectionKind},
     schema::event as telemetry_event,
 };
 use o_sfu_transport::{
@@ -1077,14 +1077,15 @@ async fn source_policy_replaced_route_does_not_commit_stale_selector_update() {
             .expect("replacement route should select the current publication")
     };
     let transitions_before = route_transition_counts(&scenario.room);
-    let selection_updates_before = source_selection_update_count(&scenario.room, "encoding");
+    let selection_updates_before =
+        source_selection_update_count(&scenario.room, SourceSelectionKind::Encoding);
     let capture = log_capture::capture().await;
     tx.execute(&scenario.room).await;
     assert_no_route_change_event(&scenario.room, &receiver);
     drop(capture);
     assert_eq!(route_transition_counts(&scenario.room), transitions_before);
     assert_eq!(
-        source_selection_update_count(&scenario.room, "encoding"),
+        source_selection_update_count(&scenario.room, SourceSelectionKind::Encoding),
         selection_updates_before
     );
     let current_selection = {
@@ -1120,14 +1121,15 @@ async fn source_policy_rejected_transport_gate_does_not_commit_selector_update()
         .teardown([TransportTeardown::close_session(receiver_session_key)])
         .await;
     let transitions_before = route_transition_counts(&scenario.room);
-    let selection_updates_before = source_selection_update_count(&scenario.room, "encoding");
+    let selection_updates_before =
+        source_selection_update_count(&scenario.room, SourceSelectionKind::Encoding);
     let capture = log_capture::capture().await;
     tx.execute(&scenario.room).await;
     assert_no_route_change_event(&scenario.room, &UserId::Integer(2));
     drop(capture);
     assert_eq!(route_transition_counts(&scenario.room), transitions_before);
     assert_eq!(
-        source_selection_update_count(&scenario.room, "encoding"),
+        source_selection_update_count(&scenario.room, SourceSelectionKind::Encoding),
         selection_updates_before
     );
 
@@ -1274,27 +1276,21 @@ struct RouteTransitionCounts {
 }
 
 fn keyframe_request_count(metrics: &RuntimeMetrics) -> u64 {
-    let snapshot = metrics.snapshot();
-    snapshot.rtc_keyframe_requests_forwarded() + snapshot.rtc_keyframe_requests_absorbed()
+    let requests = metrics.worker_totals().keyframe_requests;
+    requests[RtcKeyframeRequestOutcome::Forwarded] + requests[RtcKeyframeRequestOutcome::Absorbed]
 }
 
 fn route_transition_counts(room: &Room) -> RouteTransitionCounts {
-    let snapshot = room.metrics.snapshot();
-    let outcome_count = |value| {
-        snapshot.counter_value(MetricName::BudgetSolverOutcomesTotal, &[("outcome", value)])
-    };
+    let outcomes = &room.metrics.room().budget_solver_outcomes;
     RouteTransitionCounts {
-        degraded: outcome_count("degraded"),
-        paused: outcome_count("paused"),
-        resumed: outcome_count("resumed"),
+        degraded: outcomes[BudgetSolverOutcome::Degraded].get(),
+        paused: outcomes[BudgetSolverOutcome::Paused].get(),
+        resumed: outcomes[BudgetSolverOutcome::Resumed].get(),
     }
 }
 
-fn source_selection_update_count(room: &Room, selector: &str) -> u64 {
-    room.metrics.snapshot().counter_value(
-        MetricName::SourceSelectionUpdatesTotal,
-        &[("selector", selector)],
-    )
+fn source_selection_update_count(room: &Room, selector: SourceSelectionKind) -> u64 {
+    room.metrics.room().source_selection_updates[selector].get()
 }
 
 fn assert_no_route_change_event(room: &Room, receiver: &UserId) {

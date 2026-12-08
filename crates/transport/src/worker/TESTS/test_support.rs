@@ -133,7 +133,7 @@ impl RtcWorker {
             .lock()
             .expect("test snapshot state must be available")
             .set_transport_health(session_key, health);
-        metrics.record_transport_health_transition(
+        metrics.transport().record_health_transition(
             previous.map(transport_health_state),
             Some(transport_health_state(health)),
         );

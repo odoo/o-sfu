@@ -1,7 +1,7 @@
 use std::{task::Poll, time::Duration};
 
 use futures_util::poll;
-use o_sfu_telemetry::metrics::{MetricName, test_support::RuntimeMetricsSnapshotLookup};
+use o_sfu_telemetry::metrics::RtcWorkerObservationKind;
 use tokio::{
     sync::oneshot,
     time::{advance, pause, resume},
@@ -11,10 +11,8 @@ use super::super::{super::commands::RtcWorkerCommand, test_support::TestRtcWorke
 use crate::TransportAdapterError;
 
 fn active_speaker_timeout_count(worker: &TestRtcWorker) -> u64 {
-    worker.metrics.snapshot().counter_value(
-        MetricName::RtcWorkerObservationTimeoutsTotal,
-        &[("kind", "active_speaker_sources")],
-    )
+    worker.metrics.worker_totals().observation_timeouts
+        [RtcWorkerObservationKind::ActiveSpeakerSources]
 }
 
 #[tokio::test(flavor = "current_thread")]

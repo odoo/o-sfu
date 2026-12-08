@@ -17,7 +17,7 @@ use std::{
 };
 
 use o_sfu_rfc::webrtc;
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::{Candidate, bwe::Bitrate as Str0mBitrate, net::TcpType};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -57,7 +57,7 @@ pub(super) fn bind_shared_rtc_socket(
     announced_ip: IpAddr,
     rtc_port_range: RtcPortRange,
     rtc_udp_io_backend: RtcUdpIoBackend,
-    rtc_metrics: &Arc<RtcMetricsRecorder>,
+    worker_metrics: &Arc<WorkerMetrics>,
     ingress: RtcIngress,
     packet_tx: mpsc::Sender<IngressPacket>,
     recycle_rx: mpsc::Receiver<Vec<u8>>,
@@ -91,7 +91,7 @@ pub(super) fn bind_shared_rtc_socket(
             socket.clone(),
             bind_addr,
             candidate_addr,
-            Arc::clone(rtc_metrics),
+            Arc::clone(worker_metrics),
             packet_tx,
             recycle_rx,
         );
@@ -102,7 +102,7 @@ pub(super) fn bind_shared_rtc_socket(
         );
         return Ok(SharedRtcSocket {
             udp_candidate_addr: candidate_addr,
-            egress: RtcEgress::new(socket, candidate_addr, Arc::clone(rtc_metrics)),
+            egress: RtcEgress::new(socket, candidate_addr, Arc::clone(worker_metrics)),
             ingress,
             udp_receive_task,
         });
