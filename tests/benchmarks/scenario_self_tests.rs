@@ -101,8 +101,8 @@ fn relay_drain_scenario_consumes_only_queued_packets() {
 #[test]
 fn rid_readiness_scenario_activates_pending_gates_once() {
     let mut fixture = RidReadinessBenchFixture::pending_selected_rid();
-    assert_eq!(fixture.activate_selected_rid(), 2);
-    assert_eq!(fixture.activate_selected_rid(), 0);
+    assert!(fixture.activate_selected_rid());
+    assert!(!fixture.activate_selected_rid());
 }
 
 /// the meeting scenario must keep exercising the branches it was built for

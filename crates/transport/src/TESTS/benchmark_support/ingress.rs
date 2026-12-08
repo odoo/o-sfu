@@ -21,7 +21,9 @@ use super::super::{
     test_support::{
         sample_rtp_packet_with_len, serialize_stun_message, test_transport_session_key,
     },
-    worker::loop_driver::route_queued_ingress_datagrams_for_benchmark,
+    worker::{
+        buffers::RECEIVE_BUFFER_LEN, loop_driver::route_queued_ingress_datagrams_for_benchmark,
+    },
 };
 use crate::Bitrate;
 
@@ -183,9 +185,17 @@ impl IngressBurstBenchFixture {
     }
 
     fn from_routing_fixture(fixture: IngressRoutingBenchFixture) -> Self {
+        let mut ingress = UdpIngressBenchHarness::new();
+        // A running receive task reuses buffers the packet loop recycled. Fill
+        // the pool so its one-time allocation stays out of the measured bursts.
+        for _ in 0..INGRESS_COMPLETED_QUEUE_BURST {
+            ingress
+                .ingress_mut()
+                .recycle(Vec::with_capacity(RECEIVE_BUFFER_LEN));
+        }
         Self {
             routing: fixture,
-            ingress: UdpIngressBenchHarness::new(),
+            ingress,
         }
     }
 
