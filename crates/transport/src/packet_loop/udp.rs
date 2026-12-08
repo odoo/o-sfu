@@ -25,8 +25,6 @@ use tokio::{net::UdpSocket as TokioUdpSocket, sync::mpsc, time::sleep};
 use tokio_uring::net::UdpSocket as TokioUringUdpSocket;
 use tokio_util::sync::CancellationToken;
 
-#[cfg(feature = "internal-benchmarks")]
-use super::ingress::RtcIngress;
 use super::{
     super::worker::buffers::RECEIVE_BUFFER_LEN, ingress::IngressPacket,
     io_failures::UdpFailureReporter,
@@ -70,13 +68,6 @@ pub enum RtcUdpSocket {
 pub struct UdpReceiveTask {
     shutdown: CancellationToken,
     wake_addr: SocketAddr,
-}
-
-#[cfg(feature = "internal-benchmarks")]
-pub struct UdpIngressBenchHarness {
-    tx: mpsc::Sender<IngressPacket>,
-    ingress: RtcIngress,
-    recycle_rx: mpsc::Receiver<Vec<u8>>,
 }
 
 impl RtcUdpSocket {
@@ -165,42 +156,6 @@ impl UdpReceiveTask {
             shutdown,
             wake_addr,
         }
-    }
-}
-
-#[cfg(feature = "internal-benchmarks")]
-impl UdpIngressBenchHarness {
-    pub fn new() -> Self {
-        let (ingress, tx, recycle_rx) = RtcIngress::new();
-        Self {
-            tx,
-            ingress,
-            recycle_rx,
-        }
-    }
-
-    pub fn enqueue_completed_datagram(
-        &mut self,
-        source_addr: SocketAddr,
-        candidate_addr: SocketAddr,
-        received_at: Instant,
-        payload: &[u8],
-    ) -> bool {
-        let mut packet = receive_buffer(&mut self.recycle_rx);
-        packet.extend_from_slice(payload);
-        self.tx
-            .try_send(IngressPacket {
-                source_addr,
-                candidate_addr,
-                received_at,
-                packet,
-                protocol: Protocol::Udp,
-            })
-            .is_ok()
-    }
-
-    pub fn ingress_mut(&mut self) -> &mut RtcIngress {
-        &mut self.ingress
     }
 }
 
@@ -399,7 +354,8 @@ fn wake_udp_receiver(addr: SocketAddr) {
     let _ = socket.send_to(&[], addr);
 }
 
-fn receive_buffer(recycle_rx: &mut mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+/// Takes a recycled receive buffer, or allocates one, and clears it.
+pub(in super::super) fn receive_buffer(recycle_rx: &mut mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
     let mut buffer = recycle_rx
         .try_recv()
         .unwrap_or_else(|_| Vec::with_capacity(RECEIVE_BUFFER_LEN));

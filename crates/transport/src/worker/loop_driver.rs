@@ -28,8 +28,6 @@
 //! Snapshots, metrics, bitrate counters and source-policy signals expose
 //! observations without granting callers access to authoritative route state.
 
-#[cfg(feature = "internal-benchmarks")]
-use std::mem::take;
 use std::{
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -43,8 +41,6 @@ use tokio::{
     time::{sleep_until, timeout},
 };
 
-#[cfg(feature = "internal-benchmarks")]
-use super::super::recovery::PendingKeyframeRequest;
 use super::{
     super::{
         RtcWorkerConfig,
@@ -62,10 +58,8 @@ use super::{
     buffers::{MAX_RELAY_PACKETS_PER_ITERATION, PacketLoopBuffers},
     delay::{PacketLoopDelayPublisher, PacketLoopDelaySnapshot},
     input::{PacketLoopInputReceivers, PacketLoopMailboxInput},
-    session_drain::{SessionDrainContext, drain_ready_sessions},
+    session_drain::{DirectStr0m, SessionDrainContext, Str0mCalls, drain_ready_sessions},
 };
-#[cfg(feature = "internal-benchmarks")]
-use crate::TransportSessionKey;
 use crate::{SourcePolicySignal, UfragWorkerMap, packet_sink_registry::RoomPacketSinkRegistry};
 
 /// immutable configuration and shared side channels for one packet-loop worker
@@ -102,27 +96,19 @@ pub(crate) enum PacketLoopTurnInput {
     Datagram(IngressPacket),
 }
 
-#[cfg(feature = "internal-benchmarks")]
-pub(crate) struct BenchmarkTurnInput {
-    pub packets: Vec<ForwardedPacket>,
-    pub keyframe_requests: Vec<(TransportSessionKey, PendingKeyframeRequest)>,
-    pub now: Instant,
-}
-
 /// private contract for one packet-loop turn
 ///
 /// the turn owns the allocation surface and fairness budgets used by the driver
 /// durable RTC state stays in `PacketLoopState` while async waits happen only
 /// after the turn has released mutable worker-state borrows
-pub(crate) struct PacketLoopTurn {
-    buffers: PacketLoopBuffers,
-    forwarder: PacketForwarder,
+pub(crate) struct PacketLoopTurn<C> {
+    pub(super) buffers: PacketLoopBuffers,
+    pub(super) forwarder: PacketForwarder,
     delay_publisher: PacketLoopDelayPublisher,
     input_yield_budget: usize,
     ready_now_budget: usize,
     ingress_burst_budget: usize,
-    #[cfg(test)]
-    pub(super) force_immediate_timeout: bool,
+    str0m: C,
 }
 
 /// borrowed state needed to apply the input selected by the wait phase
@@ -140,8 +126,8 @@ pub(crate) struct PacketLoopApplyContext<'a> {
     pub tcp_egress: &'a mut TcpEgress,
 }
 
-impl PacketLoopTurn {
-    pub fn new(started_at: Instant) -> Self {
+impl<C: Str0mCalls> PacketLoopTurn<C> {
+    pub fn new(started_at: Instant, str0m: C) -> Self {
         Self {
             buffers: PacketLoopBuffers::new(),
             forwarder: PacketForwarder::default(),
@@ -149,8 +135,7 @@ impl PacketLoopTurn {
             input_yield_budget: MAX_INPUTS_BEFORE_YIELD,
             ready_now_budget: MAX_READY_NOW_INPUTS_BEFORE_YIELD,
             ingress_burst_budget: MAX_INGRESS_PACKETS_PER_TURN,
-            #[cfg(test)]
-            force_immediate_timeout: false,
+            str0m,
         }
     }
 
@@ -183,66 +168,12 @@ impl PacketLoopTurn {
         snapshot
     }
 
-    /// benchmark variant of [`Self::pump`] that stages synthetic ingress before
-    /// the production phase order runs
-    ///
-    /// scenario benchmarks drive the real turn phases instead of reimplementing
-    /// their order, so the measured sequence cannot drift from production. the
-    /// staged packets and keyframe requests stand in for the ingress and
-    /// consumer feedback that a socket-free fixture cannot produce; they enter
-    /// the same batch the relay mailbox and ready-session drain feed
-    #[cfg(feature = "internal-benchmarks")]
-    pub fn pump_for_benchmark(
-        &mut self,
-        state: &mut PacketLoopState,
-        bitrate_registry: &Arc<Mutex<BitrateRegistry>>,
-        snapshot_state: &Arc<Mutex<RtcSnapshotState>>,
-        config: &PacketLoopConfig,
-        relay_rx: &mut mpsc::Receiver<ForwardedPacket>,
-        input: BenchmarkTurnInput,
-    ) {
-        self.buffers.clear();
-        self.buffers.pending_packets.extend(input.packets);
-        self.buffers
-            .pending_keyframe_requests
-            .extend(input.keyframe_requests);
-        let _ = self.pump_core(
-            state,
-            bitrate_registry,
-            snapshot_state,
-            config,
-            relay_rx,
-            input.now,
-        );
-    }
-
-    /// returns the packets a benchmark turn staged and observed back to the
-    /// fixture
-    ///
-    /// the fixture recycles these into its reusable packet slots for the next
-    /// tick
-    #[cfg(feature = "internal-benchmarks")]
-    pub fn take_packets_for_benchmark(&mut self) -> Vec<ForwardedPacket> {
-        take(&mut self.buffers.pending_packets)
-    }
-
-    /// reports and clears the forwarding destinations planned since the last read
-    ///
-    /// scenario benchmarks use this as an anti-elimination counter. the turn
-    /// plans and flushes one packet at a time and clears the plan in between, so
-    /// the count is accumulated during the turn rather than read off the buffers
-    /// afterwards
-    #[cfg(feature = "internal-benchmarks")]
-    pub fn take_planned_forwards_for_benchmark(&mut self) -> usize {
-        self.forwarder.take_planned_forwards_for_benchmark()
-    }
-
     /// runs the production turn phases once the buffers hold this turn's
     /// ingress
     ///
     /// `now` is the single clock the whole turn reads, so every deadline the
     /// turn resolves belongs to the same timeline as the ingress it observes
-    fn pump_core(
+    pub(super) fn pump_core(
         &mut self,
         state: &mut PacketLoopState,
         bitrate_registry: &Arc<Mutex<BitrateRegistry>>,
@@ -257,13 +188,8 @@ impl PacketLoopTurn {
             &config.metrics,
             &config.worker_metrics,
             &config.source_policy_signal,
+            &self.str0m,
         );
-        #[cfg(test)]
-        let session_drain_context = {
-            let mut context = session_drain_context;
-            context.force_immediate_timeout = self.force_immediate_timeout;
-            context
-        };
         // Drain output from prior inputs before forwarding this batch. Local RTC
         // writes later in the pump requeue their sessions for the next turn.
         let topology_changed =
@@ -528,7 +454,7 @@ pub async fn run_packet_loop(
     // demux recovery is cached outside durable RTC state because any topology
     // command can invalidate source-address or ICE-fragment ownership
     let mut demux = DemuxRecoveryState::new();
-    let mut turn = PacketLoopTurn::new(Instant::now());
+    let mut turn = PacketLoopTurn::new(Instant::now(), DirectStr0m);
     let mut next_input = None;
 
     loop {
@@ -578,37 +504,12 @@ pub async fn run_packet_loop(
     }
 }
 
-#[cfg(feature = "internal-benchmarks")]
-pub fn route_queued_ingress_datagrams_for_benchmark(
-    packet_loop_state: &mut PacketLoopState,
-    demux: &mut DemuxRecoveryState,
-    worker_metrics: &WorkerMetrics,
-    ingress: &mut RtcIngress,
-    max_datagrams: usize,
-) -> usize {
-    let mut routed = 0;
-    while routed < max_datagrams {
-        let Some(datagram) = ingress.try_recv() else {
-            break;
-        };
-        route_pkt_to_session_at(packet_loop_state, demux, worker_metrics, &datagram);
-        ingress.recycle(datagram.packet);
-        routed += 1;
-    }
-    routed
-}
-
 /// returns the next time the loop must wake without external input
 ///
 /// dirty sessions are always due immediately because a previous input or local
 /// send has queued more `str0m` output
 /// otherwise returns the earliest `str0m`, keyframe retry, active-speaker
 /// expiry or cross-worker route control retry deadline
-#[cfg(test)]
-pub(super) fn next_timeout_deadline(state: &mut PacketLoopState) -> Option<Instant> {
-    next_timeout_deadline_at(state, Instant::now())
-}
-
 pub(super) fn next_timeout_deadline_at(
     state: &mut PacketLoopState,
     now: Instant,

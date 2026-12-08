@@ -10,7 +10,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    packet_loop_config_for_test, sample_already_relayed_packet, test_transport_session_key,
+    ImmediateTimeouts, packet_loop_config_for_test, sample_already_relayed_packet,
+    test_transport_session_key,
 };
 use crate::{
     Bitrate, TransportMediaId,
@@ -28,14 +29,15 @@ use crate::{
             PacketLoopApplyContext, PacketLoopConfig, PacketLoopTurn, PacketLoopTurnInput,
             WaitPhaseSnapshot,
         },
+        session_drain::{DirectStr0m, Str0mCalls},
     },
 };
 
 const CHECKPOINT_INPUTS: u64 = 32;
 const COMMAND_QUEUE_CAPACITY: usize = 64;
 
-struct SchedulingHarness {
-    turn: PacketLoopTurn,
+struct SchedulingHarness<C = DirectStr0m> {
+    turn: PacketLoopTurn<C>,
     state: PacketLoopState,
     bitrate_registry: Arc<Mutex<BitrateRegistry>>,
     snapshot_state: Arc<Mutex<RtcSnapshotState>>,
@@ -51,12 +53,18 @@ struct SchedulingHarness {
 
 impl SchedulingHarness {
     fn new() -> Self {
+        Self::with_str0m(DirectStr0m)
+    }
+}
+
+impl<C: Str0mCalls> SchedulingHarness<C> {
+    fn with_str0m(str0m: C) -> Self {
         let (command_tx, command_rx) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
         let (relay_tx, relay_rx) = mpsc::channel(1);
         let shutdown = CancellationToken::new();
         let (datagram_tx, ingress) = completed_datagram_channel();
         Self {
-            turn: PacketLoopTurn::new(Instant::now()),
+            turn: PacketLoopTurn::new(Instant::now(), str0m),
             state: PacketLoopState::default(),
             bitrate_registry: Arc::new(Mutex::new(BitrateRegistry::default())),
             snapshot_state: Arc::new(Mutex::new(RtcSnapshotState::default())),
@@ -368,7 +376,7 @@ async fn observation_command_preserves_unknown_source_cooldown() -> Result<(), &
 
 #[tokio::test(flavor = "current_thread")]
 async fn immediate_rtc_timeout_yields_to_queued_control_and_udp() -> Result<(), &'static str> {
-    let mut harness = SchedulingHarness::new();
+    let mut harness = SchedulingHarness::with_str0m(ImmediateTimeouts);
     let session = test_transport_session_key(7, 0, 8, UserId::Integer(9));
     let candidate_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 48_000));
     ensure_session_rtc_state(
@@ -379,7 +387,6 @@ async fn immediate_rtc_timeout_yields_to_queued_control_and_udp() -> Result<(), 
     )
     .map_err(|_error| "RTC state should initialize")?;
     harness.state.mark_session_dirty(&session);
-    harness.turn.force_immediate_timeout = true;
     harness.queue_control(1);
     harness.queue_datagram(b"waiting");
 

@@ -1,6 +1,9 @@
 #[cfg(test)]
 use std::{mem, net::SocketAddr, ops::Deref, sync::Arc, thread};
-use std::{sync::mpsc as std_mpsc, time::Instant};
+use std::{
+    sync::{Mutex, mpsc as std_mpsc},
+    time::Instant,
+};
 
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use str0m::media::Mid;
@@ -33,7 +36,7 @@ use super::{
 use crate::UfragWorkerMap;
 use crate::{
     Bitrate, TransportMediaId, TransportQualitySample, TransportSessionHealth, TransportSessionKey,
-    transport_health_state,
+    sync::lock_unpoisoned, transport_health_state,
 };
 #[cfg(test)]
 use crate::{
@@ -41,6 +44,25 @@ use crate::{
     test_support::test_media_transport_config, test_support::test_media_transport_deps,
     test_support::test_rtc_port_range,
 };
+
+/// Packet-loop delay a harness pins in place of the heartbeat's measurement.
+#[derive(Debug, Default)]
+pub(super) struct DelayPin(Mutex<PinnedDelay>);
+
+/// What a [`DelayPin`] reports.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum PinnedDelay {
+    #[default]
+    Unpinned,
+    /// `None` reports an unresponsive worker.
+    Pinned(Option<u64>),
+}
+
+impl DelayPin {
+    pub(super) fn load(&self) -> PinnedDelay {
+        *lock_unpoisoned(&self.0)
+    }
+}
 
 /// Runs `probe` on the worker behind `command_tx` after every command queued before it.
 async fn send_debug_probe<P>(
@@ -112,7 +134,7 @@ impl RtcWorker {
     }
 
     pub(crate) fn debug_set_packet_loop_delay_ms(&self, delay_ms: Option<u64>) {
-        self.handle.packet_loop_delay.set_for_test(delay_ms);
+        *lock_unpoisoned(&self.handle.packet_loop_delay.pin.0) = PinnedDelay::Pinned(delay_ms);
     }
 
     #[allow(

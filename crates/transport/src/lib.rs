@@ -104,7 +104,8 @@ use o_sfu_router::{
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 pub use options::{
     AudioCodecPreference, CodecPreferences, MediaCodecFlags, RtcPortRange, RtcPortRangeError,
-    RtcTcpConfig, RtcUdpIoBackend, SessionBitrateLimits, VideoBitrateLimits, VideoCodecPreference,
+    RtcTcpConfig, RtcTcpDeadlines, RtcUdpIoBackend, SessionBitrateLimits, VideoBitrateLimits,
+    VideoCodecPreference,
 };
 pub use policy_invalidation::{SourcePolicySignal, SourcePolicyUpdateSubscription};
 pub use route_control::{ConsumerRouteControl, ConsumerRouteControlOutcome, MediaControlPlan};

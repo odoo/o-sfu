@@ -18,12 +18,11 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     select,
-    time::{self, sleep, sleep_until, timeout},
+    time::{self, sleep_until, timeout},
 };
 
 use crate::{
-    MediaTransport, RtcTcpConfig, TransportSessionKey, TransportTeardown,
-    tcp_acceptor::{TCP_RESOLVE_UFRAG_MAX, TcpFailure, take_closure_reason},
+    MediaTransport, RtcTcpConfig, RtcTcpDeadlines, TransportSessionKey, TransportTeardown,
     test_support::{
         Peer, serialize_stun_message, test_media_transport_config, test_media_transport_deps,
         test_rtc_port_range, test_transport_session_key,
@@ -32,13 +31,24 @@ use crate::{
 
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 const WRONG_ICE_PASSWORD: &[u8] = b"wrong-ice-password";
-const CLOSURE_REPORT_DEADLINE: Duration = Duration::from_secs(5);
+const CLOSURE_DEADLINE: Duration = Duration::from_secs(5);
+/// Outlasts every test, so the only deadline a test sets is the one that can close its
+/// stream. From the client side every closure is an EOF.
+const UNREACHED: Duration = Duration::from_hours(1);
+const UNREACHED_DEADLINES: RtcTcpDeadlines = RtcTcpDeadlines {
+    resolve_ufrag: UNREACHED,
+    auth: UNREACHED,
+    stall_peer: UNREACHED,
+};
 
 /// Creates a `MediaTransport` with the TCP acceptor enabled and started.
 ///
 /// Returns the address clients connect to. The caller must keep the transport alive:
 /// dropping it stops the acceptor and closes every stream.
-fn tcp_transport(max_conn: Option<usize>) -> (SocketAddr, MediaTransport) {
+fn tcp_transport(
+    max_conn: Option<usize>,
+    deadlines: RtcTcpDeadlines,
+) -> (SocketAddr, MediaTransport) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .expect("should be able to bind listener to available port");
     let addr = listener
@@ -50,6 +60,7 @@ fn tcp_transport(max_conn: Option<usize>) -> (SocketAddr, MediaTransport) {
         bind_addr: addr,
         announced_addr: addr,
         max_conn: max_conn.unwrap_or(1024),
+        deadlines,
     });
     let transport = MediaTransport::build(config, test_media_transport_deps())
         .expect("should be able to start test media transport");
@@ -97,7 +108,7 @@ fn binding_request_frame(username: &str, password: &[u8]) -> TcpFrame {
 
 #[tokio::test]
 async fn acceptor_accepts_tcp_connections() {
-    let (addr, _transport) = tcp_transport(None);
+    let (addr, _transport) = tcp_transport(None, RtcTcpDeadlines::default());
     TcpStream::connect(addr)
         .await
         .expect("should be able to create test stream");
@@ -105,107 +116,89 @@ async fn acceptor_accepts_tcp_connections() {
 
 #[tokio::test]
 async fn acceptor_closes_connection_on_binding_request_with_unknown_ufrag() {
-    let (addr, _transport) = tcp_transport(None);
+    let (addr, _transport) = tcp_transport(None, UNREACHED_DEADLINES);
     let mut stream = TcpStream::connect(addr)
         .await
         .expect("should be able to create test stream");
-    let peer_addr = stream
-        .local_addr()
-        .expect("should be able to get stream addr");
     write_tcp_frame(
         &mut stream,
         binding_request_frame("unknown:client", WRONG_ICE_PASSWORD),
     )
     .await;
-    let reason = closure_reason(peer_addr).await;
     assert!(
-        matches!(&reason, TcpFailure::UnknownUfrag(ufrag) if ufrag == "unknown"),
-        "closed for another reason: {reason:?}"
-    );
-}
-
-#[tokio::test]
-async fn acceptor_closes_connection_when_peer_goes_silent() {
-    let (addr, transport) = tcp_transport(None);
-    let (_session_key, _stream, _client, client_addr) =
-        connect_client_over_tcp(addr, &transport).await;
-    let reason = closure_reason(client_addr).await;
-    assert!(
-        matches!(reason, TcpFailure::StallPeer),
-        "closed for another reason: {reason:?}"
+        closed_within(&mut stream, CLOSURE_DEADLINE).await,
+        "an unknown ufrag should close the stream"
     );
 }
 
 #[tokio::test]
 async fn acceptor_closes_connection_with_wrong_binding_req_password() {
-    let (addr, transport) = tcp_transport(None);
+    let deadlines = RtcTcpDeadlines {
+        auth: Duration::from_millis(500),
+        ..UNREACHED_DEADLINES
+    };
+    let (addr, transport) = tcp_transport(None, deadlines);
     let (_session_key, offer) = create_session_offer(&transport).await;
     let local_ufrag = offer
         .lines()
         .find_map(|line| line.strip_prefix("a=ice-ufrag:"))
         .expect("offer should carry an ICE ufrag")
         .trim();
+    let started = Instant::now();
     let mut stream = TcpStream::connect(addr)
         .await
         .expect("should be able to create test stream");
-    let peer_addr = stream
-        .local_addr()
-        .expect("should be able to get stream addr");
     // str0m drops a binding request signed with the wrong password without replying.
     write_tcp_frame(
         &mut stream,
         binding_request_frame(&format!("{local_ufrag}:client"), WRONG_ICE_PASSWORD),
     )
     .await;
-    let reason = closure_reason(peer_addr).await;
-    assert!(
-        matches!(reason, TcpFailure::AuthTimeout),
-        "closed for another reason: {reason:?}"
-    );
+    assert_closed_at_deadline(&mut stream, started, deadlines.auth).await;
 }
 
 #[tokio::test]
 async fn acceptor_closes_connection_when_no_ufrag_arrives_in_time() {
-    let (addr, _transport) = tcp_transport(None);
-    let stream = TcpStream::connect(addr)
+    let deadlines = RtcTcpDeadlines {
+        resolve_ufrag: Duration::from_millis(500),
+        ..UNREACHED_DEADLINES
+    };
+    let (addr, _transport) = tcp_transport(None, deadlines);
+    let started = Instant::now();
+    let mut stream = TcpStream::connect(addr)
         .await
         .expect("should be able to create test stream");
-    let peer_addr = stream
-        .local_addr()
-        .expect("should be able to get stream addr");
-    let reason = closure_reason(peer_addr).await;
-    assert!(
-        matches!(reason, TcpFailure::UfragTimeout),
-        "closed for another reason: {reason:?}"
-    );
+    assert_closed_at_deadline(&mut stream, started, deadlines.resolve_ufrag).await;
 }
 
-/// Waits for the acceptor to report why it closed the stream of `peer_addr`.
-async fn closure_reason(peer_addr: SocketAddr) -> TcpFailure {
-    timeout(CLOSURE_REPORT_DEADLINE, async {
-        loop {
-            if let Some(reason) = take_closure_reason(peer_addr) {
-                return reason;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
+/// Reports whether the server closes `stream` within `wait`, discarding what it sends.
+async fn closed_within(stream: &mut TcpStream, wait: Duration) -> bool {
+    timeout(wait, async {
+        let mut buffer = [0u8; 1500];
+        while matches!(stream.read(&mut buffer).await, Ok(1..)) {}
     })
     .await
-    .expect("the acceptor should have closed the stream")
+    .is_ok()
 }
 
-async fn closed_within(stream: &mut TcpStream, wait: Duration) -> bool {
-    match timeout(wait, stream.read(&mut [0u8; 16])).await {
-        Ok(Ok(0) | Err(_)) => true,
-        Ok(Ok(_)) => panic!("server should not send bytes before a ufrag"),
-        Err(_elapsed) => false,
-    }
+/// `started` must precede the client action that starts the acceptor's timer.
+/// Measure at closure instead of starting a new no-close window after setup:
+/// scheduling delays may already have consumed the server's deadline.
+async fn assert_closed_at_deadline(stream: &mut TcpStream, started: Instant, deadline: Duration) {
+    assert!(
+        closed_within(stream, CLOSURE_DEADLINE).await,
+        "the stream should close at its deadline"
+    );
+    assert!(
+        started.elapsed() >= deadline,
+        "the stream should stay open before its deadline"
+    );
 }
 
 #[tokio::test]
 async fn acceptor_closes_connections_over_the_max_conn_limit() {
-    let quick_close = TCP_RESOLVE_UFRAG_MAX / 4;
-    let (addr, _transport) = tcp_transport(Some(1));
+    let quick_close = Duration::from_millis(250);
+    let (addr, _transport) = tcp_transport(Some(1), UNREACHED_DEADLINES);
     let held = TcpStream::connect(addr)
         .await
         .expect("should be able to create test stream");
@@ -226,7 +219,7 @@ async fn acceptor_closes_connections_over_the_max_conn_limit() {
             break;
         }
         assert!(
-            started.elapsed() < TCP_RESOLVE_UFRAG_MAX,
+            started.elapsed() < CLOSURE_DEADLINE,
             "closing a stream should free its slot"
         );
     }
@@ -339,7 +332,7 @@ async fn connect_client_over_tcp(
 
 #[tokio::test]
 async fn client_connects_over_tcp() {
-    let (server_addr, transport) = tcp_transport(None);
+    let (server_addr, transport) = tcp_transport(None, RtcTcpDeadlines::default());
     let (_session_key, _stream, client, client_addr) =
         connect_client_over_tcp(server_addr, &transport).await;
     assert!(!client.nominated_routes.is_empty());
@@ -349,16 +342,32 @@ async fn client_connects_over_tcp() {
 }
 
 #[tokio::test]
+async fn acceptor_closes_authenticated_connection_when_peer_goes_silent() {
+    // The deadline also guards each handshake read, so it must outlast server replies.
+    let deadlines = RtcTcpDeadlines {
+        stall_peer: Duration::from_secs(2),
+        ..UNREACHED_DEADLINES
+    };
+    let (server_addr, transport) = tcp_transport(None, deadlines);
+    let (_session_key, mut stream, _client, _client_addr) =
+        connect_client_over_tcp(server_addr, &transport).await;
+    let started = Instant::now();
+    // The acceptor reads and skips a null frame, so its stall timer restarts after `started`.
+    let null_frame = TcpFrame::try_new(Vec::new()).expect("an empty payload fits in a frame");
+    write_tcp_frame(&mut stream, null_frame).await;
+    assert_closed_at_deadline(&mut stream, started, deadlines.stall_peer).await;
+}
+
+#[tokio::test]
 async fn acceptor_closes_authenticated_connection_when_session_is_closed() {
-    let (server_addr, transport) = tcp_transport(None);
-    let (session_key, _stream, _client, client_addr) =
+    let (server_addr, transport) = tcp_transport(None, UNREACHED_DEADLINES);
+    let (session_key, mut stream, _client, _client_addr) =
         connect_client_over_tcp(server_addr, &transport).await;
     transport
         .teardown([TransportTeardown::close_session(session_key)])
         .await;
-    let reason = closure_reason(client_addr).await;
     assert!(
-        matches!(reason, TcpFailure::OutboxClosed),
-        "closed for another reason: {reason:?}"
+        closed_within(&mut stream, CLOSURE_DEADLINE).await,
+        "closing the session should close its stream"
     );
 }

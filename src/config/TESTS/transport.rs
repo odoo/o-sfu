@@ -11,7 +11,7 @@ use super::{
     Bitrate, Env, RoomMediaLimits, RoomWorkerPolicy, RtcPortRange, RtcUdpIoBackend,
     TransportConfig, VideoAdaptationTuning, VideoBitrateLimits, default_rtc_media_worker_count,
 };
-use crate::config::RtcTcpConfig;
+use crate::config::{RtcTcpConfig, RtcTcpDeadlines};
 
 fn load_transport_config(get_var: impl Fn(&str) -> Option<String>) -> Result<TransportConfig> {
     let env = Env::new(get_var, |_| {
@@ -469,6 +469,7 @@ fn load_transport_config_resolves_tcp_settings() -> Result<()> {
                 bind_addr: "0.0.0.0:4242".parse()?,
                 announced_addr: "192.168.172.1:443".parse()?,
                 max_conn: 1111,
+                deadlines: RtcTcpDeadlines::default(),
             }),
         ),
         (
@@ -480,6 +481,7 @@ fn load_transport_config_resolves_tcp_settings() -> Result<()> {
                 bind_addr: "0.0.0.0:4242".parse()?,
                 announced_addr: "203.0.113.10:4242".parse()?,
                 max_conn: 1024,
+                deadlines: RtcTcpDeadlines::default(),
             }),
         ),
     ];

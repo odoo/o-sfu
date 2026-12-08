@@ -5,6 +5,8 @@ use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
 #[cfg(test)]
 use str0m::media::MediaKind;
 
+#[cfg(feature = "internal-benchmarks")]
+pub(crate) use self::turn::BenchmarkTurnInput;
 #[cfg(test)]
 use super::super::{commands::ParsedSessionAnswer, negotiation::QueuedChange};
 use super::{
@@ -14,6 +16,87 @@ use super::{
 #[cfg(test)]
 use crate::{AppliedSessionAnswer, SourceSyncPolicy, TransportMediaId, TransportSourceKey};
 use crate::{SessionOffer, TransportAdapterError, TransportSessionKey};
+
+/// Benchmark entry points into one packet-loop turn.
+#[cfg(feature = "internal-benchmarks")]
+mod turn {
+    use std::{
+        mem::take,
+        sync::{Arc, Mutex},
+        time::Instant,
+    };
+
+    use tokio::sync::mpsc;
+
+    use super::super::{
+        super::{
+            packet_loop::forwarded_packet::ForwardedPacket,
+            recovery::PendingKeyframeRequest,
+            state::{PacketLoopState, RtcSnapshotState, bitrate::BitrateRegistry},
+        },
+        PacketLoopConfig,
+        loop_driver::PacketLoopTurn,
+        session_drain::Str0mCalls,
+    };
+    use crate::TransportSessionKey;
+
+    /// Synthetic ingress and feedback that one benchmark turn stages.
+    pub(crate) struct BenchmarkTurnInput {
+        pub packets: Vec<ForwardedPacket>,
+        pub keyframe_requests: Vec<(TransportSessionKey, PendingKeyframeRequest)>,
+        pub now: Instant,
+    }
+
+    impl<C: Str0mCalls> PacketLoopTurn<C> {
+        /// Stages `input` and runs the production turn phases, as
+        /// [`PacketLoopTurn::pump`] does after socket ingress.
+        ///
+        /// Scenario benchmarks drive the real phase order instead of
+        /// reimplementing it. Staged packets and keyframe requests stand in for
+        /// the ingress and consumer feedback a socket-free fixture cannot
+        /// produce. They enter the batch that the relay mailbox and
+        /// ready-session drain feed.
+        pub fn pump_for_benchmark(
+            &mut self,
+            state: &mut PacketLoopState,
+            bitrate_registry: &Arc<Mutex<BitrateRegistry>>,
+            snapshot_state: &Arc<Mutex<RtcSnapshotState>>,
+            config: &PacketLoopConfig,
+            relay_rx: &mut mpsc::Receiver<ForwardedPacket>,
+            input: BenchmarkTurnInput,
+        ) {
+            self.buffers.clear();
+            self.buffers.pending_packets.extend(input.packets);
+            self.buffers
+                .pending_keyframe_requests
+                .extend(input.keyframe_requests);
+            let _ = self.pump_core(
+                state,
+                bitrate_registry,
+                snapshot_state,
+                config,
+                relay_rx,
+                input.now,
+            );
+        }
+
+        /// Returns the packets the last benchmark turn staged and observed, for
+        /// the fixture to recycle into its packet slots.
+        pub fn take_packets_for_benchmark(&mut self) -> Vec<ForwardedPacket> {
+            take(&mut self.buffers.pending_packets)
+        }
+
+        /// Reports and clears the forwarding destinations planned since the last
+        /// read.
+        ///
+        /// Scenario benchmarks use the count against dead-code elimination. A
+        /// turn plans and flushes one packet at a time and clears the plan in
+        /// between, so the forwarder accumulates the count during the turn.
+        pub fn take_planned_forwards_for_benchmark(&mut self) -> usize {
+            self.forwarder.take_planned_forwards_for_benchmark()
+        }
+    }
+}
 
 impl RtcWorker {
     pub async fn create_initial_session_offer(

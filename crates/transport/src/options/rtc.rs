@@ -1,4 +1,4 @@
-use std::{fmt, net::SocketAddr};
+use std::{fmt, net::SocketAddr, time::Duration};
 
 use crate::Bitrate;
 
@@ -58,6 +58,36 @@ pub struct RtcTcpConfig {
     /// Maximum concurrent TCP connections. Listener closes excess connections
     /// on accept.
     pub max_conn: usize,
+    /// Deadlines the listener applies to each accepted connection.
+    pub deadlines: RtcTcpDeadlines,
+}
+
+/// Deadlines after which the RTC TCP acceptor closes a stream.
+///
+/// `resolve_ufrag` and `auth` both run from the accept. Keep `resolve_ufrag`
+/// shorter, or which of the two closes a peer that never sent a ufrag is a race.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtcTcpDeadlines {
+    /// Wait for a STUN binding request naming a known ICE ufrag.
+    pub resolve_ufrag: Duration,
+    /// Wait for the first frame the worker sends back, which answers a binding
+    /// request signed with the session's ICE password.
+    pub auth: Duration,
+    /// Longest silence between two reads from the peer.
+    pub stall_peer: Duration,
+}
+
+impl Default for RtcTcpDeadlines {
+    fn default() -> Self {
+        Self {
+            resolve_ufrag: Duration::from_millis(2500),
+            auth: Duration::from_secs(15),
+            // An ICE-lite server only answers consent freshness checks. RFC 7675
+            // has peers send them every 4 to 6 seconds and expires consent after
+            // 30 seconds. 35 seconds avoids false positives.
+            stall_peer: Duration::from_secs(35),
+        }
+    }
 }
 
 /// Inclusive UDP port range assigned across RTC workers.

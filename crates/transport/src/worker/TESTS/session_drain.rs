@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     io,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -33,6 +34,7 @@ use o_sfu_telemetry::metrics::RuntimeMetrics;
 
 use super::{
     super::{
+        TESTS::ImmediateTimeouts,
         buffers::PacketLoopBuffers,
         session_drain_peer::{
             TestDatagram, capture_compound_nack, connect_rtc_pair, deliver_rtp, drain_mutation,
@@ -71,57 +73,68 @@ const MISSING_PACKETS_PER_STREAM: u16 = 100;
 /// or 105 ms before it has an RTT sample (str0m 0.25 `NackRegister`).
 const NACK_INTERVAL: Duration = Duration::from_millis(105);
 
-fn forces_failure(
-    context: &SessionDrainContext<'_>,
-    session_key: &TransportSessionKey,
+/// Fails the str0m call of `stage` for one session.
+///
+/// A poll fails once the session has polled a transmit, so the drain must roll
+/// back staged output. A timeout input fails on the session's first timeout,
+/// which the seam makes due.
+struct FailDrain {
+    session_key: TransportSessionKey,
     stage: RtcDrainFailureStage,
-) -> bool {
-    context
-        .forced_failure
-        .as_ref()
-        .is_some_and(|(key, forced_stage)| key == session_key && *forced_stage == stage)
+    polled_transmit: Cell<bool>,
 }
 
-pub(super) fn substitute_poll_result(
-    output: Result<Output, RtcError>,
-    context: &SessionDrainContext<'_>,
-    session_key: &TransportSessionKey,
-    polled_transmit: bool,
-) -> Result<Output, RtcError> {
-    if polled_transmit && forces_failure(context, session_key, RtcDrainFailureStage::PollOutput) {
-        Err(RtcError::Io(io::Error::other("forced poll failure")))
-    } else {
-        output
+impl FailDrain {
+    fn new(session_key: TransportSessionKey, stage: RtcDrainFailureStage) -> Self {
+        Self {
+            session_key,
+            stage,
+            polled_transmit: Cell::new(false),
+        }
+    }
+
+    fn fails(&self, session_key: &TransportSessionKey, stage: RtcDrainFailureStage) -> bool {
+        *session_key == self.session_key && self.stage == stage
     }
 }
 
-pub(super) fn forced_timeout_at(
-    context: &SessionDrainContext<'_>,
-    session_key: &TransportSessionKey,
-    now: Instant,
-    timeout_at: Instant,
-) -> Instant {
-    if context.force_immediate_timeout
-        || forces_failure(context, session_key, RtcDrainFailureStage::TimeoutInput)
-    {
-        now
-    } else {
-        timeout_at
+impl Str0mCalls for FailDrain {
+    fn poll_output(
+        &self,
+        session_key: &TransportSessionKey,
+        rtc: &mut Rtc,
+        now: Instant,
+    ) -> Result<Output, RtcError> {
+        let output = rtc.poll_output();
+        if self.fails(session_key, RtcDrainFailureStage::PollOutput) {
+            if self.polled_transmit.get() {
+                return Err(RtcError::Io(io::Error::other("forced poll failure")));
+            }
+            self.polled_transmit
+                .set(matches!(output, Ok(Output::Transmit(_))));
+        }
+        match output {
+            Ok(Output::Timeout(_))
+                if self.fails(session_key, RtcDrainFailureStage::TimeoutInput) =>
+            {
+                Ok(Output::Timeout(now))
+            }
+            output => output,
+        }
     }
-}
 
-pub(super) fn handle_timeout_input(
-    session_state: &mut RtcSessionState,
-    context: &SessionDrainContext<'_>,
-    session_key: &TransportSessionKey,
-    now: Instant,
-) -> Result<(), RtcError> {
-    let result = session_state.rtc.handle_input(Input::Timeout(now));
-    if forces_failure(context, session_key, RtcDrainFailureStage::TimeoutInput) {
-        Err(RtcError::Io(io::Error::other(
-            "forced timeout input failure",
-        )))
-    } else {
+    fn handle_timeout(
+        &self,
+        session_key: &TransportSessionKey,
+        rtc: &mut Rtc,
+        now: Instant,
+    ) -> Result<(), RtcError> {
+        let result = rtc.handle_input(Input::Timeout(now));
+        if self.fails(session_key, RtcDrainFailureStage::TimeoutInput) {
+            return Err(RtcError::Io(io::Error::other(
+                "forced timeout input failure",
+            )));
+        }
         result
     }
 }
@@ -446,6 +459,7 @@ impl LocalWriteDrainFixture {
             &metrics,
             &worker_metrics,
             &source_policy_signal,
+            &DirectStr0m,
         );
         let mut buffers = PacketLoopBuffers::new();
         assert!(!drain_ready_sessions(
@@ -812,6 +826,7 @@ impl NackDrainFixture {
             &self.metrics,
             &self.worker_metrics,
             &self.source_policy_signal,
+            &DirectStr0m,
         );
         context.output_limits = output_limits;
         drain_ready_sessions(&mut self.state, &context, &mut self.buffers, now)
@@ -1227,14 +1242,15 @@ fn assert_terminal_drain_failure(stage: RtcDrainFailureStage) -> Result<(), &'st
             .ok_or("session should exist before its TCP stream attaches")?
             .attach_tcp_outbox(SocketAddr::from(([127, 0, 0, 1], port)), outbox_tx);
     }
-    let mut context = SessionDrainContext::new(
+    let fail_drain = FailDrain::new(fixture.offender.clone(), stage);
+    let context = SessionDrainContext::new(
         &fixture.snapshot_state,
         &fixture.bitrate_registry,
         &fixture.metrics,
         &fixture.worker_metrics,
         &fixture.source_policy_signal,
+        &fail_drain,
     );
-    context.forced_failure = Some((fixture.offender.clone(), stage));
     let changed = drain_ready_sessions(&mut fixture.state, &context, &mut fixture.buffers, nack_at);
     assert!(changed);
     assert!(!fixture.state.users.contains_key(&fixture.offender));
@@ -1359,14 +1375,14 @@ fn repeated_immediate_timeouts_yield_after_a_bounded_drain() -> Result<(), &'sta
     let mut fixture = NackDrainFixture::new(1, 1)?;
     fixture.state.mark_session_dirty(&fixture.offender);
     fixture.state.mark_session_dirty(&fixture.sibling);
-    let mut context = SessionDrainContext::new(
+    let context = SessionDrainContext::new(
         &fixture.snapshot_state,
         &fixture.bitrate_registry,
         &fixture.metrics,
         &fixture.worker_metrics,
         &fixture.source_policy_signal,
+        &ImmediateTimeouts,
     );
-    context.force_immediate_timeout = true;
     assert!(!drain_ready_sessions(
         &mut fixture.state,
         &context,

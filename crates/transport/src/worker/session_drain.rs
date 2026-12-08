@@ -17,7 +17,7 @@ use std::{
 use o_sfu_telemetry::metrics::{
     RtcDrainFailureStage, RtcOutputBudgetLimit, RuntimeMetrics, WorkerMetrics,
 };
-use str0m::{Event, Input, Output, RtcError};
+use str0m::{Event, Input, Output, Rtc, RtcError};
 use tracing::{trace, warn};
 
 use super::{
@@ -89,21 +89,53 @@ enum SessionDrainOutcome {
     Failed(TransportSessionKey, RtcDrainFailureStage, RtcError),
 }
 
+/// The str0m calls of a session drain.
+///
+/// The default methods call str0m directly, which the zero-sized [`DirectStr0m`]
+/// keeps for production drains. Test overrides use the session key and drain
+/// clock to inject failures and immediate timeouts.
+pub trait Str0mCalls {
+    /// Polls the next output of `rtc`.
+    #[inline]
+    fn poll_output(
+        &self,
+        _session_key: &TransportSessionKey,
+        rtc: &mut Rtc,
+        _now: Instant,
+    ) -> Result<Output, RtcError> {
+        rtc.poll_output()
+    }
+
+    /// Feeds the due timeout `now` to `rtc`.
+    #[inline]
+    fn handle_timeout(
+        &self,
+        _session_key: &TransportSessionKey,
+        rtc: &mut Rtc,
+        now: Instant,
+    ) -> Result<(), RtcError> {
+        rtc.handle_input(Input::Timeout(now))
+    }
+}
+
+/// Calls str0m directly.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DirectStr0m;
+
+impl Str0mCalls for DirectStr0m {}
+
 /// Worker services needed to observe output or tear down an exhausted session.
-pub struct SessionDrainContext<'a> {
+pub struct SessionDrainContext<'a, C> {
     snapshot_state: &'a Arc<Mutex<RtcSnapshotState>>,
     bitrate_registry: &'a Arc<Mutex<BitrateRegistry>>,
     metrics: &'a RuntimeMetrics,
     worker_metrics: &'a WorkerMetrics,
     source_policy_signal: &'a SourcePolicySignal,
+    str0m: &'a C,
     output_limits: SessionOutputLimits,
-    #[cfg(test)]
-    forced_failure: Option<(TransportSessionKey, RtcDrainFailureStage)>,
-    #[cfg(test)]
-    pub(crate) force_immediate_timeout: bool,
 }
 
-impl<'a> SessionDrainContext<'a> {
+impl<'a, C> SessionDrainContext<'a, C> {
     #[must_use]
     pub const fn new(
         snapshot_state: &'a Arc<Mutex<RtcSnapshotState>>,
@@ -111,6 +143,7 @@ impl<'a> SessionDrainContext<'a> {
         metrics: &'a RuntimeMetrics,
         worker_metrics: &'a WorkerMetrics,
         source_policy_signal: &'a SourcePolicySignal,
+        str0m: &'a C,
     ) -> Self {
         Self {
             snapshot_state,
@@ -118,20 +151,17 @@ impl<'a> SessionDrainContext<'a> {
             metrics,
             worker_metrics,
             source_policy_signal,
+            str0m,
             output_limits: SESSION_OUTPUT_LIMITS,
-            #[cfg(test)]
-            forced_failure: None,
-            #[cfg(test)]
-            force_immediate_timeout: false,
         }
     }
 }
 
 /// Drains each session selected by a dirty mark or due deadline once.
 #[must_use]
-pub fn drain_ready_sessions(
+pub fn drain_ready_sessions<C: Str0mCalls>(
     state: &mut PacketLoopState,
-    context: &SessionDrainContext<'_>,
+    context: &SessionDrainContext<'_, C>,
     buffers: &mut PacketLoopBuffers,
     now: Instant,
 ) -> bool {
@@ -231,33 +261,25 @@ pub fn drain_ready_sessions(
     clippy::too_many_lines,
     reason = "Moving Event by value into a helper raised Callgrind instructions by 3.1% in the former session_drain_128 BWE workload"
 )]
-fn drain_single_session(
+fn drain_single_session<C: Str0mCalls>(
     session_handle: SessionHandle,
     session_key: &TransportSessionKey,
     session_state: &mut RtcSessionState,
     demux: &mut RemoteAddrDemux,
-    context: &SessionDrainContext<'_>,
+    context: &SessionDrainContext<'_, C>,
     buffers: &mut PacketLoopBuffers,
     now: Instant,
 ) -> SessionDrainOutcome {
     let defer_rtx_expiry = begin_rtx_cache_expiry(session_state, now);
     let mut output_budget = SessionOutputBudget::new(context.output_limits);
     let mut immediate_timeouts = 0;
-    #[cfg(test)]
-    let mut polled_transmit = false;
     loop {
         // The output budget bounds emitted datagrams. str0m may scan a
         // potentially long resend deque before yielding one. Accept that
         // upstream constraint until runtime evidence shows a material stall.
-        #[cfg(test)]
-        let output = tests::substitute_poll_result(
-            session_state.rtc.poll_output(),
-            context,
-            session_key,
-            polled_transmit,
-        );
-        #[cfg(not(test))]
-        let output = session_state.rtc.poll_output();
+        let output = context
+            .str0m
+            .poll_output(session_key, &mut session_state.rtc, now);
         match output {
             Ok(Output::Transmit(transmit)) => {
                 if let Err(limit) = output_budget.try_charge(transmit.contents.len()) {
@@ -278,10 +300,6 @@ fn drain_single_session(
                 }
                 session_state.note_repairable_transmit(&transmit.contents, now);
                 buffers.pending_transmits.push(transmit);
-                #[cfg(test)]
-                {
-                    polled_transmit = true;
-                }
             }
             Ok(Output::Event(Event::RtpPacket(packet))) => {
                 let (mid, binding) = {
@@ -368,8 +386,7 @@ fn drain_single_session(
                     timeout_at,
                     &mut immediate_timeouts,
                     defer_rtx_expiry,
-                    #[cfg(test)]
-                    context,
+                    context.str0m,
                 ) {
                     return outcome;
                 }
@@ -394,10 +411,8 @@ fn advance_output_timeout(
     timeout_at: Instant,
     immediate_timeouts: &mut usize,
     defer_rtx_expiry: bool,
-    #[cfg(test)] context: &SessionDrainContext<'_>,
+    str0m: &impl Str0mCalls,
 ) -> Option<SessionDrainOutcome> {
-    #[cfg(test)]
-    let timeout_at = tests::forced_timeout_at(context, session_key, now, timeout_at);
     // A future timeout can leave paced resend references inside str0m.
     // Rotating now lets them miss after the original packet's finite buffering time.
     // https://www.rfc-editor.org/rfc/rfc4588.html#section-3
@@ -411,11 +426,7 @@ fn advance_output_timeout(
     if *immediate_timeouts == SESSION_DRAIN_MAX_IMMEDIATE_TIMEOUTS {
         return Some(SessionDrainOutcome::Drained(Some(now)));
     }
-    #[cfg(test)]
-    let input_result = tests::handle_timeout_input(session_state, context, session_key, now);
-    #[cfg(not(test))]
-    let input_result = session_state.rtc.handle_input(Input::Timeout(now));
-    if let Err(error) = input_result {
+    if let Err(error) = str0m.handle_timeout(session_key, &mut session_state.rtc, now) {
         return Some(SessionDrainOutcome::Failed(
             session_key.clone(),
             RtcDrainFailureStage::TimeoutInput,

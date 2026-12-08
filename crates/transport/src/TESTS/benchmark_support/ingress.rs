@@ -10,20 +10,19 @@ use str0m::{
     ice::{StunMessage, TransId},
     net::Protocol,
 };
+use tokio::sync::mpsc;
 
 use super::super::{
     bootstrap,
     packet_loop::{
-        IngressPacket, ingress_routing::route_pkt_to_session_at, routing_miss::DemuxRecoveryState,
-        udp::UdpIngressBenchHarness,
+        IngressPacket, RtcIngress, ingress_routing::route_pkt_to_session_at,
+        routing_miss::DemuxRecoveryState, udp::receive_buffer,
     },
     state::{PacketLoopState, demux::RemoteTransportAddr},
     test_support::{
         sample_rtp_packet_with_len, serialize_stun_message, test_transport_session_key,
     },
-    worker::{
-        buffers::RECEIVE_BUFFER_LEN, loop_driver::route_queued_ingress_datagrams_for_benchmark,
-    },
+    worker::buffers::RECEIVE_BUFFER_LEN,
 };
 use crate::Bitrate;
 
@@ -54,9 +53,12 @@ pub struct IngressRoutingBenchFixture {
     datagram: IngressPacket,
 }
 
+/// Completed-datagram queue fed the way the UDP receive task feeds it.
 pub struct IngressBurstBenchFixture {
     routing: IngressRoutingBenchFixture,
-    ingress: UdpIngressBenchHarness,
+    packet_tx: mpsc::Sender<IngressPacket>,
+    ingress: RtcIngress,
+    recycle_rx: mpsc::Receiver<Vec<u8>>,
 }
 
 impl IngressRoutingBenchFixture {
@@ -173,29 +175,23 @@ impl IngressBurstBenchFixture {
         let mut routed = 0;
         for _ in 0..(INGRESS_COMPLETED_BURST_DATAGRAMS / INGRESS_COMPLETED_QUEUE_BURST) {
             let enqueued = self.enqueue_burst();
-            routed += route_queued_ingress_datagrams_for_benchmark(
-                &mut self.routing.state,
-                &mut self.routing.demux,
-                &self.routing.worker_metrics,
-                self.ingress.ingress_mut(),
-                enqueued,
-            );
+            routed += self.route_queued(enqueued);
         }
         routed + usize::from(self.routing.state.has_dirty_sessions())
     }
 
     fn from_routing_fixture(fixture: IngressRoutingBenchFixture) -> Self {
-        let mut ingress = UdpIngressBenchHarness::new();
+        let (ingress, packet_tx, recycle_rx) = RtcIngress::new();
         // A running receive task reuses buffers the packet loop recycled. Fill
         // the pool so its one-time allocation stays out of the measured bursts.
         for _ in 0..INGRESS_COMPLETED_QUEUE_BURST {
-            ingress
-                .ingress_mut()
-                .recycle(Vec::with_capacity(RECEIVE_BUFFER_LEN));
+            ingress.recycle(Vec::with_capacity(RECEIVE_BUFFER_LEN));
         }
         Self {
             routing: fixture,
+            packet_tx,
             ingress,
+            recycle_rx,
         }
     }
 
@@ -203,16 +199,40 @@ impl IngressBurstBenchFixture {
         let mut enqueued = 0;
         for _ in 0..INGRESS_COMPLETED_QUEUE_BURST {
             let datagram = &self.routing.datagram;
-            if self.ingress.enqueue_completed_datagram(
-                datagram.source_addr,
-                datagram.candidate_addr,
-                datagram.received_at,
-                &datagram.packet,
-            ) {
+            let mut packet = receive_buffer(&mut self.recycle_rx);
+            packet.extend_from_slice(&datagram.packet);
+            let completed = IngressPacket {
+                source_addr: datagram.source_addr,
+                candidate_addr: datagram.candidate_addr,
+                received_at: datagram.received_at,
+                packet,
+                protocol: Protocol::Udp,
+            };
+            if self.packet_tx.try_send(completed).is_ok() {
                 enqueued += 1;
             }
         }
         enqueued
+    }
+
+    /// Routes up to `max_datagrams` queued datagrams as the packet loop applies
+    /// ingress input, recycling each buffer.
+    fn route_queued(&mut self, max_datagrams: usize) -> usize {
+        let mut routed = 0;
+        while routed < max_datagrams {
+            let Some(datagram) = self.ingress.try_recv() else {
+                break;
+            };
+            route_pkt_to_session_at(
+                &mut self.routing.state,
+                &mut self.routing.demux,
+                &self.routing.worker_metrics,
+                &datagram,
+            );
+            self.ingress.recycle(datagram.packet);
+            routed += 1;
+        }
+        routed
     }
 }
 

@@ -24,8 +24,8 @@ use super::{
     fixtures::*,
 };
 use crate::{
-    AppliedSessionAnswer, AudioCodecPreference, RtcTcpConfig, SessionUploadSlot, SourceSyncPolicy,
-    TransportMediaId, VideoCodecPreference,
+    AppliedSessionAnswer, AudioCodecPreference, RtcTcpConfig, RtcTcpDeadlines, SessionUploadSlot,
+    SourceSyncPolicy, TransportMediaId, VideoCodecPreference,
 };
 
 const CHROME_OFFER_AUDIO_ONLY: &str = include_str!("testdata/chrome_offer_audio_only.sdp");
@@ -2275,6 +2275,7 @@ async fn rtc_initial_session_offer_advertises_passive_tcp_candidate() {
         bind_addr: addr,
         announced_addr: addr,
         max_conn: 1024,
+        deadlines: RtcTcpDeadlines::default(),
     };
     let candidates = offer_candidates(Some(tcp_config)).await;
     assert!(candidates.iter().any(|c| {
