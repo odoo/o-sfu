@@ -31,7 +31,7 @@ use std::{
 
 use itertools::Itertools;
 use o_sfu_router::rtp::MediaStream;
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::media::{KeyframeRequestKind, Mid, Pt, Rid};
 use tracing::debug;
 
@@ -521,7 +521,7 @@ impl RouteTable {
     /// Retries cross-worker route control that found a full queue.
     ///
     /// Relay targets that report a closed queue are removed.
-    pub(in super::super) fn flush_remote_control(&mut self, rtc_metrics: &RtcMetricsRecorder) {
+    pub(in super::super) fn flush_remote_control(&mut self, worker_metrics: &WorkerMetrics) {
         self.remote.flush();
         if self.relay_activity.is_empty() {
             return;
@@ -531,7 +531,7 @@ impl RouteTable {
         self.relay_activity.retain(|&(source_id, target_id)| {
             match sources
                 .get(&source_id)
-                .and_then(|source| source.send_relay_activity(target_id, rtc_metrics))
+                .and_then(|source| source.send_relay_activity(target_id, worker_metrics))
             {
                 Some(RemoteControlSendOutcome::Full) => true,
                 Some(RemoteControlSendOutcome::Closed) => {

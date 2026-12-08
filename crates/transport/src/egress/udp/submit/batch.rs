@@ -5,7 +5,6 @@ use std::{
     io::{self, IoSlice},
 };
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
 use rustix::{
     io::Errno,
     net::{MMsgHdr, SendAncillaryBuffer, SendFlags, addr::SocketAddrArg, sendmmsg},
@@ -13,7 +12,8 @@ use rustix::{
 use str0m::net::Transmit;
 use tokio::{io::Interest, net::UdpSocket, task::coop::consume_budget};
 
-use super::{report_udp_send_failure, validate_length};
+use super::validate_length;
+use crate::packet_loop::io_failures::UdpFailureReporter;
 
 const BATCH_SIZE: usize = 32;
 
@@ -33,7 +33,7 @@ enum Progress {
 /// Returns the retired prefix, leaving a suffix only when `sendmmsg` is absent.
 pub(super) async fn submit(
     socket: &UdpSocket,
-    metrics: &RtcMetricsRecorder,
+    failures: &mut UdpFailureReporter,
     transmits: &[Transmit],
 ) -> usize {
     let mut retired = 0;
@@ -45,13 +45,13 @@ pub(super) async fn submit(
         // allowing up to BATCH_SIZE times more datagrams between budget yields
         // than individual sends.
         consume_budget().await;
-        match complete(metrics, batch, send(socket, batch)) {
+        match complete(failures, batch, send(socket, batch)) {
             Progress::Retired(count) => retired += count,
             Progress::Retry => {}
             Progress::WaitWritable => {
                 if let Err(error) = socket.writable().await {
                     if let Some(first) = batch.first() {
-                        report_udp_send_failure(metrics, first.destination, &error);
+                        failures.send(first.destination, &error);
                     }
                     retired += 1;
                 }
@@ -97,7 +97,7 @@ fn send(socket: &UdpSocket, transmits: &[Transmit]) -> io::Result<Completion> {
 }
 
 fn complete(
-    metrics: &RtcMetricsRecorder,
+    failures: &mut UdpFailureReporter,
     transmits: &[Transmit],
     result: io::Result<Completion>,
 ) -> Progress {
@@ -111,7 +111,7 @@ fn complete(
                 .take(completion.accepted)
             {
                 if let Err(error) = validate_length(sent, transmit.contents.len()) {
-                    report_udp_send_failure(metrics, transmit.destination, &error);
+                    failures.send(transmit.destination, &error);
                 }
             }
             return Progress::Retired(completion.accepted);
@@ -131,7 +131,7 @@ fn complete(
         return Progress::Unsupported;
     }
     if let Some(first) = transmits.first() {
-        report_udp_send_failure(metrics, first.destination, &error);
+        failures.send(first.destination, &error);
     }
     Progress::Retired(1)
 }

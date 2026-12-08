@@ -54,7 +54,7 @@ pub(crate) fn worker_close_session(
                 Some(TransportSessionHealth::Disconnected)
             }
         };
-        metrics.record_transport_health_transition(
+        metrics.transport().record_health_transition(
             previous.map(transport_health_state),
             next.map(transport_health_state),
         );
@@ -63,10 +63,11 @@ pub(crate) fn worker_close_session(
         bitrate.remove_session(session_key);
     }
     if let Some(removed_session) = removed_session {
-        metrics.record_transport_user_lifetime(
-            Instant::now().saturating_duration_since(removed_session.started_at),
-        );
-        metrics.add_active_transport_users(-1);
+        metrics
+            .transport()
+            .user_lifetime
+            .observe(Instant::now().saturating_duration_since(removed_session.started_at));
+        metrics.transport().active_users.add(-1);
     }
 }
 

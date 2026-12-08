@@ -65,7 +65,9 @@ impl Room {
         };
         if let ConnectionCloseCommit::Current { evictions, .. } = &commit {
             self.metrics
-                .record_subscription_intent_evictions(*evictions);
+                .room()
+                .subscription_intent_evictions
+                .add(*evictions);
         }
         let (removed_current_user, media_worker_id) = match &commit {
             ConnectionCloseCommit::Current {
@@ -159,7 +161,9 @@ impl Room {
     pub(super) async fn disconnect_users(&self, user_ids: &[UserId]) -> usize {
         let commit = self.state.write().await.apply_disconnect_users(user_ids);
         self.metrics
-            .record_subscription_intent_evictions(commit.evictions);
+            .room()
+            .subscription_intent_evictions
+            .add(commit.evictions);
         let sessions = commit
             .session_teardowns
             .iter()

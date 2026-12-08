@@ -12,8 +12,8 @@ use std::{fmt::Write as _, net::SocketAddr, sync::Arc};
 use o_sfu_rfc::{tcp_framing::TcpFrame, webrtc::sdp};
 use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
 use o_sfu_telemetry::metrics::{
-    RtcMetricsRecorder, RtcRemoteControlDropKind, RtcRemotePacketGateConvergence,
-    RtcWorkerObservationKind,
+    RtcRemoteControlDropKind, RtcRemotePacketGateConvergence, RtcWorkerObservationKind,
+    WorkerMetrics,
 };
 use str0m::{
     change::{SdpAnswer, SdpOffer},
@@ -62,7 +62,7 @@ pub struct RelayTarget {
 pub struct RemoteSourceControl {
     tx: mpsc::Sender<RtcWorkerCommand>,
     target: RelayTarget,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,12 +77,12 @@ impl RemoteSourceControl {
     pub(super) fn new(
         tx: mpsc::Sender<RtcWorkerCommand>,
         target: RelayTarget,
-        rtc_metrics: Arc<RtcMetricsRecorder>,
+        worker_metrics: Arc<WorkerMetrics>,
     ) -> Self {
         Self {
             tx,
             target,
-            rtc_metrics,
+            worker_metrics,
         }
     }
 
@@ -155,13 +155,13 @@ impl RemoteSourceControl {
     }
 
     pub(super) fn record_pkt_gate_retry(&self) {
-        self.rtc_metrics
-            .record_rtc_remote_packet_gate_convergence(RtcRemotePacketGateConvergence::Retry);
+        self.worker_metrics.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Retry]
+            .increment();
     }
 
     pub(super) fn record_pkt_gate_flushed(&self) {
-        self.rtc_metrics
-            .record_rtc_remote_packet_gate_convergence(RtcRemotePacketGateConvergence::Flushed);
+        self.worker_metrics.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Flushed]
+            .increment();
     }
 
     #[inline]
@@ -170,7 +170,7 @@ impl RemoteSourceControl {
         request: RouteControlRequest,
         drop_kind: RtcRemoteControlDropKind,
     ) -> RemoteControlSendOutcome {
-        send_route_control(&self.tx, request, &self.rtc_metrics, drop_kind)
+        send_route_control(&self.tx, request, &self.worker_metrics, drop_kind)
     }
 }
 
@@ -180,17 +180,17 @@ impl RemoteSourceControl {
 pub(super) fn send_route_control(
     tx: &mpsc::Sender<RtcWorkerCommand>,
     request: RouteControlRequest,
-    rtc_metrics: &RtcMetricsRecorder,
+    worker_metrics: &WorkerMetrics,
     drop_kind: RtcRemoteControlDropKind,
 ) -> RemoteControlSendOutcome {
     match tx.try_send(RtcWorkerCommand::RouteControl(request)) {
         Ok(()) => RemoteControlSendOutcome::Forwarded,
         Err(mpsc::error::TrySendError::Full(_)) => {
-            rtc_metrics.record_rtc_remote_control_drop(drop_kind);
+            worker_metrics.remote_control_drops[drop_kind].increment();
             RemoteControlSendOutcome::Full
         }
         Err(mpsc::error::TrySendError::Closed(_)) => {
-            rtc_metrics.record_rtc_remote_control_drop(drop_kind);
+            worker_metrics.remote_control_drops[drop_kind].increment();
             RemoteControlSendOutcome::Closed
         }
     }

@@ -12,7 +12,7 @@ use axum::{
 };
 
 use super::contract::route;
-use crate::runtime::metrics::{HttpRoute, RuntimeMetrics};
+use crate::runtime::{metrics::RuntimeMetrics, telemetry::metrics::HttpRoute};
 
 pub(super) async fn track_request(
     State(metrics): State<Arc<RuntimeMetrics>>,
@@ -28,6 +28,6 @@ pub(super) async fn track_request(
         route::METRICS => HttpRoute::Metrics,
         _ => return next.run(request).await,
     };
-    let _guard = metrics.track_http_request(route);
+    let _guard = metrics.http().track_request(route);
     next.run(request).await
 }

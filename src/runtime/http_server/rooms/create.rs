@@ -22,7 +22,7 @@ use crate::runtime::{
     auth::{self, HttpRoomClaims, derive_key_from_seed},
     request_origin::RequestOrigin,
     room::{RoomConfig, RoomManager},
-    telemetry,
+    telemetry::{self, metrics::HttpRoomResponseStatus},
 };
 
 pub(super) fn route() -> MethodRouter<RuntimeState> {
@@ -92,7 +92,7 @@ async fn create(State(services): State<Services>, request: VerifiedRoomRequest) 
             .await;
         match serve_result {
             Ok(room) => {
-                services.metrics.record_http_room_success();
+                services.metrics.http().room_responses[HttpRoomResponseStatus::Success].increment();
                 (
                     StatusCode::OK,
                     axum::Json(RoomResponse {
@@ -103,7 +103,8 @@ async fn create(State(services): State<Services>, request: VerifiedRoomRequest) 
                     .into_response()
             }
             Err(RoomManagerServeError::ConflictingReservation) => {
-                services.metrics.record_http_room_conflict();
+                services.metrics.http().room_responses[HttpRoomResponseStatus::Conflict]
+                    .increment();
                 StatusCode::CONFLICT.into_response()
             }
         }
@@ -164,11 +165,12 @@ impl FromRequestParts<RuntimeState> for VerifiedRoomRequest {
 }
 
 fn record_rejection(state: &RuntimeState, status: StatusCode) -> StatusCode {
-    match status {
-        StatusCode::UNAUTHORIZED => state.metrics.record_http_room_unauthorized(),
-        StatusCode::FORBIDDEN => state.metrics.record_http_room_forbidden(),
-        StatusCode::BAD_REQUEST => state.metrics.record_http_room_bad_request(),
-        _ => {}
-    }
+    let response = match status {
+        StatusCode::UNAUTHORIZED => HttpRoomResponseStatus::Unauthorized,
+        StatusCode::FORBIDDEN => HttpRoomResponseStatus::Forbidden,
+        StatusCode::BAD_REQUEST => HttpRoomResponseStatus::BadRequest,
+        _ => return status,
+    };
+    state.metrics.http().room_responses[response].increment();
     status
 }

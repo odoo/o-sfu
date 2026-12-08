@@ -1,5 +1,7 @@
 use std::net::SocketAddr;
 
+use o_sfu_telemetry::metrics::HttpRoute;
+
 use super::fixtures::*;
 
 const OPERATOR_ROUTES: [&str; 2] = [route::v1::STATS, route::METRICS];
@@ -62,10 +64,10 @@ async fn operator_routes_require_token_and_challenge_rejected_requests() -> Test
             }
         }
     }
-    let snapshot = state.metrics.snapshot();
-    assert_eq!(snapshot.http_stats_requests(), u64::try_from(cases.len())?);
+    let http = state.metrics.http();
+    assert_eq!(http.requests(HttpRoute::Stats), u64::try_from(cases.len())?);
     assert_eq!(
-        snapshot.http_metrics_requests(),
+        http.requests(HttpRoute::Metrics),
         u64::try_from(cases.len())?
     );
     Ok(())
@@ -99,12 +101,12 @@ async fn operator_head_requests_require_authorization_and_omit_response_bodies()
             assert!(to_bytes(response.into_body(), usize::MAX).await?.is_empty());
         }
     }
-    let snapshot = state.metrics.snapshot();
-    assert_eq!(snapshot.http_stats_requests(), 2);
-    assert_eq!(snapshot.http_metrics_requests(), 2);
-    assert_eq!(snapshot.http_noop_requests(), 0);
-    assert_eq!(snapshot.http_room_requests(), 0);
-    assert_eq!(snapshot.http_disconnect_requests(), 0);
+    let http = state.metrics.http();
+    assert_eq!(http.requests(HttpRoute::Stats), 2);
+    assert_eq!(http.requests(HttpRoute::Metrics), 2);
+    assert_eq!(http.requests(HttpRoute::Noop), 0);
+    assert_eq!(http.requests(HttpRoute::Room), 0);
+    assert_eq!(http.requests(HttpRoute::Disconnect), 0);
     Ok(())
 }
 

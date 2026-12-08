@@ -128,7 +128,7 @@ impl Execute<&MediaTransport> for TransportTeardownAction {
             ),
         };
         if let Err(error) = result {
-            transport.metrics.record_transport_cleanup_failure();
+            transport.metrics.transport().cleanup_failures.increment();
             warn!(
                 ?session_key,
                 ?transport_media_id,

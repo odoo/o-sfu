@@ -25,7 +25,8 @@ use o_sfu_router::{
     },
 };
 use o_sfu_telemetry::metrics::{
-    RtcMetricsRecorder, RuntimeMetrics, test_support::RuntimeMetricsSnapshotTestExt,
+    RtcKeyframeRequestOutcome, RtcRemoteControlDropKind, RtcRemotePacketGateConvergence,
+    RtcRouteControlOutcome, RuntimeMetrics, WorkerMetrics,
 };
 use str0m::{
     media::{Frequency, KeyframeRequestKind, MediaKind, Mid, Pt, Rid},
@@ -83,14 +84,14 @@ use crate::{
 
 fn apply_source_activity(
     state: &mut PacketLoopState,
-    rtc_metrics: &RtcMetricsRecorder,
+    worker_metrics: &WorkerMetrics,
     source: TransportSourceKey,
     update: SourceActivityUpdate,
     now: Instant,
 ) {
     let outcome = apply_media_control_batch(
         state,
-        rtc_metrics,
+        worker_metrics,
         Bitrate::from_mbps(10),
         now,
         WorkerMediaControlBatch::ProducerActivity(vec![ProducerRouteControl { source, update }]),
@@ -206,7 +207,7 @@ fn consumer_inactive_invalidates_repair_cache() -> Result<(), &'static str> {
     let consumer_route = route.consumer_route();
     let outcome = apply_media_control_batch(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         Bitrate::from_mbps(10),
         Instant::now(),
         WorkerMediaControlBatch::ConsumerFollowUp(vec![
@@ -242,7 +243,7 @@ fn consumer_gate_batch_isolates_failures_and_invalidates_repair() -> Result<(), 
     );
     let WorkerMediaControlBatchOutcome::Applied(results) = apply_media_control_batch(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         Bitrate::from_mbps(10),
         Instant::now(),
         WorkerMediaControlBatch::ConsumerGates {
@@ -323,7 +324,7 @@ fn source_inactive_invalidates_destination_repair_cache() -> Result<(), &'static
 
     apply_source_activity(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         source,
         SourceActivityUpdate::new(
             ProducerActivity::Inactive,
@@ -579,13 +580,13 @@ fn remote_keyframe_requests_drop_when_the_relay_target_is_inactive() {
     let source_mid = Mid::from("cam-up");
     let mut state = PacketLoopState::default();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let (_mailbox, _relay_rx) = RelayPacketMailbox::channel_for_test();
     let src_media = prepare_source_session(&mut state, &source_session, source_mid, 66_666);
 
     apply_route_control_request(
         &mut state,
-        &rtc_metrics,
+        &worker_metrics,
         Instant::now(),
         RouteControlRequest::RequestRemoteKeyframe {
             source: TransportSourceKey::new(source_session.clone(), src_media),
@@ -596,10 +597,13 @@ fn remote_keyframe_requests_drop_when_the_relay_target_is_inactive() {
     );
 
     assert!(drain_ready_sessions(&mut state).is_empty());
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_forwarded(), 0);
-    assert_eq!(snapshot.rtc_route_control_absorbed(), 0);
-    assert_eq!(snapshot.rtc_route_control_route_gated_relay_drops(), 1);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Forwarded], 0);
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Absorbed], 0);
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::RouteGatedRelayDrop],
+        1
+    );
 }
 
 #[test]
@@ -630,7 +634,7 @@ fn remote_source_activity_gates_feedback_and_rejects_stale_reconciliation() {
     assert!(route.state.routes.next_kf_deadline().is_some());
     apply_route_control_request(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         Instant::now(),
         RouteControlRequest::SetRemoteSourceActivity {
             source: source.clone(),
@@ -653,7 +657,7 @@ fn remote_source_activity_gates_feedback_and_rejects_stale_reconciliation() {
 
     apply_route_control_request(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         Instant::now(),
         RouteControlRequest::SetRemoteSourceActivity {
             source: source.clone(),
@@ -671,7 +675,7 @@ fn remote_source_activity_gates_feedback_and_rejects_stale_reconciliation() {
     ] {
         apply_route_control_request(
             &mut route.state,
-            &route.rtc_metrics,
+            &route.worker_metrics,
             Instant::now(),
             RouteControlRequest::SetRemoteSourceActivity {
                 source: wrong_source,
@@ -683,7 +687,7 @@ fn remote_source_activity_gates_feedback_and_rejects_stale_reconciliation() {
 
     apply_route_control_request(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         Instant::now(),
         RouteControlRequest::SetRemoteSourceActivity {
             source,
@@ -700,7 +704,7 @@ fn source_worker_defers_coalesced_remote_keyframe_requests() {
     let source_mid = Mid::from("cam-up");
     let mut state = PacketLoopState::default();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let (mailbox, _relay_rx) = RelayPacketMailbox::channel_for_test();
     let src_media = prepare_source_session(&mut state, &source_session, source_mid, 77_777);
     let relay_target_id = RelayTargetId::new(8);
@@ -717,7 +721,7 @@ fn source_worker_defers_coalesced_remote_keyframe_requests() {
 
     apply_route_control_request(
         &mut state,
-        &rtc_metrics,
+        &worker_metrics,
         Instant::now(),
         RouteControlRequest::RequestRemoteKeyframe {
             source: TransportSourceKey::new(source_session.clone(), src_media),
@@ -728,7 +732,7 @@ fn source_worker_defers_coalesced_remote_keyframe_requests() {
     );
     apply_route_control_request(
         &mut state,
-        &rtc_metrics,
+        &worker_metrics,
         Instant::now(),
         RouteControlRequest::RequestRemoteKeyframe {
             source: TransportSourceKey::new(source_session.clone(), src_media),
@@ -739,7 +743,7 @@ fn source_worker_defers_coalesced_remote_keyframe_requests() {
     );
     apply_route_control_request(
         &mut state,
-        &rtc_metrics,
+        &worker_metrics,
         Instant::now(),
         RouteControlRequest::RequestRemoteKeyframe {
             source: TransportSourceKey::new(source_session.clone(), src_media),
@@ -753,19 +757,28 @@ fn source_worker_defers_coalesced_remote_keyframe_requests() {
         drain_ready_sessions(&mut state),
         vec![source_session.clone()]
     );
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_forwarded(), 1);
-    assert_eq!(snapshot.rtc_keyframe_requests_deferred(), 2);
-    assert_eq!(snapshot.rtc_route_control_absorbed(), 0);
-    assert_eq!(snapshot.rtc_route_control_route_gated_relay_drops(), 0);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Forwarded], 1);
+    assert_eq!(
+        snapshot.keyframe_requests[RtcKeyframeRequestOutcome::Deferred],
+        2
+    );
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Absorbed], 0);
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::RouteGatedRelayDrop],
+        0
+    );
     assert!(state.routes.next_kf_deadline().is_none());
     state.routes.remove_relay_target(src_media, relay_target_id);
     let Some(deadline) = state.routes.publisher_keyframes.next_deadline() else {
         panic!("publisher deferred request should have a deadline");
     };
-    drain_due_publisher_kf(&mut state, &rtc_metrics, deadline);
+    drain_due_publisher_kf(&mut state, &worker_metrics, deadline);
     assert_eq!(drain_ready_sessions(&mut state), vec![source_session]);
-    assert_eq!(metrics.snapshot().rtc_route_control_forwarded(), 2);
+    assert_eq!(
+        metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        2
+    );
 }
 
 #[test]
@@ -778,7 +791,7 @@ fn source_only_activity_respects_revision_and_media_kind() {
         let source_session = test_source_session_key(seed);
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         assert!(
             bootstrap::test_support::ensure_session_rtc_state(
                 &mut state.users,
@@ -810,14 +823,14 @@ fn source_only_activity_respects_revision_and_media_kind() {
 
         apply_source_activity(
             &mut state,
-            &rtc_metrics,
+            &worker_metrics,
             source.clone(),
             SourceActivityUpdate::new(ProducerActivity::Inactive, pause_revision),
             now,
         );
         apply_source_activity(
             &mut state,
-            &rtc_metrics,
+            &worker_metrics,
             source.clone(),
             SourceActivityUpdate::new(ProducerActivity::Active, resume_revision),
             now + Duration::from_millis(1),
@@ -833,13 +846,13 @@ fn source_only_activity_respects_revision_and_media_kind() {
             }
         );
         assert_eq!(
-            metrics.snapshot().rtc_keyframe_requests_forwarded(),
+            metrics.worker_totals().keyframe_requests[RtcKeyframeRequestOutcome::Forwarded],
             expected_kf
         );
 
         apply_source_activity(
             &mut state,
-            &rtc_metrics,
+            &worker_metrics,
             source,
             SourceActivityUpdate::new(ProducerActivity::Inactive, pause_revision),
             now + Duration::from_millis(2),
@@ -886,7 +899,7 @@ fn consumer_follow_up_failures_are_isolated_and_classified() {
     .into();
     let WorkerMediaControlBatchOutcome::Consumers(results) = apply_media_control_batch(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         Bitrate::from_mbps(10),
         Instant::now(),
         WorkerMediaControlBatch::ConsumerFollowUp(controls),
@@ -911,9 +924,9 @@ fn consumer_follow_up_failures_are_isolated_and_classified() {
         ]
     );
     route.assert_source_ready();
-    let snapshot = route.metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_forwarded(), 1);
-    assert_eq!(snapshot.rtc_route_control_absorbed(), 0);
+    let snapshot = route.metrics.worker_totals();
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Forwarded], 1);
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Absorbed], 0);
 }
 
 #[test]
@@ -948,7 +961,10 @@ fn open_consumer_keyframe_request_refreshes_simulcast_video_source() {
 
     route.request_kf();
     route.assert_source_ready();
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 1);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        1
+    );
 
     let target_id = RelayTargetId::new(225);
     let (mailbox, _relay_rx) = RelayPacketMailbox::channel_for_test();
@@ -959,7 +975,7 @@ fn open_consumer_keyframe_request_refreshes_simulcast_video_source() {
     let source = TransportSourceKey::new(route.source_session.clone(), route.src_media);
     worker_request_remote_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         &source,
         target_id,
         Some(Rid::from("hi")),
@@ -968,19 +984,25 @@ fn open_consumer_keyframe_request_refreshes_simulcast_video_source() {
     );
     worker_request_remote_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         &source,
         target_id,
         None,
         KeyframeRequestKind::Pli,
         Instant::now(),
     );
-    assert_eq!(route.metrics.snapshot().rtc_keyframe_requests_deferred(), 2);
+    assert_eq!(
+        route.metrics.worker_totals().keyframe_requests[RtcKeyframeRequestOutcome::Deferred],
+        2
+    );
     let Some(deadline) = route.state.routes.publisher_keyframes.next_deadline() else {
         panic!("overlapping RID requests should be deferred");
     };
-    drain_due_publisher_kf(&mut route.state, &route.rtc_metrics, deadline);
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 3);
+    drain_due_publisher_kf(&mut route.state, &route.worker_metrics, deadline);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        3
+    );
 }
 
 #[test]
@@ -1020,7 +1042,7 @@ fn relay_demand_does_not_keep_local_publisher_feedback_alive() {
     let start = Instant::now();
     worker_request_remote_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         &source,
         target_id,
         None,
@@ -1029,16 +1051,22 @@ fn relay_demand_does_not_keep_local_publisher_feedback_alive() {
     );
     worker_request_resumed_video_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         &source,
         start + Duration::from_millis(100),
     );
-    assert_eq!(route.metrics.snapshot().rtc_keyframe_requests_deferred(), 1);
+    assert_eq!(
+        route.metrics.worker_totals().keyframe_requests[RtcKeyframeRequestOutcome::Deferred],
+        1
+    );
     let Some(deadline) = route.state.routes.publisher_keyframes.next_deadline() else {
         panic!("source-wide recovery should remain pending for relay-only demand");
     };
-    drain_due_publisher_kf(&mut route.state, &route.rtc_metrics, deadline);
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 2);
+    drain_due_publisher_kf(&mut route.state, &route.worker_metrics, deadline);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        2
+    );
 }
 
 #[test]
@@ -1067,7 +1095,10 @@ fn consumer_keyframe_requests_forward_remote_video_refreshes() {
             route.target_id,
             expected_rid,
         );
-        assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 1);
+        assert_eq!(
+            route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+            1
+        );
     }
 }
 
@@ -1320,7 +1351,10 @@ fn selected_rid_packet_gate_uses_bootstrap_fallback_before_becoming_strict()
         drain_ready_sessions(&mut route.state),
         vec![route.source_session.clone()]
     );
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 1);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        1
+    );
     assert!(
         route
             .state
@@ -1342,10 +1376,16 @@ fn selected_rid_packet_gate_uses_bootstrap_fallback_before_becoming_strict()
         drain_ready_sessions(&mut route.state),
         vec![route.source_session.clone()]
     );
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 2);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        2
+    );
     assert!(!route.observe_rid_ready(route.fallback_rid, false, now + Duration::from_secs(1)));
     assert!(drain_ready_sessions(&mut route.state).is_empty());
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 2);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        2
+    );
     Ok(())
 }
 
@@ -1612,7 +1652,10 @@ fn selected_rid_packet_gate_blocks_when_selected_rid_goes_stale() -> Result<(), 
         Some(PacketLayerGate::Block)
     );
     route.assert_source_ready();
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 1);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        1
+    );
 
     assert!(!route.observe_rid_ready(selected_rid, false, now + Duration::from_millis(10)));
     route.assert_packet_gate(
@@ -1634,7 +1677,7 @@ fn batched_consumer_packet_gates_keep_remote_relay_open_during_rid_bootstrap() {
     let first_consumer_mid = Mid::from("cam-down-a");
     let second_consumer_mid = Mid::from("cam-down-b");
     let mut state = PacketLoopState::default();
-    let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+    let worker_metrics = RuntimeMetrics::default().register_worker(0);
     let src_media = TransportMediaId::new(41);
     let (command_tx, mut command_rx) = mpsc::channel(4);
     let source = TransportSourceKey::new(source_session.clone(), src_media);
@@ -1646,7 +1689,7 @@ fn batched_consumer_packet_gates_keep_remote_relay_open_during_rid_bootstrap() {
                 remote_source_control(
                     command_tx,
                     RelayTargetId::new(16),
-                    Arc::clone(&rtc_metrics),
+                    Arc::clone(&worker_metrics),
                 ),
             )
             .is_ok()
@@ -1678,7 +1721,7 @@ fn batched_consumer_packet_gates_keep_remote_relay_open_during_rid_bootstrap() {
 
     let outcome = apply_media_control_batch(
         &mut state,
-        &rtc_metrics,
+        &worker_metrics,
         Bitrate::from_mbps(10),
         Instant::now(),
         WorkerMediaControlBatch::ConsumerGates {
@@ -1759,8 +1802,11 @@ fn selected_rid_relay_retries_saturated_readiness_keyframe() {
     let routes = &mut route.state.routes;
     routes.publish_remote_pkt_gate(route.src_media, PacketLayerGate::Block);
     route.request_kf();
-    let snapshot = route.metrics.snapshot();
-    assert_eq!(snapshot.rtc_remote_control_keyframe_drops(), 1);
+    let snapshot = route.metrics.worker_totals();
+    assert_eq!(
+        snapshot.remote_control_drops[RtcRemoteControlDropKind::Keyframe],
+        1
+    );
     assert!(route.control_rx.try_recv().is_ok());
     let Some(deadline) = route.state.routes.next_kf_deadline() else {
         panic!("saturated keyframe request should remain scheduled");
@@ -1770,7 +1816,7 @@ fn selected_rid_relay_retries_saturated_readiness_keyframe() {
     let Some(retry) = retries.pop() else {
         panic!("saturated keyframe request should become due");
     };
-    retry_source_kf(&mut route.state, &route.rtc_metrics, retry, deadline);
+    retry_source_kf(&mut route.state, &route.worker_metrics, retry, deadline);
     assert_remote_keyframe_command(
         &mut route.control_rx,
         &route.source_session,
@@ -1808,7 +1854,7 @@ fn relayed_selected_rid_retries_while_decoder_demand_remains() {
     let now = Instant::now();
     observe_src_rid_ready(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         &route.source_session,
         route.src_media,
         selected_rid,
@@ -1831,7 +1877,7 @@ fn relayed_selected_rid_retries_while_decoder_demand_remains() {
         let [retry] = retries.as_slice() else {
             panic!("selected RID request should retry while demand remains");
         };
-        retry_source_kf(&mut route.state, &route.rtc_metrics, *retry, deadline);
+        retry_source_kf(&mut route.state, &route.worker_metrics, *retry, deadline);
         assert_remote_keyframe_command(
             &mut route.control_rx,
             &route.source_session,
@@ -1895,7 +1941,7 @@ fn source_wide_deferred_request_survives_open_gate_after_relay_retirement() {
     let now = Instant::now();
     worker_request_remote_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         &source,
         relay_id,
         None,
@@ -1908,16 +1954,22 @@ fn source_wide_deferred_request_survives_open_gate_after_relay_retirement() {
         .remove_relay_target(route.src_media, relay_id);
     worker_request_resumed_video_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         &source,
         now + Duration::from_millis(100),
     );
-    assert_eq!(route.metrics.snapshot().rtc_keyframe_requests_deferred(), 1);
+    assert_eq!(
+        route.metrics.worker_totals().keyframe_requests[RtcKeyframeRequestOutcome::Deferred],
+        1
+    );
     let Some(deadline) = route.state.routes.publisher_keyframes.next_deadline() else {
         panic!("source-wide request should remain deferred");
     };
-    drain_due_publisher_kf(&mut route.state, &route.rtc_metrics, deadline);
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 2);
+    drain_due_publisher_kf(&mut route.state, &route.worker_metrics, deadline);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        2
+    );
 }
 
 #[test]
@@ -1934,7 +1986,7 @@ fn source_wide_local_fir_remains_strongest_with_relay_pli() {
     let now = Instant::now();
     worker_request_remote_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         &source,
         relay_id,
         None,
@@ -1943,7 +1995,7 @@ fn source_wide_local_fir_remains_strongest_with_relay_pli() {
     );
     request_consumer_feedback_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         SourceKeyframeRequest {
             src_media: route.src_media,
             rid: None,
@@ -1953,7 +2005,7 @@ fn source_wide_local_fir_remains_strongest_with_relay_pli() {
     );
     worker_request_remote_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         &source,
         relay_id,
         None,
@@ -2000,7 +2052,7 @@ fn remote_keyframe_retry_clears_tracking_when_feedback_closes() {
     route.control_rx.close();
     retry_source_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         SourceKeyframeRequest {
             src_media: route.src_media,
             rid: None,
@@ -2011,7 +2063,7 @@ fn remote_keyframe_retry_clears_tracking_when_feedback_closes() {
 
     assert!(route.state.routes.next_kf_deadline().is_none());
     assert_eq!(
-        route.metrics.snapshot().rtc_remote_control_keyframe_drops(),
+        route.metrics.worker_totals().remote_control_drops[RtcRemoteControlDropKind::Keyframe],
         1
     );
 }
@@ -2019,7 +2071,7 @@ fn remote_keyframe_retry_clears_tracking_when_feedback_closes() {
 #[test]
 fn pending_relay_target_adds_carry_the_latest_gate() {
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let first_source = TransportSourceKey::new(
         test_transport_session_key(141, 0, 166, UserId::Integer(167)),
         TransportMediaId::new(62),
@@ -2040,14 +2092,14 @@ fn pending_relay_target_adds_carry_the_latest_gate() {
         &second_source,
         second_tx,
         second_target,
-        Arc::clone(&rtc_metrics),
+        Arc::clone(&worker_metrics),
     );
     register_remote_source_control(
         &mut second_state,
         &first_source,
         first_tx,
         first_target,
-        Arc::clone(&rtc_metrics),
+        Arc::clone(&worker_metrics),
     );
     let pending_gate = |state: &PacketLoopState, source: &TransportSourceKey| {
         state
@@ -2068,8 +2120,8 @@ fn pending_relay_target_adds_carry_the_latest_gate() {
     }
     assert!(first_rx.try_recv().is_ok());
     assert!(second_rx.try_recv().is_ok());
-    first_state.routes.flush_remote_control(&rtc_metrics);
-    second_state.routes.flush_remote_control(&rtc_metrics);
+    first_state.routes.flush_remote_control(&worker_metrics);
+    second_state.routes.flush_remote_control(&worker_metrics);
     assert_relay_target_add_command(
         &mut first_rx,
         first_source.session_key(),
@@ -2086,11 +2138,23 @@ fn pending_relay_target_adds_carry_the_latest_gate() {
     );
     assert_eq!(pending_gate(&first_state, &second_source), None);
     assert_eq!(pending_gate(&second_state, &first_source), None);
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_remote_control_relay_target_drops(), 4);
-    assert_eq!(snapshot.rtc_remote_control_packet_gate_drops(), 0);
-    assert_eq!(snapshot.rtc_remote_packet_gate_retries(), 2);
-    assert_eq!(snapshot.rtc_remote_packet_gate_flushes(), 2);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(
+        snapshot.remote_control_drops[RtcRemoteControlDropKind::RelayTarget],
+        4
+    );
+    assert_eq!(
+        snapshot.remote_control_drops[RtcRemoteControlDropKind::PacketGate],
+        0
+    );
+    assert_eq!(
+        snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Retry],
+        2
+    );
+    assert_eq!(
+        snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Flushed],
+        2
+    );
 }
 
 #[test]
@@ -2098,7 +2162,7 @@ fn flushed_remote_packet_gate_can_queue_again_under_later_pressure() {
     let source_session = test_transport_session_key(141, 0, 172, UserId::Integer(173));
     let mut state = PacketLoopState::default();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let src_media = TransportMediaId::new(65);
     let target_id = RelayTargetId::new(22);
     let mut command_rx = register_saturated_remote_source(
@@ -2106,7 +2170,7 @@ fn flushed_remote_packet_gate_can_queue_again_under_later_pressure() {
         src_media,
         &source_session,
         target_id,
-        Arc::clone(&rtc_metrics),
+        Arc::clone(&worker_metrics),
     );
 
     state
@@ -2119,7 +2183,7 @@ fn flushed_remote_packet_gate_can_queue_again_under_later_pressure() {
         target_id,
         PacketLayerGate::Block,
     );
-    state.routes.flush_remote_control(&rtc_metrics);
+    state.routes.flush_remote_control(&worker_metrics);
 
     state
         .routes
@@ -2131,7 +2195,7 @@ fn flushed_remote_packet_gate_can_queue_again_under_later_pressure() {
         target_id,
         PacketLayerGate::Open,
     );
-    state.routes.flush_remote_control(&rtc_metrics);
+    state.routes.flush_remote_control(&worker_metrics);
 
     assert_remote_packet_gate_command(
         &mut command_rx,
@@ -2147,10 +2211,19 @@ fn flushed_remote_packet_gate_can_queue_again_under_later_pressure() {
             .and_then(RemoteSourceRegistration::pending_gate),
         None
     );
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_remote_control_packet_gate_drops(), 2);
-    assert_eq!(snapshot.rtc_remote_packet_gate_retries(), 2);
-    assert_eq!(snapshot.rtc_remote_packet_gate_flushes(), 2);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(
+        snapshot.remote_control_drops[RtcRemoteControlDropKind::PacketGate],
+        2
+    );
+    assert_eq!(
+        snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Retry],
+        2
+    );
+    assert_eq!(
+        snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Flushed],
+        2
+    );
 }
 
 #[test]
@@ -2158,7 +2231,7 @@ fn delivered_remote_packet_gate_is_not_sent_again() {
     let source_session = test_source_session_key(175);
     let mut state = PacketLoopState::default();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let src_media = TransportMediaId::new(68);
     let target_id = RelayTargetId::new(26);
     let (control_tx, mut command_rx) = mpsc::channel(1);
@@ -2167,7 +2240,7 @@ fn delivered_remote_packet_gate_is_not_sent_again() {
         &TransportSourceKey::new(source_session.clone(), src_media),
         control_tx,
         target_id,
-        rtc_metrics,
+        worker_metrics,
     );
     for gate in [
         PacketLayerGate::Block,
@@ -2207,14 +2280,14 @@ fn closed_remote_packet_gate_is_not_queued_for_retry() {
     let source_session = test_source_session_key(176);
     let mut state = PacketLoopState::default();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let src_media = TransportMediaId::new(66);
     let mut command_rx = register_saturated_remote_source(
         &mut state,
         src_media,
         &source_session,
         RelayTargetId::new(23),
-        Arc::clone(&rtc_metrics),
+        Arc::clone(&worker_metrics),
     );
     command_rx.close();
     state
@@ -2228,7 +2301,7 @@ fn closed_remote_packet_gate_is_not_queued_for_retry() {
         None
     );
     for _ in 0..3 {
-        state.routes.flush_remote_control(&rtc_metrics);
+        state.routes.flush_remote_control(&worker_metrics);
     }
     assert!(
         state
@@ -2236,10 +2309,19 @@ fn closed_remote_packet_gate_is_not_queued_for_retry() {
             .next_remote_control_retry(Instant::now())
             .is_none()
     );
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_remote_control_packet_gate_drops(), 1);
-    assert_eq!(snapshot.rtc_remote_packet_gate_retries(), 0);
-    assert_eq!(snapshot.rtc_remote_packet_gate_flushes(), 0);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(
+        snapshot.remote_control_drops[RtcRemoteControlDropKind::PacketGate],
+        1
+    );
+    assert_eq!(
+        snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Retry],
+        0
+    );
+    assert_eq!(
+        snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Flushed],
+        0
+    );
 }
 
 #[test]
@@ -2248,14 +2330,14 @@ fn pending_remote_packet_gate_is_retired_when_receiver_closes() {
         let source_session = test_source_session_key(177);
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let src_media = TransportMediaId::new(67);
         let mut command_rx = register_saturated_remote_source(
             &mut state,
             src_media,
             &source_session,
             RelayTargetId::new(24),
-            Arc::clone(&rtc_metrics),
+            Arc::clone(&worker_metrics),
         );
         state
             .routes
@@ -2279,7 +2361,7 @@ fn pending_remote_packet_gate_is_retired_when_receiver_closes() {
                     .is_none()
             );
         }
-        state.routes.flush_remote_control(&rtc_metrics);
+        state.routes.flush_remote_control(&worker_metrics);
         assert_eq!(
             state
                 .routes
@@ -2288,15 +2370,21 @@ fn pending_remote_packet_gate_is_retired_when_receiver_closes() {
             None
         );
         for _ in 0..3 {
-            state.routes.flush_remote_control(&rtc_metrics);
+            state.routes.flush_remote_control(&worker_metrics);
         }
-        let snapshot = metrics.snapshot();
-        assert_eq!(snapshot.rtc_remote_control_packet_gate_drops(), 2);
+        let snapshot = metrics.worker_totals();
         assert_eq!(
-            snapshot.rtc_remote_packet_gate_retries(),
+            snapshot.remote_control_drops[RtcRemoteControlDropKind::PacketGate],
+            2
+        );
+        assert_eq!(
+            snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Retry],
             u64::from(!republish_after_close)
         );
-        assert_eq!(snapshot.rtc_remote_packet_gate_flushes(), 0);
+        assert_eq!(
+            snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Flushed],
+            0
+        );
     }
 }
 
@@ -2304,7 +2392,7 @@ fn pending_remote_packet_gate_is_retired_when_receiver_closes() {
 fn remote_packet_gate_retries_visit_each_source_once_per_pass() {
     let mut state = PacketLoopState::default();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let mut sources = Vec::new();
     for seed in 180..183 {
         let session = test_source_session_key(seed);
@@ -2315,20 +2403,27 @@ fn remote_packet_gate_retries_visit_each_source_once_per_pass() {
             media,
             &session,
             target,
-            Arc::clone(&rtc_metrics),
+            Arc::clone(&worker_metrics),
         );
         for gate in [PacketLayerGate::Open, PacketLayerGate::Block] {
             state.routes.publish_remote_pkt_gate(media, gate);
         }
         sources.push((session, media, target, receiver));
     }
-    state.routes.flush_remote_control(&rtc_metrics);
-    assert_eq!(metrics.snapshot().rtc_remote_packet_gate_retries(), 3);
-    assert_eq!(metrics.snapshot().rtc_remote_control_packet_gate_drops(), 9);
+    state.routes.flush_remote_control(&worker_metrics);
+    assert_eq!(
+        metrics.worker_totals().remote_packet_gate_convergence
+            [RtcRemotePacketGateConvergence::Retry],
+        3
+    );
+    assert_eq!(
+        metrics.worker_totals().remote_control_drops[RtcRemoteControlDropKind::PacketGate],
+        9
+    );
     for (_, _, _, receiver) in &mut sources[1..] {
         assert!(receiver.try_recv().is_ok());
     }
-    state.routes.flush_remote_control(&rtc_metrics);
+    state.routes.flush_remote_control(&worker_metrics);
     for (session, media, target, receiver) in &mut sources[1..] {
         assert_remote_packet_gate_command(
             receiver,
@@ -2339,19 +2434,35 @@ fn remote_packet_gate_retries_visit_each_source_once_per_pass() {
         );
         assert!(receiver.try_recv().is_err());
     }
-    assert_eq!(metrics.snapshot().rtc_remote_packet_gate_retries(), 6);
     assert_eq!(
-        metrics.snapshot().rtc_remote_control_packet_gate_drops(),
+        metrics.worker_totals().remote_packet_gate_convergence
+            [RtcRemotePacketGateConvergence::Retry],
+        6
+    );
+    assert_eq!(
+        metrics.worker_totals().remote_control_drops[RtcRemoteControlDropKind::PacketGate],
         10
     );
-    assert_eq!(metrics.snapshot().rtc_remote_packet_gate_flushes(), 2);
+    assert_eq!(
+        metrics.worker_totals().remote_packet_gate_convergence
+            [RtcRemotePacketGateConvergence::Flushed],
+        2
+    );
     let (session, media, target, receiver) = &mut sources[0];
     assert!(receiver.try_recv().is_ok());
-    state.routes.flush_remote_control(&rtc_metrics);
+    state.routes.flush_remote_control(&worker_metrics);
     assert_remote_packet_gate_command(receiver, session, *media, *target, PacketLayerGate::Block);
-    state.routes.flush_remote_control(&rtc_metrics);
-    assert_eq!(metrics.snapshot().rtc_remote_packet_gate_retries(), 7);
-    assert_eq!(metrics.snapshot().rtc_remote_packet_gate_flushes(), 3);
+    state.routes.flush_remote_control(&worker_metrics);
+    assert_eq!(
+        metrics.worker_totals().remote_packet_gate_convergence
+            [RtcRemotePacketGateConvergence::Retry],
+        7
+    );
+    assert_eq!(
+        metrics.worker_totals().remote_packet_gate_convergence
+            [RtcRemotePacketGateConvergence::Flushed],
+        3
+    );
 }
 
 #[test]
@@ -2359,7 +2470,7 @@ fn remote_source_reregistration_keeps_its_control_and_rejects_conflicting_identi
     for conflicting_identity in [false, true] {
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let session = test_source_session_key(184);
         let media = TransportMediaId::new(184);
         let source = TransportSourceKey::new(session.clone(), media);
@@ -2369,7 +2480,7 @@ fn remote_source_reregistration_keeps_its_control_and_rejects_conflicting_identi
             media,
             &session,
             old_target,
-            Arc::clone(&rtc_metrics),
+            Arc::clone(&worker_metrics),
         );
         state.routes.set_local_pkt_gate(media, None);
         state.set_remote_source_activity(
@@ -2388,7 +2499,7 @@ fn remote_source_reregistration_keeps_its_control_and_rejects_conflicting_identi
         let (new_tx, mut new_rx) = saturated_remote_control(&replacement_source, new_target);
         let result = state.routes.register_remote_source(
             &replacement_source,
-            remote_source_control(new_tx, new_target, Arc::clone(&rtc_metrics)),
+            remote_source_control(new_tx, new_target, Arc::clone(&worker_metrics)),
         );
         if conflicting_identity {
             assert!(matches!(result, Err(TransportAdapterError::InvalidInput)));
@@ -2408,7 +2519,7 @@ fn remote_source_reregistration_keeps_its_control_and_rejects_conflicting_identi
         assert!(state.routes.source_is_active(media));
         assert!(old_rx.try_recv().is_ok());
         assert!(new_rx.try_recv().is_ok());
-        state.routes.flush_remote_control(&rtc_metrics);
+        state.routes.flush_remote_control(&worker_metrics);
         assert_remote_packet_gate_command(
             &mut old_rx,
             &session,
@@ -2422,11 +2533,19 @@ fn remote_source_reregistration_keeps_its_control_and_rejects_conflicting_identi
         );
         assert!(old_rx.try_recv().is_err());
         assert!(new_rx.try_recv().is_err());
-        state.routes.flush_remote_control(&rtc_metrics);
-        assert_eq!(metrics.snapshot().rtc_remote_packet_gate_retries(), 1);
-        assert_eq!(metrics.snapshot().rtc_remote_packet_gate_flushes(), 1);
+        state.routes.flush_remote_control(&worker_metrics);
         assert_eq!(
-            metrics.snapshot().rtc_remote_control_packet_gate_drops(),
+            metrics.worker_totals().remote_packet_gate_convergence
+                [RtcRemotePacketGateConvergence::Retry],
+            1
+        );
+        assert_eq!(
+            metrics.worker_totals().remote_packet_gate_convergence
+                [RtcRemotePacketGateConvergence::Flushed],
+            1
+        );
+        assert_eq!(
+            metrics.worker_totals().remote_control_drops[RtcRemoteControlDropKind::PacketGate],
             if conflicting_identity { 1 } else { 2 }
         );
     }
@@ -2438,7 +2557,7 @@ fn remote_source_removal_withdraws_its_target_unless_registered_again() {
         let source_session = test_transport_session_key(141, 0, 170, UserId::Integer(171));
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let src_media = TransportMediaId::new(64);
         let old_target = RelayTargetId::new(21);
         let mut old_rx = register_saturated_remote_source(
@@ -2446,7 +2565,7 @@ fn remote_source_removal_withdraws_its_target_unless_registered_again() {
             src_media,
             &source_session,
             old_target,
-            Arc::clone(&rtc_metrics),
+            Arc::clone(&worker_metrics),
         );
         state
             .routes
@@ -2467,7 +2586,7 @@ fn remote_source_removal_withdraws_its_target_unless_registered_again() {
                 src_media,
                 &source_session,
                 new_target,
-                Arc::clone(&rtc_metrics),
+                Arc::clone(&worker_metrics),
             );
             assert!(
                 state
@@ -2478,7 +2597,7 @@ fn remote_source_removal_withdraws_its_target_unless_registered_again() {
             state
                 .routes
                 .publish_remote_pkt_gate(src_media, PacketLayerGate::Open);
-            state.routes.flush_remote_control(&rtc_metrics);
+            state.routes.flush_remote_control(&worker_metrics);
             assert!(old_rx.try_recv().is_err());
             assert_relay_target_add_command(
                 &mut new_rx,
@@ -2487,7 +2606,7 @@ fn remote_source_removal_withdraws_its_target_unless_registered_again() {
                 new_target,
                 PacketLayerGate::Block,
             );
-            state.routes.flush_remote_control(&rtc_metrics);
+            state.routes.flush_remote_control(&worker_metrics);
             assert_remote_packet_gate_command(
                 &mut new_rx,
                 &source_session,
@@ -2497,10 +2616,10 @@ fn remote_source_removal_withdraws_its_target_unless_registered_again() {
             );
             assert!(new_rx.try_recv().is_err());
         } else {
-            state.routes.flush_remote_control(&rtc_metrics);
+            state.routes.flush_remote_control(&worker_metrics);
             assert_relay_target_remove_command(&mut old_rx, src_media, old_target);
         }
-        state.routes.flush_remote_control(&rtc_metrics);
+        state.routes.flush_remote_control(&worker_metrics);
         assert!(old_rx.try_recv().is_err());
         assert!(
             state
@@ -2508,18 +2627,21 @@ fn remote_source_removal_withdraws_its_target_unless_registered_again() {
                 .next_remote_control_retry(Instant::now())
                 .is_none()
         );
-        let snapshot = metrics.snapshot();
-        assert_eq!(snapshot.rtc_remote_control_relay_target_drops(), 1);
+        let snapshot = metrics.worker_totals();
         assert_eq!(
-            snapshot.rtc_remote_control_packet_gate_drops(),
+            snapshot.remote_control_drops[RtcRemoteControlDropKind::RelayTarget],
+            1
+        );
+        assert_eq!(
+            snapshot.remote_control_drops[RtcRemoteControlDropKind::PacketGate],
             if reregister { 3 } else { 1 }
         );
         assert_eq!(
-            snapshot.rtc_remote_packet_gate_retries(),
+            snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Retry],
             if reregister { 2 } else { 0 }
         );
         assert_eq!(
-            snapshot.rtc_remote_packet_gate_flushes(),
+            snapshot.remote_packet_gate_convergence[RtcRemotePacketGateConvergence::Flushed],
             u64::from(reregister)
         );
     }
@@ -2532,7 +2654,7 @@ fn add_send_media_rolls_back_remote_source_registration_when_media_declaration_f
         let consumer_session = test_consumer_session_key_on_worker(151, 1);
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let src_media = TransportMediaId::new(33);
         let old_target = RelayTargetId::new(10);
         let new_target = RelayTargetId::new(11);
@@ -2542,7 +2664,7 @@ fn add_send_media_rolls_back_remote_source_registration_when_media_declaration_f
                 src_media,
                 &source_session,
                 old_target,
-                Arc::clone(&rtc_metrics),
+                Arc::clone(&worker_metrics),
             );
             state
                 .routes
@@ -2550,7 +2672,7 @@ fn add_send_media_rolls_back_remote_source_registration_when_media_declaration_f
             receiver
         });
         let (command_tx, mut new_rx) = mpsc::channel(2);
-        let control = remote_source_control(command_tx, new_target, Arc::clone(&rtc_metrics));
+        let control = remote_source_control(command_tx, new_target, Arc::clone(&worker_metrics));
         let parameters = RouterRtpParameters::new(vec![], vec![], vec![]);
         let source = TransportSourceKey::new(source_session.clone(), src_media);
         let result = worker_add_send_media(
@@ -2569,7 +2691,7 @@ fn add_send_media_rolls_back_remote_source_registration_when_media_declaration_f
         assert_eq!(result, Err(TransportAdapterError::TransportUnavailable));
         if let Some(receiver) = &mut old_rx {
             assert!(receiver.try_recv().is_ok());
-            state.routes.flush_remote_control(&rtc_metrics);
+            state.routes.flush_remote_control(&worker_metrics);
             assert_remote_packet_gate_command(
                 receiver,
                 &source_session,
@@ -2591,18 +2713,20 @@ fn add_send_media_rolls_back_remote_source_registration_when_media_declaration_f
             );
             assert_relay_target_remove_command(&mut new_rx, src_media, new_target);
         }
-        state.routes.flush_remote_control(&rtc_metrics);
+        state.routes.flush_remote_control(&worker_metrics);
         assert!(new_rx.try_recv().is_err());
         assert_eq!(
-            metrics.snapshot().rtc_remote_control_packet_gate_drops(),
+            metrics.worker_totals().remote_control_drops[RtcRemoteControlDropKind::PacketGate],
             u64::from(existing_registration)
         );
         assert_eq!(
-            metrics.snapshot().rtc_remote_packet_gate_retries(),
+            metrics.worker_totals().remote_packet_gate_convergence
+                [RtcRemotePacketGateConvergence::Retry],
             u64::from(existing_registration)
         );
         assert_eq!(
-            metrics.snapshot().rtc_remote_packet_gate_flushes(),
+            metrics.worker_totals().remote_packet_gate_convergence
+                [RtcRemotePacketGateConvergence::Flushed],
             u64::from(existing_registration)
         );
     }
@@ -2613,7 +2737,7 @@ fn add_send_media_fails_when_the_source_worker_is_closed() {
     let source_session = test_source_session_key(152);
     let consumer_session = test_consumer_session_key_on_worker(152, 1);
     let mut state = PacketLoopState::default();
-    let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+    let worker_metrics = RuntimeMetrics::default().register_worker(0);
     let src_media = TransportMediaId::new(34);
     let (command_tx, command_rx) = mpsc::channel(1);
     drop(command_rx);
@@ -2628,7 +2752,7 @@ fn add_send_media_fails_when_the_source_worker_is_closed() {
             remote_source_control: Some(remote_source_control(
                 command_tx,
                 RelayTargetId::new(12),
-                rtc_metrics,
+                worker_metrics,
             )),
             consumer_rtp_parameters: &parameters,
             active: true,
@@ -2648,13 +2772,13 @@ fn add_send_media_fails_when_the_source_worker_is_closed() {
 fn deliver_route_controls(
     queue: &mut mpsc::Receiver<RtcWorkerCommand>,
     state: &mut PacketLoopState,
-    rtc_metrics: &RtcMetricsRecorder,
+    worker_metrics: &WorkerMetrics,
 ) {
     while let Ok(command) = queue.try_recv() {
         let RtcWorkerCommand::RouteControl(request) = command else {
             panic!("relay workers exchange only route controls");
         };
-        apply_route_control_request(state, rtc_metrics, Instant::now(), request);
+        apply_route_control_request(state, worker_metrics, Instant::now(), request);
     }
 }
 
@@ -2666,7 +2790,7 @@ fn relay_targets_follow_consumer_routes_and_receive_source_activity() {
         Session,
     }
     for removal in [Removal::Consumer, Removal::Route, Removal::Session] {
-        let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+        let worker_metrics = RuntimeMetrics::default().register_worker(0);
         let source_session = test_source_session_key(190);
         let consumer_session = test_consumer_session_key_on_worker(190, 1);
         let mut source_state = PacketLoopState::default();
@@ -2687,7 +2811,11 @@ fn relay_targets_follow_consumer_routes_and_receive_source_activity() {
                 .routes
                 .register_remote_source(
                     &source,
-                    RemoteSourceControl::new(source_tx.clone(), target, Arc::clone(&rtc_metrics)),
+                    RemoteSourceControl::new(
+                        source_tx.clone(),
+                        target,
+                        Arc::clone(&worker_metrics)
+                    ),
                 )
                 .is_ok()
         );
@@ -2697,18 +2825,18 @@ fn relay_targets_follow_consumer_routes_and_receive_source_activity() {
             Mid::from("cam-down"),
         );
 
-        deliver_route_controls(&mut source_queue, &mut source_state, &rtc_metrics);
+        deliver_route_controls(&mut source_queue, &mut source_state, &worker_metrics);
         assert_eq!(source_state.routes.relay_target_count(src_media), 1);
         assert_eq!(source_state.routes.active_relay_target_count(src_media), 1);
         // A new registration delivers nothing until the source worker answers.
         assert!(!consumer_state.routes.source_is_active(src_media));
-        source_state.routes.flush_remote_control(&rtc_metrics);
-        deliver_route_controls(&mut consumer_queue, &mut consumer_state, &rtc_metrics);
+        source_state.routes.flush_remote_control(&worker_metrics);
+        deliver_route_controls(&mut consumer_queue, &mut consumer_state, &worker_metrics);
         assert!(consumer_state.routes.source_is_active(src_media));
 
         apply_source_activity(
             &mut source_state,
-            &rtc_metrics,
+            &worker_metrics,
             source.clone(),
             SourceActivityUpdate::new(
                 ProducerActivity::Inactive,
@@ -2716,18 +2844,18 @@ fn relay_targets_follow_consumer_routes_and_receive_source_activity() {
             ),
             Instant::now(),
         );
-        source_state.routes.flush_remote_control(&rtc_metrics);
-        deliver_route_controls(&mut consumer_queue, &mut consumer_state, &rtc_metrics);
+        source_state.routes.flush_remote_control(&worker_metrics);
+        deliver_route_controls(&mut consumer_queue, &mut consumer_state, &worker_metrics);
         assert!(!consumer_state.routes.source_is_active(src_media));
 
         let route = TransportConsumerRoute::new(consumer_session.clone(), consumer_media, source);
         assert!(consumer_state.set_consumer_active(&route, false).is_ok());
-        deliver_route_controls(&mut source_queue, &mut source_state, &rtc_metrics);
+        deliver_route_controls(&mut source_queue, &mut source_state, &worker_metrics);
         assert_eq!(source_state.routes.relay_target_count(src_media), 1);
         assert_eq!(source_state.routes.active_relay_target_count(src_media), 0);
 
         assert!(consumer_state.set_consumer_active(&route, true).is_ok());
-        deliver_route_controls(&mut source_queue, &mut source_state, &rtc_metrics);
+        deliver_route_controls(&mut source_queue, &mut source_state, &worker_metrics);
         // A last-route withdrawal must use the only free slot, without a prior gate.
         let _reserved = source_tx
             .try_reserve_many(3)
@@ -2750,14 +2878,14 @@ fn relay_targets_follow_consumer_routes_and_receive_source_activity() {
                 .is_none()
         );
         assert!(consumer_state.routes.remote_source(src_media).is_none());
-        deliver_route_controls(&mut source_queue, &mut source_state, &rtc_metrics);
+        deliver_route_controls(&mut source_queue, &mut source_state, &worker_metrics);
         assert_eq!(source_state.routes.relay_target_count(src_media), 0);
     }
 }
 
 #[test]
 fn reregistration_replaces_a_pending_removal_and_asks_for_activity_again() {
-    let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+    let worker_metrics = RuntimeMetrics::default().register_worker(0);
     let source_session = test_source_session_key(191);
     let consumer_session = test_consumer_session_key_on_worker(191, 1);
     let mut source_state = PacketLoopState::default();
@@ -2773,7 +2901,7 @@ fn reregistration_replaces_a_pending_removal_and_asks_for_activity_again() {
         RelayTarget::with_control_queue(RelayTargetId::new(191), mailbox, 4);
     // The first add fills the source queue, so every later control waits.
     let (source_tx, mut source_queue) = mpsc::channel(1);
-    let control = RemoteSourceControl::new(source_tx, target, Arc::clone(&rtc_metrics));
+    let control = RemoteSourceControl::new(source_tx, target, Arc::clone(&worker_metrics));
     let mut consumer_state = PacketLoopState::default();
     assert!(
         consumer_state
@@ -2800,15 +2928,15 @@ fn reregistration_replaces_a_pending_removal_and_asks_for_activity_again() {
         Mid::from("cam-down-2"),
     );
 
-    deliver_route_controls(&mut source_queue, &mut source_state, &rtc_metrics);
-    consumer_state.routes.flush_remote_control(&rtc_metrics);
-    deliver_route_controls(&mut source_queue, &mut source_state, &rtc_metrics);
+    deliver_route_controls(&mut source_queue, &mut source_state, &worker_metrics);
+    consumer_state.routes.flush_remote_control(&worker_metrics);
+    deliver_route_controls(&mut source_queue, &mut source_state, &worker_metrics);
     // The withdrawal never left the consumer worker and the target stays.
     assert_eq!(source_state.routes.relay_target_count(src_media), 1);
     assert_eq!(source_state.routes.active_relay_target_count(src_media), 1);
     assert!(!consumer_state.routes.source_is_active(src_media));
-    source_state.routes.flush_remote_control(&rtc_metrics);
-    deliver_route_controls(&mut consumer_queue, &mut consumer_state, &rtc_metrics);
+    source_state.routes.flush_remote_control(&worker_metrics);
+    deliver_route_controls(&mut consumer_queue, &mut consumer_state, &worker_metrics);
     assert!(consumer_state.routes.source_is_active(src_media));
     assert!(
         consumer_state
@@ -2827,9 +2955,9 @@ fn reregistration_replaces_a_pending_removal_and_asks_for_activity_again() {
         .expect("re-registration should wait for capacity")
         .expect("re-registration should create a rollback token");
     consumer_state.routes.rollback_remote_source(registration);
-    deliver_route_controls(&mut source_queue, &mut source_state, &rtc_metrics);
-    consumer_state.routes.flush_remote_control(&rtc_metrics);
-    deliver_route_controls(&mut source_queue, &mut source_state, &rtc_metrics);
+    deliver_route_controls(&mut source_queue, &mut source_state, &worker_metrics);
+    consumer_state.routes.flush_remote_control(&worker_metrics);
+    deliver_route_controls(&mut source_queue, &mut source_state, &worker_metrics);
     assert_eq!(source_state.routes.relay_target_count(src_media), 0);
     // Cancelling an initial add must not accumulate withdrawals under pressure.
     let _ = control.set_pkt_gate(&source, PacketLayerGate::Block);
@@ -2846,7 +2974,7 @@ fn reregistration_replaces_a_pending_removal_and_asks_for_activity_again() {
             .is_none()
     );
     assert!(source_queue.try_recv().is_ok());
-    consumer_state.routes.flush_remote_control(&rtc_metrics);
+    consumer_state.routes.flush_remote_control(&worker_metrics);
     assert!(source_queue.try_recv().is_err());
     assert!(
         consumer_state
@@ -2858,7 +2986,7 @@ fn reregistration_replaces_a_pending_removal_and_asks_for_activity_again() {
 
 #[test]
 fn relay_activity_retries_latest_revision_for_every_target_and_retires_closed_targets() {
-    let metrics = RuntimeMetrics::default().register_rtc_worker();
+    let metrics = RuntimeMetrics::default().register_worker(0);
     let session = test_source_session_key(192);
     let mut state = PacketLoopState::default();
     let media = prepare_source_session(&mut state, &session, Mid::from("cam-up"), 192_000);
@@ -3283,12 +3411,12 @@ fn request_keyframe_ignores_wrong_source_owner() {
     let source_mid = Mid::from("cam-up");
     let mut state = PacketLoopState::default();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let src_media = prepare_source_session(&mut state, &source_session, source_mid, 99_999);
 
     assert!(!request_recovery_kf(
         &mut state,
-        &rtc_metrics,
+        &worker_metrics,
         &wrong_session,
         src_media,
         None,
@@ -3296,9 +3424,9 @@ fn request_keyframe_ignores_wrong_source_owner() {
     ));
 
     assert!(drain_ready_sessions(&mut state).is_empty());
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_forwarded(), 0);
-    assert_eq!(snapshot.rtc_route_control_absorbed(), 0);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Forwarded], 0);
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Absorbed], 0);
 }
 
 #[test]
@@ -3307,12 +3435,12 @@ fn remote_source_packet_gate_ignores_wrong_source_owner() {
     let wrong_session = test_consumer_session_key(141);
     let source_mid = Mid::from("cam-up");
     let mut state = PacketLoopState::default();
-    let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+    let worker_metrics = RuntimeMetrics::default().register_worker(0);
     let src_media = prepare_source_session(&mut state, &source_session, source_mid, 101_010);
 
     apply_route_control_request(
         &mut state,
-        &rtc_metrics,
+        &worker_metrics,
         Instant::now(),
         RouteControlRequest::SetRemoteSourcePacketGate {
             source: TransportSourceKey::new(wrong_session, src_media),

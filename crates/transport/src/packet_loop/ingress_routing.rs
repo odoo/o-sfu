@@ -20,7 +20,7 @@ use o_sfu_rfc::{
     rtp::{self, RtpRtcpMuxPacketKind},
     webrtc,
 };
-use o_sfu_telemetry::metrics::{RtcDatagramDropReason, RtcDatagramRoutePath, RtcMetricsRecorder};
+use o_sfu_telemetry::metrics::{RtcDatagramDropReason, RtcDatagramRoutePath, WorkerMetrics};
 use str0m::{Input, ice::StunMessage, net::Receive};
 use tracing::{debug, trace};
 
@@ -141,12 +141,12 @@ impl<'a> Iterator for CandidateSessionKeys<'a> {
 pub fn route_pkt_to_session_at(
     state: &mut PacketLoopState,
     demux: &mut DemuxRecoveryState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     datagram: &IngressPacket,
 ) {
     match route_cached_pkt(state, metrics, datagram) {
         CachedRouteOutcome::Routed => {
-            metrics.record_rtc_datagram_route(RtcDatagramRoutePath::Indexed);
+            metrics.datagram_routes[RtcDatagramRoutePath::Indexed].increment();
             return;
         }
         CachedRouteOutcome::Malformed => {
@@ -159,7 +159,7 @@ pub fn route_pkt_to_session_at(
     // the source-keyed cooldown before packet fingerprinting so blocked traffic
     // avoids fingerprint work and changing packet bytes cannot evade the limit.
     if demux.is_source_blocked(datagram.source_addr, datagram.received_at) {
-        metrics.record_rtc_datagram_drop(RtcDatagramDropReason::SourceRateLimited);
+        metrics.datagram_drops[RtcDatagramDropReason::SourceRateLimited].increment();
         return;
     }
     let miss_key = PacketLoopRoutingMissKey::new(
@@ -169,7 +169,7 @@ pub fn route_pkt_to_session_at(
     );
     // A negative answer is valid only for the topology that produced it.
     if demux.should_skip_scan(miss_key, &datagram.packet) {
-        metrics.record_rtc_datagram_drop(RtcDatagramDropReason::RecentMissCache);
+        metrics.datagram_drops[RtcDatagramDropReason::RecentMissCache].increment();
         trace!(
             source = %datagram.source_addr,
             "dropping UDP datagram because a recent cache miss already proved no rtc user accepted it"
@@ -192,7 +192,7 @@ pub fn route_pkt_to_session_at(
 /// Attempts routing through a learned source-address pin.
 fn route_cached_pkt(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     datagram: &IngressPacket,
 ) -> CachedRouteOutcome {
     let IngressPacket {
@@ -378,7 +378,7 @@ fn receive_input(datagram: &IngressPacket) -> Option<Input<'_>> {
 /// drop nor a str0m processing error revokes the ownership `accepts` decided.
 fn deliver_datagram(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     session_handle: SessionHandle,
     datagram: &IngressPacket,
     input: Input<'_>,
@@ -389,14 +389,14 @@ fn deliver_datagram(
         return;
     };
     if !admit_rtcp_datagram(session_state, &datagram.packet, datagram.received_at) {
-        metrics.record_rtc_rtcp_ingress_budget_drop();
+        metrics.rtcp_ingress_budget_drops.increment();
         return;
     }
     session_state.prepare_rtp_input(&datagram.packet);
     if let Err(error) = session_state.rtc.handle_input(input) {
         session_state.clear_ingress_context();
         cold_path();
-        report_rtc_input_failure(metrics, session_key, &error);
+        report_rtc_input_failure(metrics, &mut state.input_failure_log, session_key, &error);
         return;
     }
     state.mark_session_dirty_by_handle(session_handle);
@@ -449,7 +449,7 @@ fn record_unknown_src_miss(
 /// Returns `false` if the session disappeared before delivery.
 fn route_packet_to_session(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     session_key: &TransportSessionKey,
     datagram: &IngressPacket,
     input: Input<'_>,
@@ -492,14 +492,14 @@ fn route_packet_to_session(
         }
         (false, _) => {}
     }
-    metrics.record_rtc_datagram_route(RtcDatagramRoutePath::Scan);
+    metrics.datagram_routes[RtcDatagramRoutePath::Scan].increment();
     true
 }
 
 fn route_pkt_by_session(
     state: &mut PacketLoopState,
     demux: &mut DemuxRecoveryState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     miss_key: PacketLoopRoutingMissKey,
     datagram: &IngressPacket,
     input: Input<'_>,
@@ -511,7 +511,7 @@ fn route_pkt_by_session(
         .users
         .get(&session_key)
         .is_some_and(|session_state| session_state.rtc.accepts(&input));
-    metrics.record_rtc_datagram_fallback_scan(1);
+    metrics.record_datagram_fallback_scan(1);
     if !accepts_input {
         record_no_user_miss(demux, metrics, miss_key, datagram);
         return;
@@ -531,7 +531,7 @@ fn route_pkt_by_session(
 fn route_pkt_by_recovery(
     state: &mut PacketLoopState,
     demux: &mut DemuxRecoveryState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     miss_key: PacketLoopRoutingMissKey,
     datagram: &IngressPacket,
     input: Input<'_>,
@@ -548,7 +548,7 @@ fn route_pkt_by_recovery(
             session_key,
             examined_sessions,
         } => {
-            metrics.record_rtc_datagram_fallback_scan(examined_sessions);
+            metrics.record_datagram_fallback_scan(examined_sessions);
             session_key
         }
         IndexedSessionRecoveryOutcome::NoMatch { examined_sessions } => {
@@ -558,7 +558,7 @@ fn route_pkt_by_recovery(
                 } else {
                     (None, 0, true)
                 };
-            metrics.record_rtc_datagram_fallback_scan(
+            metrics.record_datagram_fallback_scan(
                 examined_sessions.saturating_add(overflowed_examined),
             );
             if let Some(session_key) = overflowed_match {
@@ -567,7 +567,7 @@ fn route_pkt_by_recovery(
                 if complete {
                     record_no_user_miss(demux, metrics, miss_key, datagram);
                 } else {
-                    metrics.record_rtc_datagram_drop(RtcDatagramDropReason::NoUser);
+                    metrics.datagram_drops[RtcDatagramDropReason::NoUser].increment();
                     if demux.record_incomplete_probe(datagram.source_addr, datagram.received_at) {
                         trace!(
                             source = %datagram.source_addr,
@@ -627,8 +627,8 @@ fn scan_overflowed_sessions(
     (None, probe_count, overflowed <= probe_count)
 }
 
-fn drop_malformed_datagram(metrics: &RtcMetricsRecorder, source_addr: SocketAddr) {
-    metrics.record_rtc_datagram_drop(RtcDatagramDropReason::Malformed);
+fn drop_malformed_datagram(metrics: &WorkerMetrics, source_addr: SocketAddr) {
+    metrics.datagram_drops[RtcDatagramDropReason::Malformed].increment();
     trace!(
         source = %source_addr,
         "ignoring malformed UDP datagram in rtc packet loop"
@@ -637,11 +637,11 @@ fn drop_malformed_datagram(metrics: &RtcMetricsRecorder, source_addr: SocketAddr
 
 fn record_no_user_miss(
     demux: &mut DemuxRecoveryState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     miss_key: PacketLoopRoutingMissKey,
     datagram: &IngressPacket,
 ) {
-    metrics.record_rtc_datagram_drop(RtcDatagramDropReason::NoUser);
+    metrics.datagram_drops[RtcDatagramDropReason::NoUser].increment();
     record_unknown_src_miss(demux, miss_key, datagram);
     trace!(
         source = %datagram.source_addr,

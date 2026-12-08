@@ -25,9 +25,13 @@ use crate::{
         UserOutboundQueueLimits, UserOutboundReceiver, UserOutboundSender,
     },
     runtime::{
-        metrics::{RuntimeMetrics, WsSessionLoopExitReason as LoopExit},
+        metrics::RuntimeMetrics,
         telemetry::{
             self,
+            metrics::{
+                WsBusClientFrameKind, WsConnectionStage, WsSessionLoopExitReason as LoopExit,
+                WsStartupFailureKind,
+            },
             schema::{event as telemetry_event, field as telemetry_field},
         },
         websocket_server::{ClientBatchDecodeFailureKind, decode_client_batch},
@@ -67,7 +71,7 @@ pub(super) async fn run(
             telemetry_field::REMOTE_ADDRESS,
             field::display(remote.as_ref()),
         );
-        services.metrics.record_ws_connection_accepted();
+        services.metrics.ws().connections[WsConnectionStage::Accepted].increment();
         let handshake_span = telemetry::ws_handshake_span();
         handshake_span.record(
             telemetry_field::REMOTE_ADDRESS,
@@ -90,9 +94,9 @@ async fn establish(
     remote: Arc<str>,
     permit: PreAuthWebSocketPermit,
 ) -> Option<AuthenticatedSession> {
-    let _guard = services.metrics.track_ws_handshake();
+    let _guard = services.metrics.ws().handshake_duration.start_timer();
     let auth = {
-        let _guard = services.metrics.track_ws_authentication();
+        let _guard = services.metrics.ws().auth_duration.start_timer();
         handshake::authenticate(&services, &mut socket).await
     };
     let (mut writer, reader) = socket.split();
@@ -131,7 +135,7 @@ async fn establish(
         metrics: Arc::clone(&services.metrics),
         shutdown: services.shutdown,
     };
-    session.metrics.record_ws_user_joined();
+    session.metrics.ws().connections[WsConnectionStage::Joined].increment();
     session.record_current_span();
     if session.shutdown.is_cancelled() {
         session
@@ -217,7 +221,7 @@ async fn admit(
 impl AuthenticatedSession {
     async fn serve(mut self) {
         self.record_current_span();
-        self.metrics.record_ws_user_loop_started();
+        self.metrics.ws().user_loops_started.increment();
         let exit = self.run_loop().await;
         self.finish(exit).await;
     }
@@ -238,7 +242,7 @@ impl AuthenticatedSession {
 
     async fn start(mut self) -> Option<Self> {
         let metrics = Arc::clone(&self.metrics);
-        let _guard = metrics.track_ws_user_initialization();
+        let _guard = metrics.ws().user_initialize_duration.start_timer();
         let span = telemetry::activated_span(info_span!(
             "user.initialize",
             room_id = %self.user.room_id(),
@@ -275,7 +279,8 @@ impl AuthenticatedSession {
                     outcome = "user_initialize_failed",
                     "failed to initialize websocket user"
                 );
-                self.metrics.record_ws_user_initialize_failure();
+                self.metrics.ws().startup_failures[WsStartupFailureKind::SessionInitialize]
+                    .increment();
                 return Err(SessionExit::BeforeLoop(None));
             }
         };
@@ -291,7 +296,7 @@ impl AuthenticatedSession {
             connection_id = ?self.user.connection_id(),
             "failed to send user startup payload"
         );
-        self.metrics.record_ws_startup_send_failure();
+        self.metrics.ws().startup_failures[WsStartupFailureKind::StartupSend].increment();
         warn!(
             event = telemetry_event::WS_JOIN_FAILED,
             user_id = ?self.user.user_id(),
@@ -312,7 +317,7 @@ impl AuthenticatedSession {
             close_writer_bounded(&mut self.writer, close).await;
         }
         if let Some(reason) = reason {
-            self.metrics.record_ws_user_loop_exit(reason);
+            self.metrics.ws().user_loop_exits[reason].increment();
             info!(
                 event = telemetry_event::WS_CONNECTION_CLOSED,
                 connection_id = ?self.user.connection_id(),
@@ -461,7 +466,7 @@ impl AuthenticatedSession {
 
     async fn handle_binary(&mut self, payload: &[u8]) -> Option<SessionExit> {
         let Ok(payload) = str::from_utf8(payload) else {
-            self.metrics.record_ws_bus_invalid_input_failure();
+            self.metrics.ws().record_bus_invalid_input();
             warn!("received websocket binary frame with invalid UTF-8");
             return Some(self.client_error(CloseCode::ProtocolError).await);
         };
@@ -475,25 +480,29 @@ impl AuthenticatedSession {
                 let failure = error.kind();
                 match failure {
                     ClientBatchDecodeFailureKind::InvalidInput => {
-                        self.metrics.record_ws_bus_invalid_input_failure();
+                        self.metrics.ws().record_bus_invalid_input();
                     }
                     ClientBatchDecodeFailureKind::UnsupportedFeature => {
-                        self.metrics.record_ws_bus_unsupported_feature_failure();
+                        self.metrics.ws().record_bus_unsupported_feature();
                     }
                 }
                 warn!(?failure, "failed to decode client websocket batch");
                 return Some(self.client_error(CloseCode::ProtocolError).await);
             }
         };
-        self.metrics.record_ws_bus_batch_received(batch.len());
+        self.metrics.ws().record_bus_batch_received(batch.len());
         let mut output = UserOutput::new();
         for envelope in batch {
             if let Some(exit) = self.shutdown_exit() {
                 return Some(exit);
             }
             match &envelope {
-                ClientEnvelope::Request { .. } => self.metrics.record_ws_bus_client_request(),
-                ClientEnvelope::Message(_) => self.metrics.record_ws_bus_client_message(),
+                ClientEnvelope::Request { .. } => {
+                    self.metrics.ws().bus_client_frames[WsBusClientFrameKind::Request].increment();
+                }
+                ClientEnvelope::Message(_) => {
+                    self.metrics.ws().bus_client_frames[WsBusClientFrameKind::Message].increment();
+                }
                 ClientEnvelope::Response { .. } => {}
             }
             let result = self.user.apply_client_envelope(envelope).await;
@@ -549,7 +558,8 @@ impl AuthenticatedSession {
                 match result {
                     Ok(batch_count) => {
                         self.metrics
-                            .record_ws_bus_batches_sent(batch_count, envelope_count);
+                            .ws()
+                            .record_bus_batches_sent(batch_count, envelope_count);
                         None
                     }
                     Err(code) => Some(self.outbound_error(code, true)),
@@ -590,7 +600,7 @@ impl AuthenticatedSession {
             );
             return SessionExit::closing(LoopExit::OutboundCloseSignal, CloseCode::Kicked);
         }
-        self.metrics.record_ws_bus_send_failure();
+        self.metrics.ws().record_bus_send_failure();
         if log_send_failure {
             debug!(
                 close_code = u16::from(code),

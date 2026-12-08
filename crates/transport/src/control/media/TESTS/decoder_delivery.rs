@@ -1,13 +1,14 @@
 use std::time::{Duration, Instant};
 
+use o_sfu_telemetry::metrics::RtcRouteControlOutcome;
 use str0m::media::{Mid, Rid};
 
 use super::{
     Bitrate, ConsumerActivity, ConsumerRouteControl, KeyframeRequestKind, ProducerActivity,
-    RuntimeMetricsSnapshotTestExt, SourceActivityRevision, SourceActivityUpdate,
-    SourceKeyframeRequest, TransportConsumerRoute, TransportSourceKey, WorkerMediaControlBatch,
-    WorkerMediaControlBatchOutcome, apply_media_control_batch, apply_source_activity,
-    arm_route_repair, assert_consumer_packet_gate, drain_ready_sessions,
+    SourceActivityRevision, SourceActivityUpdate, SourceKeyframeRequest, TransportConsumerRoute,
+    TransportSourceKey, WorkerMediaControlBatch, WorkerMediaControlBatchOutcome,
+    apply_media_control_batch, apply_source_activity, arm_route_repair,
+    assert_consumer_packet_gate, drain_ready_sessions,
     fixtures::{LocalVideoRoute, prepare_pending_selected_rid_route, set_consumer_packet_gate_at},
     install_video_route_with_gate, retry_source_kf, route_repair_is_armed,
     test_consumer_session_key,
@@ -36,7 +37,10 @@ fn changed_selection_refreshes_fallback_until_consumer_teardown() {
     assert!(!route.observe_rid_ready(fallback_rid, false, now + Duration::from_millis(10)));
     route.assert_packet_gate(PacketLayerGate::Block, Some(changed_selection));
     route.assert_source_ready();
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 1);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        1
+    );
     route.state.remove_consumer_route(
         &route.consumer_session,
         route.consumer_media,
@@ -44,7 +48,7 @@ fn changed_selection_refreshes_fallback_until_consumer_teardown() {
     );
     retry_source_kf(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         SourceKeyframeRequest {
             src_media: route.src_media,
             rid: Some(fallback_rid),
@@ -53,7 +57,10 @@ fn changed_selection_refreshes_fallback_until_consumer_teardown() {
         now + Duration::from_secs(1),
     );
     assert!(drain_ready_sessions(&mut route.state).is_empty());
-    assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 1);
+    assert_eq!(
+        route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+        1
+    );
 }
 
 #[test]
@@ -88,7 +95,10 @@ fn routes_without_pending_selection_do_not_request_fallback_refresh() {
         let mut route = LocalVideoRoute::with_rid_gate(532, 88_922, fallback_rid, packet_gate);
         assert!(!route.observe_rid_ready(fallback_rid, false, Instant::now()));
         assert!(drain_ready_sessions(&mut route.state).is_empty());
-        assert_eq!(route.metrics.snapshot().rtc_route_control_forwarded(), 0);
+        assert_eq!(
+            route.metrics.worker_totals().route_control[RtcRouteControlOutcome::Forwarded],
+            0
+        );
     }
 }
 
@@ -110,7 +120,7 @@ fn inactive_selection_does_not_request_fallback_refresh() -> Result<(), &'static
     let now = Instant::now();
     let _ = apply_media_control_batch(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         Bitrate::from_mbps(10),
         now,
         WorkerMediaControlBatch::ConsumerFollowUp(vec![
@@ -164,7 +174,7 @@ fn selected_keyframe_suppresses_sibling_fallback_for_that_packet() -> Result<(),
         );
         let WorkerMediaControlBatchOutcome::Consumers(results) = apply_media_control_batch(
             &mut route.state,
-            &route.rtc_metrics,
+            &route.worker_metrics,
             Bitrate::from_mbps(10),
             now,
             WorkerMediaControlBatch::ConsumerFollowUp(vec![
@@ -213,7 +223,7 @@ fn unchanged_and_rejected_source_activity_preserve_repair() -> Result<(), &'stat
     ] {
         apply_source_activity(
             &mut route.state,
-            &route.rtc_metrics,
+            &route.worker_metrics,
             source.clone(),
             update,
             now,
@@ -223,7 +233,7 @@ fn unchanged_and_rejected_source_activity_preserve_repair() -> Result<(), &'stat
     }
     apply_source_activity(
         &mut route.state,
-        &route.rtc_metrics,
+        &route.worker_metrics,
         source,
         SourceActivityUpdate::new(ProducerActivity::Inactive, revision.next()),
         now,

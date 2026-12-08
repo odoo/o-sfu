@@ -3,8 +3,7 @@ use tokio::task::unconstrained;
 
 use super::fixtures::*;
 use crate::{
-    core::prelude::TransportSessionHealth,
-    runtime::telemetry::metrics::{MetricName, test_support::RuntimeMetricsSnapshotLookup},
+    core::prelude::TransportSessionHealth, runtime::telemetry::metrics::WsSessionLoopExitReason,
 };
 
 #[tokio::test]
@@ -90,8 +89,8 @@ async fn websocket_closes_when_pong_times_out() -> TestResult {
         wait_for_session_cleanup(&room, &user_id).await,
         "pong timeout should clean the session",
     )?;
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.ws_user_loop_exits_ping_timeout(), 1);
+    let exits = &server.state.metrics.ws().user_loop_exits;
+    assert_eq!(exits[WsSessionLoopExitReason::PingTimeout].get(), 1);
     server.shutdown().await;
     Ok(())
 }
@@ -191,14 +190,13 @@ async fn shutdown_waits_for_in_flight_mutations_and_retires_sessions_once() -> T
     timeout(Duration::from_secs(1), session_drain).await?;
     assert!(!room.test_api().has_session(&admitted_id).await);
     assert!(!room.test_api().has_session(&joining_id).await);
-    let metrics = server.state.metrics.snapshot();
-    assert_eq!(metrics.active_transport_users(), 0);
-    assert_eq!(metrics.ws_user_loop_exits_runtime_shutdown(), 1);
-    assert_eq!(metrics.ws_handshake_rejected_timeout(), 0);
-    assert_eq!(metrics.ws_handshake_rejected_authentication_failed(), 0);
-    assert_eq!(metrics.ws_handshake_rejected_protocol_error(), 0);
-    assert_eq!(metrics.ws_handshake_rejected_room_full(), 0);
-    assert_eq!(metrics.ws_handshake_rejected_error(), 0);
+    assert_eq!(server.state.metrics.transport().active_users.get(), 0);
+    let ws = server.state.metrics.ws();
+    let shutdown_exits = ws.user_loop_exits[WsSessionLoopExitReason::RuntimeShutdown].get();
+    assert_eq!(shutdown_exits, 1);
+    for (rejection, count) in ws.handshake_rejections.iter() {
+        assert_eq!(count.get(), 0, "{rejection:?}");
+    }
     server.shutdown().await;
     Ok(())
 }
@@ -353,7 +351,7 @@ async fn overflow_does_not_revive_a_replaced_session() -> TestResult {
                     "driver should broadcast",
                 )?;
             }
-            assert!(metrics.snapshot().ws_outbound_queue_overflows() > 0);
+            assert!(metrics.ws().outbound_queue_overflows.get() > 0);
             let join = room
                 .test_api()
                 .commit_join(
@@ -375,10 +373,7 @@ async fn overflow_does_not_revive_a_replaced_session() -> TestResult {
         Some(CloseCode::Library(4108))
     );
     assert_eq!(
-        metrics.snapshot().counter_value(
-            MetricName::WsUserLoopExitsTotal,
-            &[("reason", "outbound_queue_overflow")],
-        ),
+        metrics.ws().user_loop_exits[WsSessionLoopExitReason::OutboundQueueOverflow].get(),
         1
     );
     assert_eq!(
@@ -426,7 +421,7 @@ async fn assert_transport_disconnect(
 }
 
 async fn wait_for_active_transport_users(server: &TestServer, expected: i64) -> Option<()> {
-    wait_until(|| server.state.metrics.snapshot().active_transport_users() == expected).await
+    wait_until(|| server.state.metrics.transport().active_users.get() == expected).await
 }
 
 async fn wait_until(mut condition: impl FnMut() -> bool) -> Option<()> {

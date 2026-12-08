@@ -29,11 +29,7 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use super::{AdmittedSocket, serve_connection, serve_connections};
 use crate::{
     config::HttpConfig,
-    runtime::{
-        RuntimeMetrics,
-        telemetry::metrics::{MetricName, test_support::RuntimeMetricsSnapshotLookup},
-        test_support::RuntimeTestBuilder,
-    },
+    runtime::{RuntimeMetrics, test_support::RuntimeTestBuilder},
 };
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -266,12 +262,7 @@ async fn upgrade_retains_capacity_until_socket_closes() -> Result<()> {
     let (socket, _) = timeout(TEST_TIMEOUT, connect_async(format!("ws://{address}/"))).await??;
     let mut rejected = TcpStream::connect(address).await?;
     assert_closed(&mut rejected).await?;
-    assert_eq!(
-        metrics
-            .snapshot()
-            .counter_value(MetricName::HttpConnectionRejectionsTotal, &[]),
-        1
-    );
+    assert_eq!(metrics.http().connection_rejections.get(), 1);
     drop(socket);
     timeout(TEST_TIMEOUT, closed.notified()).await?;
     let mut admitted = TcpStream::connect(address).await?;

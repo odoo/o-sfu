@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RtcRemoteControlDropKind};
+use o_sfu_telemetry::metrics::{RtcRemoteControlDropKind, WorkerMetrics};
 use str0m::media::{Mid, Rid};
 use tracing::debug;
 
@@ -456,7 +456,7 @@ impl RouteSource {
     pub(super) fn send_relay_activity(
         &self,
         target_id: RelayTargetId,
-        rtc_metrics: &RtcMetricsRecorder,
+        worker_metrics: &WorkerMetrics,
     ) -> Option<RemoteControlSendOutcome> {
         let relay = self.relay.as_ref()?;
         let update = SourceActivityUpdate::new(
@@ -469,7 +469,7 @@ impl RouteSource {
                 source: relay.source().clone(),
                 update,
             },
-            rtc_metrics,
+            worker_metrics,
             RtcRemoteControlDropKind::SourceActivity,
         ))
     }

@@ -1,7 +1,6 @@
 use std::{panic::catch_unwind, slice, time::Duration};
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{MetricName, test_support::RuntimeMetricsSnapshotLookup};
 use tokio::{task::yield_now, time::timeout};
 
 use super::*;
@@ -34,9 +33,7 @@ async fn assert_terminal_after_sink_panic(backend: RtcUdpIoBackend) {
     let session_key = test_transport_session_key(1, 0, 1, UserId::Integer(1));
     assert_eq!(failed_worker.session_transport_health(&session_key), None);
     let sink = RegisteredPacketSink::new(Arc::new(PanickingSink), PacketSinkKind::Recording);
-    let metrics = Arc::clone(&failed_worker.metrics);
-    let packet_recorder = metrics.register_rtp_worker();
-    let control_recorder = metrics.register_rtc_worker();
+    let recorder = failed_worker.metrics.register_worker(0);
     let probe_session = session_key.clone();
     let probe_result = failed_worker
         .probe_debug_worker(move |_: &PacketLoopState, _: &WorkerCommandContext<'_>| {
@@ -51,9 +48,7 @@ async fn assert_terminal_after_sink_panic(backend: RtcUdpIoBackend) {
             let forwards = [ForwardingDestination::from_packet_sink(src_media, sink)];
             flush_packet_forwards(
                 &mut PacketLoopState::default(),
-                &metrics,
-                &packet_recorder,
-                &control_recorder,
+                &recorder,
                 &packet,
                 &forwards,
             );
@@ -94,21 +89,9 @@ async fn assert_terminal_after_sink_panic(backend: RtcUdpIoBackend) {
         failed_worker.active_speaker_source_snapshot().await,
         Err(TransportAdapterError::TransportUnavailable)
     );
-    assert_eq!(
-        failed_worker
-            .metrics
-            .snapshot()
-            .counter_value(MetricName::RtcWorkerTerminalFailuresTotal, &[]),
-        1
-    );
+    assert_eq!(failed_worker.metrics.worker_totals().terminal_failures, 1);
     failed_worker.wait_for_shutdown().await;
-    assert_eq!(
-        failed_worker
-            .metrics
-            .snapshot()
-            .counter_value(MetricName::RtcWorkerTerminalFailuresTotal, &[]),
-        1
-    );
+    assert_eq!(failed_worker.metrics.worker_totals().terminal_failures, 1);
     assert!(other_worker.is_usable());
     assert!(matches!(
         other_worker.active_speaker_source_snapshot().await,

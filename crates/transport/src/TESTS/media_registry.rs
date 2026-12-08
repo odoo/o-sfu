@@ -439,7 +439,7 @@ fn rejected_negotiated_ssrc_binding_does_not_clear_existing_owner() {
 #[test]
 fn expired_local_and_relay_speakers_resolve_the_same_room_once() {
     let mut state = PacketLoopState::default();
-    let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+    let worker_metrics = RuntimeMetrics::default().register_worker(0);
     let session = test_transport_session_key(31, 0, 32, UserId::Integer(33));
     let local_id = state.register_media_handle(RegisteredMediaHandle::Producer {
         session_key: session.clone(),
@@ -452,7 +452,7 @@ fn expired_local_and_relay_speakers_resolve_the_same_room_once() {
             .routes
             .register_remote_source(
                 &TransportSourceKey::new(session.clone(), relay_id),
-                remote_source_control(control_tx, RelayTargetId::new(1), rtc_metrics,),
+                remote_source_control(control_tx, RelayTargetId::new(1), worker_metrics,),
             )
             .is_ok()
     );

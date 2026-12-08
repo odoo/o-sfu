@@ -5,7 +5,7 @@ use std::{
 };
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::{
     ice::{StunMessage, TransId},
     net::Protocol,
@@ -50,7 +50,7 @@ pub struct IngressRoutingBenchFixture {
     state: PacketLoopState,
     demux: DemuxRecoveryState,
     _metrics: RuntimeMetrics,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     datagram: IngressPacket,
 }
 
@@ -67,7 +67,7 @@ impl IngressRoutingBenchFixture {
         let session_key = test_transport_session_key(61, 0, 62, UserId::Integer(63));
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
 
         let bootstrap_succeeded = bootstrap::test_support::ensure_session_rtc_state(
             &mut state.users,
@@ -102,7 +102,7 @@ impl IngressRoutingBenchFixture {
             state,
             demux: DemuxRecoveryState::new(),
             _metrics: metrics,
-            rtc_metrics,
+            worker_metrics,
             datagram: udp_datagram(source_addr, candidate_addr, packet),
         }
     }
@@ -123,13 +123,13 @@ impl IngressRoutingBenchFixture {
         let candidate_addr = SocketAddr::from(([127, 0, 0, 1], 46_010));
         let state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let mut fixture = Self {
             mode: IngressRoutingMode::UnknownSourceMiss,
             state,
             demux: DemuxRecoveryState::new(),
             _metrics: metrics,
-            rtc_metrics,
+            worker_metrics,
             datagram: udp_datagram(source_addr, candidate_addr, packet),
         };
         fixture.route_once();
@@ -151,7 +151,7 @@ impl IngressRoutingBenchFixture {
         route_pkt_to_session_at(
             &mut self.state,
             &mut self.demux,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &self.datagram,
         );
     }
@@ -176,7 +176,7 @@ impl IngressBurstBenchFixture {
             routed += route_queued_ingress_datagrams_for_benchmark(
                 &mut self.routing.state,
                 &mut self.routing.demux,
-                &self.routing.rtc_metrics,
+                &self.routing.worker_metrics,
                 self.ingress.ingress_mut(),
                 enqueued,
             );

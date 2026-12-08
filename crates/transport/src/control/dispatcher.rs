@@ -10,7 +10,7 @@ use std::{
     time::Instant,
 };
 
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use tokio::sync::oneshot;
 
 use super::{
@@ -33,7 +33,7 @@ pub struct WorkerCommandContext<'a> {
     pub now: Instant,
     pub config: &'a RtcWorkerConfig,
     pub runtime_metrics: &'a RuntimeMetrics,
-    pub rtc_metrics: &'a RtcMetricsRecorder,
+    pub worker_metrics: &'a WorkerMetrics,
 }
 
 impl WorkerCommandContext<'_> {
@@ -184,14 +184,14 @@ pub fn handle_worker_command(
             response,
             Ok(media::apply_media_control_batch(
                 state,
-                context.rtc_metrics,
+                context.worker_metrics,
                 context.config.bitrate_limits.max_bitrate_out(),
                 context.now,
                 batch,
             )),
         ),
         RtcWorkerCommand::RouteControl(request) => {
-            media::apply_route_control_request(state, context.rtc_metrics, context.now, request);
+            media::apply_route_control_request(state, context.worker_metrics, context.now, request);
         }
         RtcWorkerCommand::RegisterTcpOutbox {
             peer_addr,

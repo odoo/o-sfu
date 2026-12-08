@@ -1,5 +1,6 @@
 use std::{net::Ipv4Addr, time::Duration};
 
+use o_sfu_telemetry::metrics::{HttpDisconnectResponseStatus, HttpRoute};
 use tokio::{
     sync::oneshot,
     task::{JoinHandle, yield_now},
@@ -142,7 +143,7 @@ async fn shutdown_drains_lost_disconnect_request_through_all_room_effects() -> T
             .await
             .is_err()
     );
-    assert_eq!(state.metrics.snapshot().active_transport_users(), 2);
+    assert_eq!(state.metrics.transport().active_users.get(), 2);
     assert_eq!(state.session_tasks.len(), 1);
     release.send(())?;
     timeout(MUTATION_TIMEOUT, server).await???;
@@ -157,9 +158,9 @@ async fn shutdown_drains_lost_disconnect_request_through_all_room_effects() -> T
     );
     assert!(room_manager.get_by_uuid(rooms[1].uuid()).await.is_none());
     assert!(room_manager.get_by_uuid(rooms[0].uuid()).await.is_some());
-    let metrics = state.metrics.snapshot();
-    assert_eq!(metrics.active_transport_users(), 0);
-    assert_eq!(metrics.http_disconnect_success(), 1);
+    assert_eq!(state.metrics.transport().active_users.get(), 0);
+    let responses = &state.metrics.http().disconnect_responses;
+    assert_eq!(responses[HttpDisconnectResponseStatus::Success].get(), 1);
     Ok(())
 }
 
@@ -246,8 +247,9 @@ async fn lost_disconnect_requests_retain_the_mutation_bound() -> TestResult {
         ));
     }
     assert!(test.room_manager.get_by_uuid(room.uuid()).await.is_none());
-    assert_eq!(test.state.metrics.snapshot().active_transport_users(), 0);
-    assert_eq!(test.state.metrics.snapshot().http_disconnect_success(), 2);
+    assert_eq!(test.state.metrics.transport().active_users.get(), 0);
+    let responses = &test.state.metrics.http().disconnect_responses;
+    assert_eq!(responses[HttpDisconnectResponseStatus::Success].get(), 2);
     Ok(())
 }
 
@@ -370,11 +372,11 @@ async fn disconnect_route_updates_metrics_for_all_outcomes() -> TestResult {
     )
     .await?;
 
-    let metrics = state.metrics.snapshot();
-    assert_eq!(metrics.http_disconnect_requests(), 3);
-    assert_eq!(metrics.http_disconnect_bad_request(), 1);
-    assert_eq!(metrics.http_disconnect_unprocessable_entity(), 1);
-    assert_eq!(metrics.http_disconnect_success(), 1);
+    let http = state.metrics.http();
+    assert_eq!(http.requests(HttpRoute::Disconnect), 3);
+    for (status, count) in http.disconnect_responses.iter() {
+        assert_eq!(count.get(), 1, "{status:?}");
+    }
     Ok(())
 }
 

@@ -19,7 +19,7 @@ use std::{
 };
 
 use o_sfu_rfc::tcp_framing::TcpFrame;
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use tokio::{
     runtime::Builder as TokioRuntimeBuilder,
     sync::{Semaphore, mpsc, oneshot},
@@ -86,7 +86,7 @@ impl PacketLoopStartup {
             self.announced_ip,
             self.rtc_port_range,
             backend,
-            &self.config.rtc_metrics,
+            &self.config.worker_metrics,
             self.ingress,
             self.packet_tx,
             self.recycle_rx,
@@ -146,7 +146,7 @@ fn spawn_tokio_packet_loop(
     let (startup_tx, startup_rx) = std_mpsc::sync_channel(1);
     let terminal = Arc::clone(&startup.terminal);
     let shutdown = startup.shutdown.clone();
-    let rtc_metrics = Arc::clone(&startup.config.rtc_metrics);
+    let worker_metrics = Arc::clone(&startup.config.worker_metrics);
     let media_worker_id = startup.media_worker_id;
     let thread = thread::Builder::new()
         .name(thread_name)
@@ -177,7 +177,7 @@ fn spawn_tokio_packet_loop(
                 &terminal,
                 started.get(),
                 &shutdown,
-                &rtc_metrics,
+                &worker_metrics,
                 media_worker_id,
                 outcome,
             );
@@ -194,7 +194,7 @@ fn spawn_io_uring_packet_loop(
     let (startup_tx, startup_rx) = std_mpsc::sync_channel(1);
     let terminal = Arc::clone(&startup.terminal);
     let shutdown = startup.shutdown.clone();
-    let rtc_metrics = Arc::clone(&startup.config.rtc_metrics);
+    let worker_metrics = Arc::clone(&startup.config.worker_metrics);
     let media_worker_id = startup.media_worker_id;
     let thread = thread::Builder::new()
         .name(thread_name)
@@ -207,7 +207,7 @@ fn spawn_io_uring_packet_loop(
                 &terminal,
                 started.get(),
                 &shutdown,
-                &rtc_metrics,
+                &worker_metrics,
                 media_worker_id,
                 outcome,
             );
@@ -220,7 +220,7 @@ fn mark_thread_exit(
     terminal: &AtomicBool,
     started: bool,
     shutdown: &CancellationToken,
-    rtc_metrics: &RtcMetricsRecorder,
+    worker_metrics: &WorkerMetrics,
     media_worker_id: MediaWorkerId,
     outcome: Result<(), Box<dyn Any + Send>>,
 ) {
@@ -234,7 +234,7 @@ fn mark_thread_exit(
         );
     }
     if started && (panicked || !shutdown.is_cancelled()) {
-        rtc_metrics.record_rtc_worker_terminal_failure();
+        worker_metrics.terminal_failures.increment();
         warn!(
             ?media_worker_id,
             "rtc packet loop worker exited unexpectedly"
@@ -325,7 +325,7 @@ impl RtcWorker {
         let packet_loop_inputs =
             super::PacketLoopInputReceivers::new(command_rx, relay_rx, shutdown.clone());
         let metrics = &deps.metrics;
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(assignment.media_worker_id.as_usize());
         let packet_loop_config = PacketLoopConfig {
             worker: RtcWorkerConfig {
                 bitrate_limits: config.bitrate_limits,
@@ -338,9 +338,7 @@ impl RtcWorker {
             packet_sink_registry: Arc::clone(&deps.packet_sink_registry),
             source_policy_signal,
             metrics: Arc::clone(metrics),
-            rtp_metrics: metrics
-                .register_rtp_worker_for_media_worker(assignment.media_worker_id.as_usize()),
-            rtc_metrics: Arc::clone(&rtc_metrics),
+            worker_metrics: Arc::clone(&worker_metrics),
             packet_loop_delay,
         };
         let startup = PacketLoopStartup {
@@ -377,7 +375,7 @@ impl RtcWorker {
             thread: Mutex::new(Some(thread)),
             join_completion: CancellationToken::new(),
             observation_permits: Semaphore::new(OBSERVATION_CONCURRENCY_LIMIT),
-            rtc_metrics,
+            worker_metrics,
         })
     }
 
@@ -484,7 +482,7 @@ impl RtcWorker {
             return timeout(OBSERVATION_DEADLINE, observation)
                 .await
                 .map_err(|_elapsed| {
-                    self.rtc_metrics.record_rtc_worker_observation_timeout(kind);
+                    self.worker_metrics.observation_timeouts[kind].increment();
                     TransportAdapterError::TransportUnavailable
                 })?;
         }

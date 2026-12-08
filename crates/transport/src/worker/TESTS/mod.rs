@@ -32,8 +32,9 @@ use o_sfu_router::{
 };
 use o_sfu_telemetry::{
     metrics::{
-        RtcMetricsRecorder, RtcNackDirection, RtcRouteControlOutcome, RtpMetricsRecorder,
-        RuntimeMetrics, test_support::RuntimeMetricsSnapshotTestExt,
+        RtcDatagramDropReason, RtcDatagramRoutePath, RtcKeyframeRequestOutcome, RtcNackDirection,
+        RtcRelayEnqueueResult, RtcRouteControlOutcome, RtpForwardDestinationKind, RtpRelayDropKind,
+        RuntimeMetrics, WorkerMetrics,
     },
     schema::event::TRANSPORT_HEALTH_CHANGED,
 };
@@ -161,7 +162,7 @@ struct IngressRoutingHarness {
     packet_loop_state: PacketLoopState,
     demux: super::super::packet_loop::routing_miss::DemuxRecoveryState,
     metrics: RuntimeMetrics,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     source_addr: SocketAddr,
     candidate_addr: SocketAddr,
 }
@@ -169,12 +170,12 @@ struct IngressRoutingHarness {
 impl IngressRoutingHarness {
     fn new(source_port: u16, candidate_port: u16) -> Self {
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         Self {
             packet_loop_state: PacketLoopState::default(),
             demux: super::super::packet_loop::routing_miss::DemuxRecoveryState::new(),
             metrics,
-            rtc_metrics,
+            worker_metrics,
             source_addr: SocketAddr::from(([127, 0, 0, 1], source_port)),
             candidate_addr: SocketAddr::from(([127, 0, 0, 1], candidate_port)),
         }
@@ -188,7 +189,7 @@ impl IngressRoutingHarness {
         route_pkt_to_session_at(
             &mut self.packet_loop_state,
             &mut self.demux,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &IngressPacket {
                 source_addr: self.source_addr,
                 candidate_addr: self.candidate_addr,
@@ -375,7 +376,7 @@ fn test_socket() -> Result<SharedRtcSocket, &'static str> {
         .map_err(|_error| "test socket should have a local addr")?;
     let socket = RtcUdpSocket::from_std(socket, RtcUdpIoBackend::Tokio)
         .map_err(|_error| "test socket should convert")?;
-    let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+    let worker_metrics = RuntimeMetrics::default().register_worker(0);
     let (ingress, packet_tx, recycle_rx) = RtcIngress::new();
     Ok(SharedRtcSocket {
         udp_candidate_addr: addr,
@@ -383,12 +384,12 @@ fn test_socket() -> Result<SharedRtcSocket, &'static str> {
             socket.clone(),
             addr,
             addr,
-            Arc::clone(&rtc_metrics),
+            Arc::clone(&worker_metrics),
             packet_tx,
             recycle_rx,
         ),
         ingress,
-        egress: RtcEgress::new(socket, addr, rtc_metrics),
+        egress: RtcEgress::new(socket, addr, worker_metrics),
     })
 }
 
@@ -706,7 +707,7 @@ fn route_feedback_cases() -> [RouteFeedbackCase; 6] {
 fn populate_forward_routes(
     state: &PacketLoopState,
     packet_sinks: &RoomPacketSinkRegistry,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     pending_packets: &mut [super::super::packet_loop::forwarded_packet::ForwardedPacket],
     forwards: &mut Vec<ForwardingDestination>,
 ) {
@@ -724,25 +725,24 @@ fn populate_forward_routes(
             &packet_sink_cache,
             forwards,
         ) {
-            metrics.record_rtc_route_control(match decision {
+            let outcome = match decision {
                 PacketGateDecision::Allowed => RtcRouteControlOutcome::LayerAllowed,
                 PacketGateDecision::Dropped => RtcRouteControlOutcome::LayerDropped,
-            });
+            };
+            metrics.route_control[outcome].increment();
         }
     }
 }
 
 fn flush_only_packet_forwards(
     state: &mut PacketLoopState,
-    metrics: &RuntimeMetrics,
-    rtp_metrics: &RtpMetricsRecorder,
-    rtc_recorder: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     buffers: &PacketLoopBuffers,
     forwards: &[ForwardingDestination],
 ) {
     assert_eq!(buffers.pending_packets.len(), 1);
     if let Some(packet) = buffers.pending_packets.first() {
-        flush_packet_forwards(state, metrics, rtp_metrics, rtc_recorder, packet, forwards);
+        flush_packet_forwards(state, metrics, packet, forwards);
     }
 }
 
@@ -752,8 +752,7 @@ struct PacketLoopHarness {
     forwarder: PacketForwarder,
     forwards: Vec<ForwardingDestination>,
     metrics: RuntimeMetrics,
-    rtp_metrics: Arc<RtpMetricsRecorder>,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
 }
 
 impl PacketLoopHarness {
@@ -764,8 +763,7 @@ impl PacketLoopHarness {
             buffers: PacketLoopBuffers::new(),
             forwarder: PacketForwarder::default(),
             forwards: Vec::with_capacity(64),
-            rtp_metrics: metrics.register_rtp_worker(),
-            rtc_metrics: metrics.register_rtc_worker(),
+            worker_metrics: metrics.register_worker(0),
             metrics,
         }
     }
@@ -783,7 +781,7 @@ impl PacketLoopHarness {
             .routes
             .register_remote_source(
                 &source,
-                remote_source_control(control_tx, target_id, Arc::clone(&self.rtc_metrics)),
+                remote_source_control(control_tx, target_id, Arc::clone(&self.worker_metrics)),
             )
             .expect("remote source should register");
         assert_eq!(
@@ -837,8 +835,7 @@ impl PacketLoopHarness {
 
 fn packet_loop_config_for_test() -> PacketLoopConfig {
     let metrics = Arc::new(RuntimeMetrics::default());
-    let outbound_recorder = metrics.register_rtp_worker();
-    let datagram_recorder = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     PacketLoopConfig {
         worker: RtcWorkerConfig {
             bitrate_limits: crate::SessionBitrateLimits::new(
@@ -857,8 +854,7 @@ fn packet_loop_config_for_test() -> PacketLoopConfig {
         packet_sink_registry: Arc::new(RoomPacketSinkRegistry::default()),
         source_policy_signal: SourcePolicySignal::default(),
         metrics,
-        rtp_metrics: outbound_recorder,
-        rtc_metrics: datagram_recorder,
+        worker_metrics,
         packet_loop_delay: Arc::new(PacketLoopDelaySnapshot::new(Instant::now())),
     }
 }
@@ -871,11 +867,14 @@ fn recent_miss_cache_skips_repeated_scans_for_the_same_source() {
     harness.route(&packet);
     harness.route(&packet);
 
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_fallback_scans(), 1);
-    assert_eq!(snapshot.rtc_datagram_drops_no_user(), 1);
-    assert_eq!(snapshot.rtc_datagram_drops_recent_miss_cache(), 1);
-    assert_eq!(snapshot.rtc_datagram_drops_malformed(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_fallback_scans, 1);
+    assert_eq!(snapshot.datagram_drops[RtcDatagramDropReason::NoUser], 1);
+    assert_eq!(
+        snapshot.datagram_drops[RtcDatagramDropReason::RecentMissCache],
+        1
+    );
+    assert_eq!(snapshot.datagram_drops[RtcDatagramDropReason::Malformed], 0);
 }
 
 #[test]
@@ -887,10 +886,13 @@ fn recent_miss_cache_clears_on_topology_change() {
     harness.demux.clear_on_topology_change();
     harness.route(&packet);
 
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_fallback_scans(), 2);
-    assert_eq!(snapshot.rtc_datagram_drops_no_user(), 2);
-    assert_eq!(snapshot.rtc_datagram_drops_recent_miss_cache(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_fallback_scans, 2);
+    assert_eq!(snapshot.datagram_drops[RtcDatagramDropReason::NoUser], 2);
+    assert_eq!(
+        snapshot.datagram_drops[RtcDatagramDropReason::RecentMissCache],
+        0
+    );
 }
 
 #[test]
@@ -900,11 +902,17 @@ fn recent_miss_cache_does_not_skip_different_packets_from_the_same_source() {
     harness.route(&sample_rtp_packet(3, 33));
     harness.route(&sample_rtp_packet(4, 44));
 
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_fallback_scans(), 2);
-    assert_eq!(snapshot.rtc_datagram_drops_no_user(), 2);
-    assert_eq!(snapshot.rtc_datagram_drops_recent_miss_cache(), 0);
-    assert_eq!(snapshot.rtc_datagram_drops_source_rate_limited(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_fallback_scans, 2);
+    assert_eq!(snapshot.datagram_drops[RtcDatagramDropReason::NoUser], 2);
+    assert_eq!(
+        snapshot.datagram_drops[RtcDatagramDropReason::RecentMissCache],
+        0
+    );
+    assert_eq!(
+        snapshot.datagram_drops[RtcDatagramDropReason::SourceRateLimited],
+        0
+    );
 }
 
 #[test]
@@ -922,11 +930,17 @@ fn source_rate_limiter_bounds_varied_unknown_source_misses() {
         harness.route(&sample_rtp_packet(sequence, ssrc));
     }
 
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_fallback_scans(), 4);
-    assert_eq!(snapshot.rtc_datagram_drops_no_user(), 4);
-    assert_eq!(snapshot.rtc_datagram_drops_recent_miss_cache(), 0);
-    assert_eq!(snapshot.rtc_datagram_drops_source_rate_limited(), 2);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_fallback_scans, 4);
+    assert_eq!(snapshot.datagram_drops[RtcDatagramDropReason::NoUser], 4);
+    assert_eq!(
+        snapshot.datagram_drops[RtcDatagramDropReason::RecentMissCache],
+        0
+    );
+    assert_eq!(
+        snapshot.datagram_drops[RtcDatagramDropReason::SourceRateLimited],
+        2
+    );
 }
 
 #[test]
@@ -935,12 +949,15 @@ fn malformed_udp_datagram_counts_as_malformed_drop_without_scan_metrics() {
 
     harness.route(&[0x01, 0x02, 0x03]);
 
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_fallback_scans(), 0);
-    assert_eq!(snapshot.rtc_datagram_scan_users(), 0);
-    assert_eq!(snapshot.rtc_datagram_drops_malformed(), 1);
-    assert_eq!(snapshot.rtc_datagram_drops_no_user(), 0);
-    assert_eq!(snapshot.rtc_datagram_drops_source_rate_limited(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_fallback_scans, 0);
+    assert_eq!(snapshot.datagram_scan_users, 0);
+    assert_eq!(snapshot.datagram_drops[RtcDatagramDropReason::Malformed], 1);
+    assert_eq!(snapshot.datagram_drops[RtcDatagramDropReason::NoUser], 0);
+    assert_eq!(
+        snapshot.datagram_drops[RtcDatagramDropReason::SourceRateLimited],
+        0
+    );
 }
 
 #[test]
@@ -953,9 +970,12 @@ fn malformed_sources_do_not_allocate_zero_session_recovery_state() {
     }
 
     assert_eq!(harness.demux.tracked_source_count(), 0);
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_fallback_scans(), 0);
-    assert_eq!(snapshot.rtc_datagram_drops_malformed(), 513);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_fallback_scans, 0);
+    assert_eq!(
+        snapshot.datagram_drops[RtcDatagramDropReason::Malformed],
+        513
+    );
 }
 
 #[test]
@@ -978,10 +998,10 @@ fn multi_session_unknown_source_recovery_drops_without_whole_session_scan() {
 
     harness.route(&packet);
 
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_fallback_scans(), 1);
-    assert_eq!(snapshot.rtc_datagram_scan_users(), 0);
-    assert_eq!(snapshot.rtc_datagram_drops_no_user(), 1);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_fallback_scans, 1);
+    assert_eq!(snapshot.datagram_scan_users, 0);
+    assert_eq!(snapshot.datagram_drops[RtcDatagramDropReason::NoUser], 1);
 }
 
 #[test]
@@ -1023,10 +1043,13 @@ fn indexed_route_stays_cached_without_touching_recent_miss_state() -> Result<(),
         Some(&session_key)
     );
     assert!(harness.demux.should_skip_scan(miss_key, &packet));
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_routes_indexed(), 1);
-    assert_eq!(snapshot.rtc_datagram_fallback_scans(), 0);
-    assert_eq!(snapshot.rtc_datagram_drops_recent_miss_cache(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_routes[RtcDatagramRoutePath::Indexed], 1);
+    assert_eq!(snapshot.datagram_fallback_scans, 0);
+    assert_eq!(
+        snapshot.datagram_drops[RtcDatagramDropReason::RecentMissCache],
+        0
+    );
     Ok(())
 }
 
@@ -1050,9 +1073,9 @@ fn cached_rtcp_budget_drop_keeps_the_session_and_source_pin() -> Result<(), &'st
             .session_key_for_remote_addr(RemoteTransportAddr::udp(harness.source_addr)),
         Some(&session_key)
     );
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_routes_indexed(), 1);
-    assert_eq!(snapshot.rtc_rtcp_ingress_budget_drops(), 1);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_routes[RtcDatagramRoutePath::Indexed], 1);
+    assert_eq!(snapshot.rtcp_ingress_budget_drops, 1);
     Ok(())
 }
 
@@ -1076,9 +1099,9 @@ fn recovered_rtcp_budget_drop_relearns_the_source_pin() -> Result<(), &'static s
             .session_key_for_remote_addr(RemoteTransportAddr::udp(harness.source_addr)),
         Some(&session_key)
     );
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_routes_scan(), 2);
-    assert_eq!(snapshot.rtc_rtcp_ingress_budget_drops(), 1);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_routes[RtcDatagramRoutePath::Scan], 2);
+    assert_eq!(snapshot.rtcp_ingress_budget_drops, 1);
     Ok(())
 }
 
@@ -1105,9 +1128,9 @@ fn stale_indexed_route_clears_worker_pin() {
             .session_key_for_remote_addr(RemoteTransportAddr::udp(harness.source_addr))
             .is_none()
     );
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_datagram_fallback_scans(), 1);
-    assert_eq!(snapshot.rtc_datagram_drops_no_user(), 1);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.datagram_fallback_scans, 1);
+    assert_eq!(snapshot.datagram_drops[RtcDatagramDropReason::NoUser], 1);
 }
 
 #[test]
@@ -1135,24 +1158,28 @@ fn recording_forward_destination_captures_packets_without_bypassing_the_contract
     populate_forward_routes(
         &harness.state,
         &packet_sink_registry,
-        harness.rtc_metrics.as_ref(),
+        harness.worker_metrics.as_ref(),
         &mut harness.buffers.pending_packets,
         &mut harness.forwards,
     );
     flush_only_packet_forwards(
         &mut harness.state,
-        &harness.metrics,
-        &harness.rtp_metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &harness.buffers,
         &harness.forwards,
     );
 
     assert_eq!(harness.forwards.len(), 1);
     assert_eq!(sink.packets.load(Ordering::Relaxed), 1);
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtp_payload_bytes_egress(), 0);
-    assert_eq!(snapshot.rtp_forwarded_packets_recording(), 1);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(
+        snapshot.forwarded_payload_bytes[RtpForwardDestinationKind::LocalRtc],
+        0
+    );
+    assert_eq!(
+        snapshot.forwarded_packets[RtpForwardDestinationKind::Recording],
+        1
+    );
 }
 
 #[test]
@@ -1223,8 +1250,7 @@ fn selected_rid_keyframe_does_not_admit_an_earlier_delta_from_the_same_batch()
         let visits_origin = packet.visits_origin_sinks();
         let facts = record_incoming_packet(
             &mut harness.state,
-            &harness.rtc_metrics,
-            &harness.rtp_metrics,
+            &harness.worker_metrics,
             &mut harness.forwarder,
             packet,
         )
@@ -1243,7 +1269,7 @@ fn selected_rid_keyframe_does_not_admit_an_earlier_delta_from_the_same_batch()
     finish_incoming_stats(
         &mut harness.state,
         &SourcePolicySignal::default(),
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &mut harness.forwarder,
     );
 
@@ -1289,8 +1315,7 @@ fn inactive_source_ignores_late_rid_readiness_and_first_ingress_feedback() {
     );
     assert!(set_source_route_active(&mut state, src_media, false));
     let metrics = RuntimeMetrics::default();
-    let packet_recorder = metrics.register_rtp_worker();
-    let control_recorder = metrics.register_rtc_worker();
+    let recorder = metrics.register_worker(0);
     let mut buffers = PacketLoopBuffers::new();
     let mut forwarder = PacketForwarder::default();
     buffers
@@ -1305,8 +1330,7 @@ fn inactive_source_ignores_late_rid_readiness_and_first_ingress_feedback() {
     record_incoming_stats(
         &mut state,
         &SourcePolicySignal::default(),
-        &control_recorder,
-        &packet_recorder,
+        &recorder,
         &mut forwarder,
         &mut buffers.pending_packets,
     );
@@ -1318,10 +1342,13 @@ fn inactive_source_ignores_late_rid_readiness_and_first_ingress_feedback() {
         })
     }));
     assert!(drain_ready_sessions(&mut state).is_empty());
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_forwarded(), 0);
-    assert_eq!(snapshot.rtc_keyframe_requests_forwarded(), 0);
-    assert_eq!(snapshot.rtp_payload_bytes_ingress(), 2);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Forwarded], 0);
+    assert_eq!(
+        snapshot.keyframe_requests[RtcKeyframeRequestOutcome::Forwarded],
+        0
+    );
+    assert_eq!(snapshot.ingress_payload_bytes, 2);
 }
 
 #[test]
@@ -1366,19 +1393,21 @@ fn flush_packet_forwards_counts_each_local_queue_once() -> Result<(), &'static s
                 .push(sample_forwarded_packet(producer.clone(), "cam-up", payload));
             flush_only_packet_forwards(
                 &mut harness.state,
-                &harness.metrics,
-                &harness.rtp_metrics,
-                &harness.rtc_metrics,
+                &harness.worker_metrics,
                 &harness.buffers,
                 &harness.forwards,
             );
             packets += fanout;
             bytes += fanout * u64::try_from(payload.len()).map_err(|_error| "payload length")?;
-            let snapshot = harness.metrics.snapshot();
-            assert_eq!(snapshot.rtp_packets_egress(), packets);
-            assert_eq!(snapshot.rtp_payload_bytes_egress(), bytes);
-            assert_eq!(snapshot.rtp_forwarded_packets_local_rtc(), packets);
-            assert_eq!(snapshot.rtp_forwarded_payload_bytes_local_rtc(), bytes);
+            let snapshot = harness.metrics.worker_totals();
+            assert_eq!(
+                snapshot.forwarded_packets[RtpForwardDestinationKind::LocalRtc],
+                packets
+            );
+            assert_eq!(
+                snapshot.forwarded_payload_bytes[RtpForwardDestinationKind::LocalRtc],
+                bytes
+            );
         }
     }
     Ok(())
@@ -1406,9 +1435,7 @@ fn flush_packet_forwards_records_non_local_forwarding_volume_by_destination() {
     harness.add_relay(src_media, relay_mailbox);
     flush_only_packet_forwards(
         &mut harness.state,
-        &harness.metrics,
-        &harness.rtp_metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &harness.buffers,
         &harness.forwards,
     );
@@ -1416,18 +1443,37 @@ fn flush_packet_forwards_records_non_local_forwarding_volume_by_destination() {
     assert_eq!(sink.packets.load(Ordering::Relaxed), 1);
     assert!(intra_node_rx.try_recv().is_ok());
 
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtp_forwarded_packets_local_rtc(), 0);
-    assert_eq!(snapshot.rtp_forwarded_packets_recording(), 1);
-    assert_eq!(snapshot.rtp_forwarded_packets_intra_node_relay(), 1);
-    assert_eq!(snapshot.rtp_forwarded_payload_bytes_local_rtc(), 0);
-    assert_eq!(snapshot.rtp_forwarded_payload_bytes_recording(), 7);
-    assert_eq!(snapshot.rtp_forwarded_payload_bytes_intra_node_relay(), 7);
-    assert_eq!(snapshot.rtp_packets_egress(), 0);
-    assert_eq!(snapshot.rtp_payload_bytes_egress(), 0);
-    assert_eq!(snapshot.rtc_relay_enqueue_intra_node_enqueued(), 1);
-    assert_eq!(snapshot.rtc_relay_mailbox_depth_samples(), 1);
-    assert_eq!(snapshot.rtc_relay_mailbox_depth_observed(), 1);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(
+        snapshot.forwarded_packets[RtpForwardDestinationKind::LocalRtc],
+        0
+    );
+    assert_eq!(
+        snapshot.forwarded_packets[RtpForwardDestinationKind::Recording],
+        1
+    );
+    assert_eq!(
+        snapshot.forwarded_packets[RtpForwardDestinationKind::IntraNodeRelay],
+        1
+    );
+    assert_eq!(
+        snapshot.forwarded_payload_bytes[RtpForwardDestinationKind::LocalRtc],
+        0
+    );
+    assert_eq!(
+        snapshot.forwarded_payload_bytes[RtpForwardDestinationKind::Recording],
+        7
+    );
+    assert_eq!(
+        snapshot.forwarded_payload_bytes[RtpForwardDestinationKind::IntraNodeRelay],
+        7
+    );
+    assert_eq!(
+        snapshot.relay_enqueues[RtcRelayEnqueueResult::IntraNodeEnqueued],
+        1
+    );
+    assert_eq!(snapshot.relay_mailbox_depth_samples, 1);
+    assert_eq!(snapshot.relay_mailbox_depth_total, 1);
 }
 
 #[test]
@@ -1456,9 +1502,7 @@ fn flush_packet_forwards_records_packet_sink_source_key_for_local_packet()
 
     flush_only_packet_forwards(
         &mut harness.state,
-        &harness.metrics,
-        &harness.rtp_metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &harness.buffers,
         &harness.forwards,
     );
@@ -1467,15 +1511,13 @@ fn flush_packet_forwards_records_packet_sink_source_key_for_local_packet()
     let _removed = harness.state.users.remove(&source_session);
     flush_only_packet_forwards(
         &mut harness.state,
-        &harness.metrics,
-        &harness.rtp_metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &harness.buffers,
         &harness.forwards,
     );
     assert_eq!(sink.packets.load(Ordering::Relaxed), 1);
     assert_eq!(
-        harness.metrics.snapshot().rtp_forwarded_packets_recording(),
+        harness.metrics.worker_totals().forwarded_packets[RtpForwardDestinationKind::Recording],
         2
     );
     Ok(())
@@ -1505,19 +1547,26 @@ fn flush_packet_forwards_records_closed_relays_and_keeps_later_destinations() {
     harness.add_recording_sink(src_media, &sink);
     flush_only_packet_forwards(
         &mut harness.state,
-        &harness.metrics,
-        &harness.rtp_metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &harness.buffers,
         &harness.forwards,
     );
 
-    let snapshot = harness.metrics.snapshot();
+    let snapshot = harness.metrics.worker_totals();
     assert_eq!(sink.packets.load(Ordering::Relaxed), 1);
-    assert_eq!(snapshot.rtc_relay_enqueue_intra_node_closed(), 1);
-    assert_eq!(snapshot.rtc_relay_mailbox_depth_samples(), 1);
-    assert_eq!(snapshot.rtp_forwarded_packets_intra_node_relay(), 0);
-    assert_eq!(snapshot.rtp_relay_overload_drops_intra_node_relay(), 0);
+    assert_eq!(
+        snapshot.relay_enqueues[RtcRelayEnqueueResult::IntraNodeClosed],
+        1
+    );
+    assert_eq!(snapshot.relay_mailbox_depth_samples, 1);
+    assert_eq!(
+        snapshot.forwarded_packets[RtpForwardDestinationKind::IntraNodeRelay],
+        0
+    );
+    assert_eq!(
+        snapshot.relay_overload_drops[RtpRelayDropKind::IntraNodeRelay],
+        0
+    );
 }
 
 #[test]
@@ -1591,9 +1640,7 @@ fn flush_packet_forwards_queues_normalized_repair_across_destinations() -> Resul
     harness.add_recording_sink(src_media, &sink);
     flush_only_packet_forwards(
         &mut harness.state,
-        &harness.metrics,
-        &harness.rtp_metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &harness.buffers,
         &harness.forwards,
     );
@@ -1660,19 +1707,21 @@ fn flush_packet_forwards_drops_stale_local_consumer_stream_handle() -> Result<()
 
     flush_only_packet_forwards(
         &mut harness.state,
-        &harness.metrics,
-        &harness.rtp_metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &harness.buffers,
         &harness.forwards,
     );
 
     assert!(drain_ready_sessions(&mut harness.state).is_empty());
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtp_forwarded_packets_local_rtc(), 0);
-    assert_eq!(snapshot.rtp_forwarded_payload_bytes_local_rtc(), 0);
-    assert_eq!(snapshot.rtp_packets_egress(), 0);
-    assert_eq!(snapshot.rtp_payload_bytes_egress(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(
+        snapshot.forwarded_packets[RtpForwardDestinationKind::LocalRtc],
+        0
+    );
+    assert_eq!(
+        snapshot.forwarded_payload_bytes[RtpForwardDestinationKind::LocalRtc],
+        0
+    );
     assert_eq!(egress_bitrate.last_observed_age(received_at), None);
     Ok(())
 }
@@ -1709,7 +1758,7 @@ async fn transport_health_events_use_session_room_id_and_deduplicate() {
     };
     assert_eq!(room_id.as_ref(), "public-room-uuid");
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let source_policy_signal = SourcePolicySignal::default();
     let mut nack_totals = RtcNackTotals::default();
 
@@ -1717,7 +1766,7 @@ async fn transport_health_events_use_session_room_id_and_deduplicate() {
         observe_rtc_event(RtcEventContext {
             snapshot_state: &handle.snapshot_state,
             metrics: &metrics,
-            rtc_metrics: &rtc_metrics,
+            worker_metrics: &worker_metrics,
             nack_totals: &mut nack_totals,
             source_policy_signal: &source_policy_signal,
             room_id: &room_id,
@@ -1748,7 +1797,7 @@ async fn transport_health_events_use_session_room_id_and_deduplicate() {
 #[test]
 fn media_stats_record_exact_nack_deltas_per_stream() {
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let snapshot_state = Arc::new(Mutex::new(RtcSnapshotState::default()));
     let source_policy_signal = SourcePolicySignal::default();
     let mut nack_totals = RtcNackTotals::default();
@@ -1792,7 +1841,7 @@ fn media_stats_record_exact_nack_deltas_per_stream() {
         observe_rtc_event(RtcEventContext {
             snapshot_state: &snapshot_state,
             metrics: &metrics,
-            rtc_metrics: &rtc_metrics,
+            worker_metrics: &worker_metrics,
             nack_totals: &mut nack_totals,
             source_policy_signal: &source_policy_signal,
             room_id: "room",
@@ -1808,12 +1857,9 @@ fn media_stats_record_exact_nack_deltas_per_stream() {
     observe(egress(4));
     observe(egress(1));
 
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_nacks(RtcNackDirection::SentToPublisher), 8);
-    assert_eq!(
-        snapshot.rtc_nacks(RtcNackDirection::ReceivedFromSubscriber),
-        5
-    );
+    let snapshot = metrics.worker_totals();
+    assert_eq!(snapshot.nacks[RtcNackDirection::SentToPublisher], 8);
+    assert_eq!(snapshot.nacks[RtcNackDirection::ReceivedFromSubscriber], 5);
 }
 
 #[test]
@@ -1863,7 +1909,11 @@ fn idle_worker_schedules_pending_relay_removal_at_the_retry_deadline() {
         .routes
         .register_remote_source(
             &source,
-            remote_source_control(tx, RelayTargetId::new(1), Arc::clone(&config.rtc_metrics)),
+            remote_source_control(
+                tx,
+                RelayTargetId::new(1),
+                Arc::clone(&config.worker_metrics),
+            ),
         )
         .expect("registration should fill the source queue")
         .expect("new registration should create a rollback token");
@@ -1874,7 +1924,7 @@ fn idle_worker_schedules_pending_relay_removal_at_the_retry_deadline() {
         Some(now + super::super::state::route_table::REMOTE_CONTROL_RETRY_INTERVAL)
     );
     assert!(rx.try_recv().is_ok());
-    state.routes.flush_remote_control(&config.rtc_metrics);
+    state.routes.flush_remote_control(&config.worker_metrics);
     assert!(matches!(
         rx.try_recv(),
         Ok(RtcWorkerCommand::RouteControl(
@@ -1906,7 +1956,7 @@ fn due_relay_observation_expires_in_same_pump() -> Result<(), &'static str> {
                 remote_source_control(
                     control_tx,
                     RelayTargetId::new(1),
-                    Arc::clone(&config.rtc_metrics),
+                    Arc::clone(&config.worker_metrics),
                 ),
             )
             .map_err(|_error| "remote source should register")?;
@@ -2285,16 +2335,16 @@ async fn packet_loop_mailbox_wake_enters_next_pump_with_bounded_relay_drain() {
         &mut inputs,
     );
     assert_eq!(inputs.relay_rx().len(), 1);
-    let snapshot = config.metrics.snapshot();
+    let snapshot = config.metrics.worker_totals();
     assert_eq!(
-        usize::try_from(snapshot.rtp_payload_bytes_ingress()),
+        usize::try_from(snapshot.ingress_payload_bytes),
         Ok((MAX_RELAY_PACKETS_PER_ITERATION + 1) * b"payload".len())
     );
     assert_eq!(
-        usize::try_from(snapshot.rtc_relay_drained_packets()),
+        usize::try_from(snapshot.relay_drained_packets),
         Ok(MAX_RELAY_PACKETS_PER_ITERATION)
     );
-    assert_eq!(snapshot.rtc_relay_drain_cap_hits(), 1);
+    assert_eq!(snapshot.relay_drain_cap_hits, 1);
 
     turn.pump(
         &mut state,
@@ -2306,7 +2356,7 @@ async fn packet_loop_mailbox_wake_enters_next_pump_with_bounded_relay_drain() {
     );
     assert!(inputs.relay_rx().is_empty());
     assert_eq!(
-        usize::try_from(config.metrics.snapshot().rtp_payload_bytes_ingress()),
+        usize::try_from(config.metrics.worker_totals().ingress_payload_bytes),
         Ok(packet_count * b"payload".len())
     );
 }
@@ -2345,23 +2395,28 @@ fn silent_audio_packets_are_dropped_from_routed_fanout_after_transport_activity_
     record_incoming_stats(
         &mut harness.state,
         &SourcePolicySignal::default(),
-        &harness.rtc_metrics,
-        &harness.rtp_metrics,
+        &harness.worker_metrics,
         &mut harness.forwarder,
         &mut harness.buffers.pending_packets,
     );
     populate_forward_routes(
         &harness.state,
         &packet_sink_registry,
-        harness.rtc_metrics.as_ref(),
+        harness.worker_metrics.as_ref(),
         &mut harness.buffers.pending_packets,
         &mut harness.forwards,
     );
 
     assert!(harness.forwards.is_empty());
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_layer_dropped(), 1);
-    assert_eq!(snapshot.rtc_route_control_layer_allowed(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerDropped],
+        1
+    );
+    assert_eq!(
+        snapshot.route_control[RtcRouteControlOutcome::LayerAllowed],
+        0
+    );
 }
 
 #[test]
@@ -2371,8 +2426,7 @@ fn repeated_active_audio_packets_do_not_republish_source_policy_dirty_room() {
     let mut state = PacketLoopState::default();
     register_producer_media(&mut state, &producer_session, "aud-up");
     let metrics = RuntimeMetrics::default();
-    let packet_recorder = metrics.register_rtp_worker();
-    let control_recorder = metrics.register_rtc_worker();
+    let recorder = metrics.register_worker(0);
     let source_policy_signal = SourcePolicySignal::default();
     let subscription = source_policy_signal.subscribe();
     let mut buffers = PacketLoopBuffers::new();
@@ -2390,8 +2444,7 @@ fn repeated_active_audio_packets_do_not_republish_source_policy_dirty_room() {
     record_incoming_stats(
         &mut state,
         &source_policy_signal,
-        &control_recorder,
-        &packet_recorder,
+        &recorder,
         &mut forwarder,
         &mut buffers.pending_packets,
     );
@@ -2413,8 +2466,7 @@ fn repeated_active_audio_packets_do_not_republish_source_policy_dirty_room() {
     record_incoming_stats(
         &mut state,
         &source_policy_signal,
-        &control_recorder,
-        &packet_recorder,
+        &recorder,
         &mut forwarder,
         &mut buffers.pending_packets,
     );
@@ -2445,8 +2497,7 @@ fn active_audio_rank_change_publishes_source_policy_dirty_room() {
         shared_observed_at,
     ));
     let metrics = RuntimeMetrics::default();
-    let packet_recorder = metrics.register_rtp_worker();
-    let control_recorder = metrics.register_rtc_worker();
+    let recorder = metrics.register_worker(0);
     let source_policy_signal = SourcePolicySignal::default();
     let subscription = source_policy_signal.subscribe();
     let mut buffers = PacketLoopBuffers::new();
@@ -2464,8 +2515,7 @@ fn active_audio_rank_change_publishes_source_policy_dirty_room() {
     record_incoming_stats(
         &mut state,
         &source_policy_signal,
-        &control_recorder,
-        &packet_recorder,
+        &recorder,
         &mut forwarder,
         &mut buffers.pending_packets,
     );
@@ -2488,14 +2538,14 @@ fn drain_relay_packets_ingests_owned_forwarded_packets_from_the_mailbox() {
     let (mailbox, mut relay_rx) = RelayPacketMailbox::channel_for_test();
     let mut pending_packets = Vec::new();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
 
     mailbox.forward_packet(&PacketLoopState::default(), &packet);
     drain_relay_packets(
         &mut relay_rx,
         &mut pending_packets,
         MAX_RELAY_PACKETS_PER_ITERATION,
-        &rtc_metrics,
+        &worker_metrics,
     );
 
     assert_eq!(pending_packets.len(), 1);
@@ -2513,7 +2563,7 @@ fn drain_relay_packets_ingests_owned_forwarded_packets_from_the_mailbox() {
         forwarded.resolve_src_media(&PacketLoopState::default()),
         Some(TransportMediaId::new(17))
     );
-    assert_eq!(metrics.snapshot().rtc_relay_drained_packets(), 1);
+    assert_eq!(metrics.worker_totals().relay_drained_packets, 1);
 }
 
 #[test]
@@ -2528,20 +2578,20 @@ fn drain_relay_packets_stops_at_the_configured_cap() {
     let (mailbox, mut relay_rx) = RelayPacketMailbox::channel_for_test();
     let mut pending_packets = Vec::new();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
 
     mailbox.forward_packet(&PacketLoopState::default(), &packet);
     mailbox.forward_packet(&PacketLoopState::default(), &packet);
 
-    let drained = drain_relay_packets(&mut relay_rx, &mut pending_packets, 1, &rtc_metrics);
+    let drained = drain_relay_packets(&mut relay_rx, &mut pending_packets, 1, &worker_metrics);
 
     assert_eq!(drained, 1);
     assert_eq!(pending_packets.len(), 1);
     assert!(relay_rx.try_recv().is_ok());
-    let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.rtc_relay_drain_batches(), 1);
-    assert_eq!(snapshot.rtc_relay_drained_packets(), 1);
-    assert_eq!(snapshot.rtc_relay_drain_cap_hits(), 1);
+    let snapshot = metrics.worker_totals();
+    assert_eq!(snapshot.relay_drain_batches, 1);
+    assert_eq!(snapshot.relay_drained_packets, 1);
+    assert_eq!(snapshot.relay_drain_cap_hits, 1);
 }
 
 #[test]
@@ -2576,19 +2626,26 @@ fn flush_packet_forwards_records_relay_overload_drops() {
 
     flush_only_packet_forwards(
         &mut harness.state,
-        &harness.metrics,
-        &harness.rtp_metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &harness.buffers,
         &harness.forwards,
     );
 
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtp_forwarded_packets_intra_node_relay(), 0);
-    assert_eq!(snapshot.rtp_relay_overload_drops_intra_node_relay(), 1);
-    assert_eq!(snapshot.rtc_relay_enqueue_intra_node_overloaded(), 1);
-    assert_eq!(snapshot.rtc_relay_mailbox_depth_samples(), 1);
-    assert_eq!(snapshot.rtc_relay_mailbox_depth_observed(), 1);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(
+        snapshot.forwarded_packets[RtpForwardDestinationKind::IntraNodeRelay],
+        0
+    );
+    assert_eq!(
+        snapshot.relay_overload_drops[RtpRelayDropKind::IntraNodeRelay],
+        1
+    );
+    assert_eq!(
+        snapshot.relay_enqueues[RtcRelayEnqueueResult::IntraNodeOverloaded],
+        1
+    );
+    assert_eq!(snapshot.relay_mailbox_depth_samples, 1);
+    assert_eq!(snapshot.relay_mailbox_depth_total, 1);
 }
 
 #[test]
@@ -2624,7 +2681,7 @@ fn flush_pending_kf_reqs_follow_route_scoped_feedback() {
 
         flush_pending_kf_reqs_at(
             &mut harness.state,
-            harness.rtc_metrics.as_ref(),
+            harness.worker_metrics.as_ref(),
             &mut harness.buffers.pending_keyframe_requests,
             &mut harness.buffers.coalesced_keyframe_requests,
             Instant::now(),
@@ -2633,7 +2690,11 @@ fn flush_pending_kf_reqs_follow_route_scoped_feedback() {
         match case.expected {
             RouteFeedbackExpectation::Drop => {
                 assert_no_remote_keyframe_request(&mut control_rx);
-                assert_eq!(harness.metrics.snapshot().rtc_route_control_forwarded(), 0);
+                assert_eq!(
+                    harness.metrics.worker_totals().route_control
+                        [RtcRouteControlOutcome::Forwarded],
+                    0
+                );
             }
             RouteFeedbackExpectation::SourceWide => {
                 assert_remote_keyframe_request(
@@ -2644,7 +2705,11 @@ fn flush_pending_kf_reqs_follow_route_scoped_feedback() {
                     None,
                     case.kind,
                 );
-                assert_eq!(harness.metrics.snapshot().rtc_route_control_forwarded(), 1);
+                assert_eq!(
+                    harness.metrics.worker_totals().route_control
+                        [RtcRouteControlOutcome::Forwarded],
+                    1
+                );
             }
             RouteFeedbackExpectation::Rid(rid) => {
                 assert_remote_keyframe_request(
@@ -2655,10 +2720,17 @@ fn flush_pending_kf_reqs_follow_route_scoped_feedback() {
                     Some(Rid::from(rid)),
                     case.kind,
                 );
-                assert_eq!(harness.metrics.snapshot().rtc_route_control_forwarded(), 1);
+                assert_eq!(
+                    harness.metrics.worker_totals().route_control
+                        [RtcRouteControlOutcome::Forwarded],
+                    1
+                );
             }
         }
-        assert_eq!(harness.metrics.snapshot().rtc_route_control_absorbed(), 0);
+        assert_eq!(
+            harness.metrics.worker_totals().route_control[RtcRouteControlOutcome::Absorbed],
+            0
+        );
         assert_no_remote_keyframe_request(&mut control_rx);
     }
 }
@@ -2701,7 +2773,7 @@ fn flush_pending_kf_reqs_coalesces_duplicate_remote_requests() {
 
     flush_pending_kf_reqs_at(
         &mut harness.state,
-        harness.rtc_metrics.as_ref(),
+        harness.worker_metrics.as_ref(),
         &mut harness.buffers.pending_keyframe_requests,
         &mut harness.buffers.coalesced_keyframe_requests,
         Instant::now(),
@@ -2716,9 +2788,9 @@ fn flush_pending_kf_reqs_coalesces_duplicate_remote_requests() {
         KeyframeRequestKind::Fir,
     );
     assert_no_remote_keyframe_request(&mut control_rx);
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_forwarded(), 1);
-    assert_eq!(snapshot.rtc_route_control_absorbed(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Forwarded], 1);
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Absorbed], 0);
 }
 
 #[test]
@@ -2778,7 +2850,7 @@ fn flush_pending_kf_reqs_coalesces_each_rid_separately() {
 
     flush_pending_kf_reqs_at(
         &mut harness.state,
-        harness.rtc_metrics.as_ref(),
+        harness.worker_metrics.as_ref(),
         &mut harness.buffers.pending_keyframe_requests,
         &mut harness.buffers.coalesced_keyframe_requests,
         Instant::now(),
@@ -2795,9 +2867,9 @@ fn flush_pending_kf_reqs_coalesces_each_rid_separately() {
     assert!(requests.contains(&(Some(first_rid), KeyframeRequestKind::Fir)));
     assert!(requests.contains(&(Some(second_rid), KeyframeRequestKind::Fir)));
     assert_no_remote_keyframe_request(&mut control_rx);
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_route_control_forwarded(), 2);
-    assert_eq!(snapshot.rtc_route_control_absorbed(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Forwarded], 2);
+    assert_eq!(snapshot.route_control[RtcRouteControlOutcome::Absorbed], 0);
 }
 
 #[test]
@@ -2855,7 +2927,7 @@ fn flush_pending_kf_reqs_keeps_sources_separate_for_same_rid() {
 
     flush_pending_kf_reqs_at(
         &mut harness.state,
-        harness.rtc_metrics.as_ref(),
+        harness.worker_metrics.as_ref(),
         &mut harness.buffers.pending_keyframe_requests,
         &mut harness.buffers.coalesced_keyframe_requests,
         Instant::now(),
@@ -2906,7 +2978,7 @@ fn keyframe_tracker_cancels_due_retry_when_route_goes_inactive() {
     );
     flush_pending_kf_reqs_at(
         &mut harness.state,
-        harness.rtc_metrics.as_ref(),
+        harness.worker_metrics.as_ref(),
         &mut harness.buffers.pending_keyframe_requests,
         &mut harness.buffers.coalesced_keyframe_requests,
         now,
@@ -2927,7 +2999,7 @@ fn keyframe_tracker_cancels_due_retry_when_route_goes_inactive() {
     );
     flush_pending_kf_reqs_at(
         &mut harness.state,
-        harness.rtc_metrics.as_ref(),
+        harness.worker_metrics.as_ref(),
         &mut harness.buffers.pending_keyframe_requests,
         &mut harness.buffers.coalesced_keyframe_requests,
         now + Duration::from_millis(100),
@@ -2940,7 +3012,7 @@ fn keyframe_tracker_cancels_due_retry_when_route_goes_inactive() {
 
     drain_due_kf_retries(
         &mut harness.state,
-        harness.rtc_metrics.as_ref(),
+        harness.worker_metrics.as_ref(),
         &mut harness.buffers.keyframe_retries,
         now + Duration::from_secs(1),
     );
@@ -2955,7 +3027,7 @@ fn keyframe_tracker_cancels_due_retry_when_route_goes_inactive() {
     );
     flush_pending_kf_reqs_at(
         &mut harness.state,
-        harness.rtc_metrics.as_ref(),
+        harness.worker_metrics.as_ref(),
         &mut harness.buffers.pending_keyframe_requests,
         &mut harness.buffers.coalesced_keyframe_requests,
         now + Duration::from_secs(1) + Duration::from_millis(10),
@@ -2969,9 +3041,15 @@ fn keyframe_tracker_cancels_due_retry_when_route_goes_inactive() {
         None,
         KeyframeRequestKind::Pli,
     );
-    let snapshot = harness.metrics.snapshot();
-    assert_eq!(snapshot.rtc_keyframe_requests_absorbed(), 1);
-    assert_eq!(snapshot.rtc_keyframe_requests_retried(), 0);
+    let snapshot = harness.metrics.worker_totals();
+    assert_eq!(
+        snapshot.keyframe_requests[RtcKeyframeRequestOutcome::Absorbed],
+        1
+    );
+    assert_eq!(
+        snapshot.keyframe_requests[RtcKeyframeRequestOutcome::Retry],
+        0
+    );
 }
 
 #[test]
@@ -2987,7 +3065,7 @@ fn packet_loop_observes_keyframe_before_draining_due_retry() -> Result<(), &'sta
         .routes
         .register_remote_source(
             &TransportSourceKey::new(source_session.clone(), src_media),
-            remote_source_control(control_tx, target_id, Arc::clone(&config.rtc_metrics)),
+            remote_source_control(control_tx, target_id, Arc::clone(&config.worker_metrics)),
         )
         .map_err(|_error| "remote source should register")?;
     assert!(set_source_route_active(&mut state, src_media, true));
@@ -3005,7 +3083,7 @@ fn packet_loop_observes_keyframe_before_draining_due_retry() -> Result<(), &'sta
         ),
     );
     register_open_consumer_route_fixture(&mut state, &consumer_session, "cam-down", src_media);
-    state.routes.flush_remote_control(&config.rtc_metrics);
+    state.routes.flush_remote_control(&config.worker_metrics);
     drain_remote_packet_gate_setup(&mut control_rx);
 
     let mut buffers = PacketLoopBuffers::new();
@@ -3020,7 +3098,7 @@ fn packet_loop_observes_keyframe_before_draining_due_retry() -> Result<(), &'sta
         .ok_or("test instant should support the retry delay")?;
     flush_pending_kf_reqs_at(
         &mut state,
-        &config.rtc_metrics,
+        &config.worker_metrics,
         &mut buffers.pending_keyframe_requests,
         &mut buffers.coalesced_keyframe_requests,
         requested_at,
@@ -3069,10 +3147,10 @@ fn packet_loop_observes_keyframe_before_draining_due_retry() -> Result<(), &'sta
     assert_no_remote_keyframe_request(&mut control_rx);
     assert!(state.routes.next_kf_deadline().is_none());
     assert!(wait.next_timeout.is_none());
-    let snapshot = config.metrics.snapshot();
-    assert_eq!(snapshot.rtc_keyframe_requests_forwarded(), 1);
-    assert_eq!(snapshot.rtc_keyframe_requests_cleared(), 1);
-    assert_eq!(snapshot.rtc_keyframe_requests_retried(), 0);
+    let requests = config.metrics.worker_totals().keyframe_requests;
+    assert_eq!(requests[RtcKeyframeRequestOutcome::Forwarded], 1);
+    assert_eq!(requests[RtcKeyframeRequestOutcome::Cleared], 1);
+    assert_eq!(requests[RtcKeyframeRequestOutcome::Retry], 0);
     Ok(())
 }
 
@@ -3163,7 +3241,7 @@ fn peer_reflexive_tuple_recovers_after_eviction_with_multiple_sessions() -> Resu
         &snapshot_state,
         &bitrate_registry,
         &harness.metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &source_policy_signal,
     );
     let mut buffers = PacketLoopBuffers::new();
@@ -3215,7 +3293,7 @@ fn peer_reflexive_tuple_recovers_after_eviction_with_multiple_sessions() -> Resu
         &snapshot_state,
         &bitrate_registry,
         &harness.metrics,
-        &harness.rtc_metrics,
+        &harness.worker_metrics,
         &source_policy_signal,
     );
     assert!(!super::session_drain::drain_ready_sessions(
@@ -3267,16 +3345,16 @@ fn peer_reflexive_tuple_recovers_after_eviction_with_multiple_sessions() -> Resu
             .session_key_for_remote_addr(RemoteTransportAddr::udp(viable_addr))
             .is_none()
     );
-    let routed_before = harness.metrics.snapshot().rtc_datagram_routes_scan();
+    let routed_before = harness.metrics.worker_totals().datagram_routes[RtcDatagramRoutePath::Scan];
     harness.route_at(&rtcp, viable_at + Duration::from_millis(1));
     assert!(!harness.demux.should_skip_scan(miss_key, &rtcp));
     assert_eq!(
-        harness.metrics.snapshot().rtc_datagram_routes_scan(),
+        harness.metrics.worker_totals().datagram_routes[RtcDatagramRoutePath::Scan],
         routed_before
     );
     harness.route_at(&rtcp, viable_at + Duration::from_millis(2));
     assert_eq!(
-        harness.metrics.snapshot().rtc_datagram_routes_scan(),
+        harness.metrics.worker_totals().datagram_routes[RtcDatagramRoutePath::Scan],
         routed_before + 1
     );
     assert_eq!(

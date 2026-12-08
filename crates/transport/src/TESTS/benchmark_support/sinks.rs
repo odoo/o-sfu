@@ -7,9 +7,7 @@ use std::{
 };
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{
-    RtcMetricsRecorder, RtcRouteControlOutcome, RtpMetricsRecorder, RuntimeMetrics,
-};
+use o_sfu_telemetry::metrics::{RtcRouteControlOutcome, RuntimeMetrics, WorkerMetrics};
 use str0m::media::Mid;
 
 use super::super::{
@@ -70,9 +68,7 @@ pub struct PacketSinkFanoutBenchFixture {
     state: PacketLoopState,
     packet_sinks: PacketSinkRouteCache,
     sink: Arc<CountingPacketSink>,
-    metrics: RuntimeMetrics,
-    egress_metrics: Arc<RtpMetricsRecorder>,
-    route_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     buffers: PacketLoopBuffers,
     forwards: Vec<ForwardingDestination>,
 }
@@ -97,9 +93,7 @@ impl PacketSinkFanoutBenchFixture {
         let mut packet_sink_cache = PacketSinkRouteCache::default();
         packet_sink_cache.refresh_from(&packet_sinks);
 
-        let metrics = RuntimeMetrics::default();
-        let egress_metrics = metrics.register_rtp_worker();
-        let route_metrics = metrics.register_rtc_worker();
+        let worker_metrics = RuntimeMetrics::default().register_worker(0);
         let mut buffers = PacketLoopBuffers::new();
         buffers.pending_packets.push(sample_forwarded_packet(
             source_session,
@@ -111,9 +105,7 @@ impl PacketSinkFanoutBenchFixture {
             state,
             packet_sinks: packet_sink_cache,
             sink,
-            metrics,
-            egress_metrics,
-            route_metrics,
+            worker_metrics,
             buffers,
             forwards: Vec::with_capacity(64),
         };
@@ -145,16 +137,15 @@ impl PacketSinkFanoutBenchFixture {
                 &self.packet_sinks,
                 &mut self.forwards,
             ) {
-                self.route_metrics.record_rtc_route_control(match decision {
+                let outcome = match decision {
                     PacketGateDecision::Allowed => RtcRouteControlOutcome::LayerAllowed,
                     PacketGateDecision::Dropped => RtcRouteControlOutcome::LayerDropped,
-                });
+                };
+                self.worker_metrics.route_control[outcome].increment();
             }
             flush_packet_forwards(
                 &mut self.state,
-                &self.metrics,
-                &self.egress_metrics,
-                &self.route_metrics,
+                &self.worker_metrics,
                 packet,
                 &self.forwards,
             );

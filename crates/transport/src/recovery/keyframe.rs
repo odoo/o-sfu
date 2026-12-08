@@ -5,9 +5,7 @@
 
 use std::time::Instant;
 
-use o_sfu_telemetry::metrics::{
-    RtcKeyframeRequestOutcome, RtcMetricsRecorder, RtcRouteControlOutcome,
-};
+use o_sfu_telemetry::metrics::{RtcKeyframeRequestOutcome, RtcRouteControlOutcome, WorkerMetrics};
 use str0m::media::{KeyframeRequestKind, MediaKind, Mid, Rid};
 use tracing::debug;
 
@@ -33,7 +31,7 @@ use crate::{
 /// Forwards relay feedback to its producer without arming another retry loop.
 pub fn worker_request_remote_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     src: &TransportSourceKey,
     target_id: RelayTargetId,
     rid: Option<Rid>,
@@ -47,7 +45,7 @@ pub fn worker_request_remote_kf(
         .routes
         .source_relay_target_is_active(src_media, target_id)
     {
-        metrics.record_rtc_route_control(RtcRouteControlOutcome::RouteGatedRelayDrop);
+        metrics.route_control[RtcRouteControlOutcome::RouteGatedRelayDrop].increment();
         return;
     }
     // A source-wide request can match several RID streams. Resolve the target
@@ -71,7 +69,7 @@ pub fn worker_request_remote_kf(
 
 pub fn worker_request_resumed_video_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     source: &TransportSourceKey,
     now: Instant,
 ) {
@@ -93,7 +91,7 @@ pub fn worker_request_resumed_video_kf(
 /// Requests source-wide recovery for an active producer and its route demand.
 pub fn request_source_recovery_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     observed_source: &TransportSessionKey,
     src_media: TransportMediaId,
     now: Instant,
@@ -112,7 +110,7 @@ pub fn request_source_recovery_kf(
 /// Resolves a current source and requests decoder recovery for its selected RID.
 pub fn request_recovery_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     observed_source: &TransportSessionKey,
     src_media: TransportMediaId,
     rid: Option<Rid>,
@@ -132,7 +130,7 @@ pub fn request_recovery_kf(
 /// Tracks a selected RID until a packet-proven decoder refresh satisfies its demand.
 pub(super) fn request_decoder_readiness_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     observed_source: &TransportSessionKey,
     src_media: TransportMediaId,
     rid: Rid,
@@ -155,7 +153,7 @@ pub(super) fn request_decoder_readiness_kf(
 
 fn request_recovery_with_demand(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     observed_source: &TransportSessionKey,
     src_media: TransportMediaId,
     rid: Option<Rid>,
@@ -183,7 +181,7 @@ fn request_recovery_with_demand(
 
 pub fn request_consumer_feedback_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     request: SourceKeyframeRequest,
     now: Instant,
 ) {
@@ -203,7 +201,7 @@ pub fn request_consumer_feedback_kf(
 
 pub fn retry_source_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     request: SourceKeyframeRequest,
     now: Instant,
 ) {
@@ -224,7 +222,7 @@ pub fn retry_source_kf(
 
 fn request_source_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     request: SourceKeyframeRequest,
     observed_source: Option<&TransportSessionKey>,
     mode: KeyframeRequestMode,
@@ -323,7 +321,7 @@ struct PublisherKeyframeRequest {
 
 fn request_local_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     src_key: &TransportSessionKey,
     request: PublisherKeyframeRequest,
     mode: KeyframeRequestMode,
@@ -358,7 +356,7 @@ fn request_local_kf(
                 now,
             ) {
                 ProducerDispatchOutcome::Sent => {
-                    metrics.record_rtc_keyframe_request(mode.outcome());
+                    metrics.keyframe_requests[mode.outcome()].increment();
                 }
                 ProducerDispatchOutcome::Deferred => {}
                 ProducerDispatchOutcome::Missing => {
@@ -372,7 +370,7 @@ fn request_local_kf(
         return;
     }
     match request_kf_from_producer(state, metrics, src_key, mid, &target_rids, request, now) {
-        ProducerDispatchOutcome::Sent => metrics.record_rtc_keyframe_request(mode.outcome()),
+        ProducerDispatchOutcome::Sent => metrics.keyframe_requests[mode.outcome()].increment(),
         ProducerDispatchOutcome::Deferred => {}
         ProducerDispatchOutcome::Missing => state.routes.forget_kf_req(src_media, rid),
     }
@@ -380,7 +378,7 @@ fn request_local_kf(
 
 fn request_remote_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     src: &TransportSourceKey,
     src_control: &RemoteSourceControl,
     rid: Option<Rid>,
@@ -392,8 +390,8 @@ fn request_remote_kf(
     }
     match src_control.request_kf(src, rid, kind) {
         RemoteControlSendOutcome::Forwarded => {
-            metrics.record_rtc_route_control(RtcRouteControlOutcome::Forwarded);
-            metrics.record_rtc_keyframe_request(mode.outcome());
+            metrics.route_control[RtcRouteControlOutcome::Forwarded].increment();
+            metrics.keyframe_requests[mode.outcome()].increment();
         }
         // `Full` does not prove source teardown. Leave any retry state already
         // rescheduled by the tracker.
@@ -406,7 +404,7 @@ fn request_remote_kf(
 
 fn track_kf_req(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     src_media: TransportMediaId,
     rid: Option<Rid>,
     kind: KeyframeRequestKind,
@@ -418,8 +416,8 @@ fn track_kf_req(
     match state.routes.track_kf_req(src_media, rid, kind, origin, now) {
         KeyframeRequestDecision::Forward => true,
         KeyframeRequestDecision::Absorb => {
-            metrics.record_rtc_route_control(RtcRouteControlOutcome::Absorbed);
-            metrics.record_rtc_keyframe_request(RtcKeyframeRequestOutcome::Absorbed);
+            metrics.route_control[RtcRouteControlOutcome::Absorbed].increment();
+            metrics.keyframe_requests[RtcKeyframeRequestOutcome::Absorbed].increment();
             false
         }
     }
@@ -435,7 +433,7 @@ fn track_kf_req(
 /// destination route no longer exists.
 pub fn worker_request_consumer_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     route: &TransportConsumerRoute,
 ) -> Result<(), TransportAdapterError> {
     let consumer_key = route.consumer_session_key();
@@ -592,7 +590,7 @@ enum ProducerDispatchOutcome {
 
 fn request_kf_from_producer(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     src_key: &TransportSessionKey,
     mid: Mid,
     target_rids: &[Option<Rid>],
@@ -636,7 +634,7 @@ fn request_kf_from_producer(
         }
     }
     if deferred {
-        metrics.record_rtc_keyframe_request(RtcKeyframeRequestOutcome::Deferred);
+        metrics.keyframe_requests[RtcKeyframeRequestOutcome::Deferred].increment();
     }
     if requested_rids.is_empty() {
         if !deferred {
@@ -653,7 +651,7 @@ fn request_kf_from_producer(
         return ProducerDispatchOutcome::Deferred;
     }
     state.mark_session_dirty(src_key);
-    metrics.record_rtc_route_control(RtcRouteControlOutcome::Forwarded);
+    metrics.route_control[RtcRouteControlOutcome::Forwarded].increment();
     debug!(
         source_session_key = ?src_key,
         source_transport_media_id = ?src_media,
@@ -666,11 +664,7 @@ fn request_kf_from_producer(
 }
 
 /// Dispatches one deferred request per producer RID after its minimum interval.
-pub fn drain_due_publisher_kf(
-    state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
-    now: Instant,
-) {
+pub fn drain_due_publisher_kf(state: &mut PacketLoopState, metrics: &WorkerMetrics, now: Instant) {
     for _ in 0..PUBLISHER_KEYFRAME_DRAIN_LIMIT {
         let Some(request) = state.routes.publisher_keyframes.take_due(now) else {
             break;
@@ -722,7 +716,7 @@ pub fn drain_due_publisher_kf(
             ),
             ProducerDispatchOutcome::Sent
         ) {
-            metrics.record_rtc_keyframe_request(RtcKeyframeRequestOutcome::Forwarded);
+            metrics.keyframe_requests[RtcKeyframeRequestOutcome::Forwarded].increment();
         }
     }
 }

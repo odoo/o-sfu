@@ -12,7 +12,7 @@
 
 use std::{mem::take, time::Instant};
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::media::Rid;
 use tracing::debug;
 
@@ -29,7 +29,7 @@ use crate::{TransportMediaId, TransportSessionKey};
 /// Returns whether an effective packet gate changed.
 pub fn apply_src_decoder_ready(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     src_key: &TransportSessionKey,
     src_media: TransportMediaId,
     rid: Option<Rid>,
@@ -68,7 +68,7 @@ pub fn apply_src_decoder_ready(
 /// observed ownership is checked against the current registration
 fn request_live_rid_kf(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     src_key: &TransportSessionKey,
     src_media: TransportMediaId,
     rid: Rid,

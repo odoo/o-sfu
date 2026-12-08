@@ -61,7 +61,7 @@ use std::{
     thread,
 };
 
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -106,7 +106,7 @@ pub struct RtcWorker {
     thread: Mutex<Option<thread::JoinHandle<()>>>,
     join_completion: CancellationToken,
     observation_permits: Semaphore,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
 }
 
 impl RtcWorker {
@@ -123,7 +123,7 @@ impl RtcWorker {
                 mailbox: consumer.handle.relay_mailbox.clone(),
                 control: consumer.handle.command_tx.clone(),
             },
-            Arc::clone(&consumer.rtc_metrics),
+            Arc::clone(&consumer.worker_metrics),
         )
     }
 }

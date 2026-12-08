@@ -14,9 +14,7 @@
 /// or label sets manually
 /// the Prometheus renderer reads the catalog declared by these types
 pub mod metrics {
-    pub use o_sfu_telemetry::metrics::{
-        HttpRoute, MetricName, RoomGaugeValues, RuntimeMetrics, WsSessionLoopExitReason,
-    };
+    pub use o_sfu_telemetry::metrics::{RoomGaugeValues, RuntimeMetrics};
 }
 
 /// room packet-sink registry shared by transport workers

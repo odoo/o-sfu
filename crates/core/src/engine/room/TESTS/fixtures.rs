@@ -8,9 +8,7 @@ use o_sfu_router::test_support::rtp_samples::{
     sample_simulcast_video_rtp_parameters, sample_three_layer_simulcast_video_rtp_parameters,
     sample_video_rtp_parameters,
 };
-pub(super) use o_sfu_telemetry::metrics::{
-    RuntimeMetrics, test_support::RuntimeMetricsSnapshotTestExt,
-};
+pub(super) use o_sfu_telemetry::metrics::RuntimeMetrics;
 use o_sfu_transport::test_support::test_media_transport;
 pub(super) use o_sfu_transport::{
     AppliedSessionAnswer, MediaTransport, ReceiverBandwidthSnapshot, TransportBitrateSnapshot,

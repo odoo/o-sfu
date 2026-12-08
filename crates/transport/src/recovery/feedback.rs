@@ -7,7 +7,7 @@
 use std::{cmp::Ordering, time::Instant};
 
 use itertools::Itertools;
-use o_sfu_telemetry::metrics::RtcMetricsRecorder;
+use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::media::{KeyframeRequest as RtcKeyframeRequest, KeyframeRequestKind, Mid, Rid};
 
 use super::{
@@ -55,7 +55,7 @@ impl PendingKeyframeRequest {
 /// distinct rids stay separate so simulcast feedback is not widened
 pub fn flush_pending_kf_reqs_at(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     pending_reqs: &mut Vec<(TransportSessionKey, PendingKeyframeRequest)>,
     coalesced_reqs: &mut Vec<SourceKeyframeRequest>,
     now: Instant,
@@ -133,7 +133,7 @@ pub fn flush_pending_kf_reqs_at(
 /// drain retry deadlines after new feedback has had a chance to arm them
 pub fn drain_due_kf_retries(
     state: &mut PacketLoopState,
-    metrics: &RtcMetricsRecorder,
+    metrics: &WorkerMetrics,
     retries: &mut Vec<SourceKeyframeRequest>,
     now: Instant,
 ) {

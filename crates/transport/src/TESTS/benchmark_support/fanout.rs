@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RtcRouteControlOutcome, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RtcRouteControlOutcome, RuntimeMetrics, WorkerMetrics};
 use str0m::media::Mid;
 use tokio::sync::mpsc;
 
@@ -34,7 +34,7 @@ pub const ROUTE_PLANNING_TURNS: usize = 1024;
 pub struct FanoutBenchTopology {
     state: PacketLoopState,
     packet_sinks: PacketSinkRouteCache,
-    metrics: Arc<RtcMetricsRecorder>,
+    metrics: Arc<WorkerMetrics>,
     pending_packets: Vec<ForwardedPacket>,
     forwards: Vec<ForwardingDestination>,
 }
@@ -59,7 +59,7 @@ impl FanoutBenchTopology {
         let mut topology = Self {
             state,
             packet_sinks: PacketSinkRouteCache::default(),
-            metrics: RuntimeMetrics::default().register_rtc_worker(),
+            metrics: RuntimeMetrics::default().register_worker(0),
             pending_packets,
             forwards: Vec::with_capacity(destination_count),
         };
@@ -107,10 +107,11 @@ impl FanoutBenchTopology {
                 &self.packet_sinks,
                 &mut self.forwards,
             ) {
-                self.metrics.record_rtc_route_control(match decision {
+                let outcome = match decision {
                     PacketGateDecision::Allowed => RtcRouteControlOutcome::LayerAllowed,
                     PacketGateDecision::Dropped => RtcRouteControlOutcome::LayerDropped,
-                });
+                };
+                self.metrics.route_control[outcome].increment();
             }
         }
         self.forwards.len()
@@ -157,7 +158,7 @@ impl RelayFanoutBenchFixture {
         let mut topology = FanoutBenchTopology {
             state,
             packet_sinks: PacketSinkRouteCache::default(),
-            metrics: RuntimeMetrics::default().register_rtc_worker(),
+            metrics: RuntimeMetrics::default().register_worker(0),
             pending_packets: vec![sample_forwarded_packet_with_rid_and_audio_activity(
                 producer_session,
                 "cam-up",

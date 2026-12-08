@@ -1,4 +1,5 @@
 use o_sfu_model::{RecordingOptions, UserId};
+use o_sfu_telemetry::metrics::RecordingActionOutcome;
 
 use super::Room;
 use crate::ConnectionId;
@@ -10,7 +11,7 @@ impl Room {
         _connection_id: ConnectionId,
         _options: RecordingOptions,
     ) -> bool {
-        self.metrics.record_recording_start_rejected();
+        self.metrics.recording().actions[RecordingActionOutcome::StartRejected].increment();
         false
     }
 
@@ -19,7 +20,7 @@ impl Room {
         _user_id: &UserId,
         _connection_id: ConnectionId,
     ) -> bool {
-        self.metrics.record_recording_stop_rejected();
+        self.metrics.recording().actions[RecordingActionOutcome::StopRejected].increment();
         false
     }
 }

@@ -6,8 +6,9 @@ use super::fixtures::*;
 use crate::{
     core::server::session::UserPermissions,
     runtime::{
-        metrics::{MetricName, RoomGaugeValues},
-        telemetry::metrics::{RuntimeMetricsSnapshot, test_support::RuntimeMetricsSnapshotLookup},
+        metrics::{RoomGaugeValues, RuntimeMetrics},
+        prometheus::render_prometheus,
+        telemetry::metrics::{HttpDisconnectResponseStatus, HttpRoute, TransportHealthState},
     },
 };
 
@@ -57,41 +58,36 @@ fn assert_transport_metrics_payload(payload: &str) {
     assert!(payload.contains("osfu_budget_solver_outcomes_total{outcome=\"paused\"} 0"));
 }
 
-fn assert_metrics_snapshot(snapshot: &RuntimeMetricsSnapshot) {
-    assert_eq!(snapshot.http_noop_requests(), 1);
-    assert_eq!(snapshot.http_stats_requests(), 1);
-    assert_eq!(snapshot.http_disconnect_requests(), 1);
-    assert_eq!(snapshot.http_disconnect_unprocessable_entity(), 1);
-    assert_eq!(snapshot.http_metrics_requests(), 1);
-    assert_eq!(snapshot.http_inflight().metrics, 0);
-    assert_eq!(snapshot.http_request_duration().noop.count, 1);
+fn assert_metrics_after_scrape(metrics: &RuntimeMetrics) {
+    let http = metrics.http();
+    for route in [
+        HttpRoute::Noop,
+        HttpRoute::Stats,
+        HttpRoute::Disconnect,
+        HttpRoute::Metrics,
+    ] {
+        assert_eq!(http.requests(route), 1, "{route:?}");
+    }
     assert_eq!(
-        snapshot.histogram_count_value(
-            MetricName::HttpRequestDurationSeconds,
-            &[("route", "stats")]
-        ),
+        http.disconnect_responses[HttpDisconnectResponseStatus::UnprocessableEntity].get(),
         1
     );
-    assert_eq!(snapshot.http_request_duration().metrics.count, 1);
-    assert_eq!(
-        snapshot.histogram_count_value(
-            MetricName::HttpRequestDurationSeconds,
-            &[("route", "disconnect")]
-        ),
-        1
-    );
-    assert_eq!(snapshot.ws_handshake_duration().count, 0);
-    assert_eq!(snapshot.active_transport_users(), 0);
-    assert_eq!(snapshot.connected_transport_users(), 0);
-    assert_eq!(
-        snapshot.transport_health_transitions_unset_to_connected(),
-        0
-    );
-    assert_eq!(snapshot.transport_ice_state_changes_checking(), 0);
-    assert_eq!(snapshot.transport_dtls_connected(), 0);
-    assert_eq!(snapshot.transport_user_lifetime_count(), 0);
-    assert_eq!(snapshot.recording_start_accepted(), 0);
-    assert_eq!(snapshot.rtp_forwarded_packets_local_rtc(), 0);
+    // Finished requests leave the in-flight gauge and record their duration.
+    let rendered = render_prometheus(metrics, RoomGaugeValues::default());
+    for line in [
+        "osfu_http_inflight_requests{route=\"metrics\"} 0",
+        "osfu_http_request_duration_seconds_count{route=\"noop\"} 1",
+        "osfu_http_request_duration_seconds_count{route=\"stats\"} 1",
+        "osfu_http_request_duration_seconds_count{route=\"disconnect\"} 1",
+        "osfu_http_request_duration_seconds_count{route=\"metrics\"} 1",
+    ] {
+        assert!(rendered.lines().any(|sample| sample == line), "{line}");
+    }
+    assert_eq!(metrics.ws().handshake_duration.count(), 0);
+    let transport = metrics.transport();
+    assert_eq!(transport.active_users.get(), 0);
+    assert_eq!(transport.health_users(TransportHealthState::Connected), 0);
+    assert_eq!(transport.user_lifetime.count(), 0);
 }
 
 #[tokio::test]
@@ -142,8 +138,7 @@ async fn metrics_route_exports_prometheus_text_for_runtime_counters() -> TestRes
     let payload = response_text(metrics_response, "metrics payload should decode").await?;
     assert_metrics_payload(&payload);
 
-    let snapshot = state.metrics.snapshot();
-    assert_metrics_snapshot(&snapshot);
+    assert_metrics_after_scrape(&state.metrics);
     Ok(())
 }
 

@@ -93,12 +93,11 @@ fn reject_pre_auth_admission(
     remote_address: Option<IpAddr>,
     rejection: PreAuthWebSocketAdmissionRejection,
 ) {
-    services
-        .metrics
-        .record_ws_pre_auth_rejection(match rejection {
-            PreAuthWebSocketAdmissionRejection::Global => WsPreAuthRejection::Global,
-            PreAuthWebSocketAdmissionRejection::Origin => WsPreAuthRejection::Origin,
-        });
+    services.metrics.ws().pre_auth_rejections[match rejection {
+        PreAuthWebSocketAdmissionRejection::Global => WsPreAuthRejection::Global,
+        PreAuthWebSocketAdmissionRejection::Origin => WsPreAuthRejection::Origin,
+    }]
+    .increment();
     let Some(suppressed_rejections) = admit_rejection_log() else {
         return;
     };

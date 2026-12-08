@@ -20,7 +20,10 @@ use crate::{
     core::server::room::Room,
     runtime::{
         auth::{self, AuthProof, AuthenticationError, WebSocketConnectClaims},
-        telemetry::schema::event as telemetry_event,
+        telemetry::{
+            metrics::{WsConnectionStage, WsHandshakeRejection},
+            schema::event as telemetry_event,
+        },
         websocket_server::{MAX_CLIENT_FRAME_BYTES, decode_client_batch},
     },
 };
@@ -71,7 +74,7 @@ pub(super) async fn authenticate(
         return Err(HandshakeError::Shutdown);
     }
     let auth = auth?;
-    state.metrics.record_ws_handshake_credentials_received();
+    state.metrics.ws().connections[WsConnectionStage::CredentialsReceived].increment();
     let auth = verify_auth_payload(state, &auth).await;
     if state.shutdown.is_cancelled() {
         return Err(HandshakeError::Shutdown);
@@ -162,7 +165,7 @@ pub(super) async fn reject(
     remote_address: &str,
     reason: impl Display,
 ) {
-    state.metrics.record_ws_handshake_rejection(Some(code));
+    state.metrics.ws().handshake_rejections[WsHandshakeRejection::from(code)].increment();
     if let Some(suppressed_rejections) = admit_rejection_log() {
         info!(
             event = telemetry_event::WS_HANDSHAKE_REJECTED,

@@ -4,7 +4,7 @@ use std::{
 };
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::media::{KeyframeRequestKind, Mid, Rid};
 use tokio::sync::mpsc;
 
@@ -36,7 +36,7 @@ pub struct RidReadinessBenchFixture {
     src_media: TransportMediaId,
     rid: Rid,
     now: Instant,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     _control_rx: mpsc::Receiver<RtcWorkerCommand>,
 }
 
@@ -49,12 +49,16 @@ impl RidReadinessBenchFixture {
         let rid = Rid::from("hi");
         let now = fixed_now();
         let mut state = PacketLoopState::default();
-        let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+        let worker_metrics = RuntimeMetrics::default().register_worker(0);
         let (control_tx, control_rx) = mpsc::channel(8);
         let source = TransportSourceKey::new(source_session.clone(), src_media);
         let _ = state.routes.register_remote_source(
             &source,
-            remote_source_control(control_tx, RelayTargetId::new(1), Arc::clone(&rtc_metrics)),
+            remote_source_control(
+                control_tx,
+                RelayTargetId::new(1),
+                Arc::clone(&worker_metrics),
+            ),
         );
         let _ = state.routes.apply_source_activity(
             src_media,
@@ -84,7 +88,7 @@ impl RidReadinessBenchFixture {
             src_media,
             rid,
             now,
-            rtc_metrics,
+            worker_metrics,
             _control_rx: control_rx,
         }
     }
@@ -97,7 +101,7 @@ impl RidReadinessBenchFixture {
             .observe_producer_packet(self.src_media, Some(self.rid), false, self.now);
         apply_src_decoder_ready(
             &mut self.state,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &self.source_session,
             self.src_media,
             Some(self.rid),
@@ -115,7 +119,7 @@ impl RidReadinessBenchFixture {
 pub struct KeyframeCoalescingBenchFixture {
     state: PacketLoopState,
     buffers: PacketLoopBuffers,
-    rtc_metrics: Arc<RtcMetricsRecorder>,
+    worker_metrics: Arc<WorkerMetrics>,
     _control_rx: mpsc::Receiver<RtcWorkerCommand>,
 }
 
@@ -126,12 +130,16 @@ impl KeyframeCoalescingBenchFixture {
         let src_media = TransportMediaId::new(9_100);
         let mut state = PacketLoopState::default();
         let mut buffers = PacketLoopBuffers::new();
-        let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+        let worker_metrics = RuntimeMetrics::default().register_worker(0);
         let (control_tx, control_rx) = mpsc::channel(1);
         let source = TransportSourceKey::new(source_session, src_media);
         let _ = state.routes.register_remote_source(
             &source,
-            remote_source_control(control_tx, RelayTargetId::new(2), Arc::clone(&rtc_metrics)),
+            remote_source_control(
+                control_tx,
+                RelayTargetId::new(2),
+                Arc::clone(&worker_metrics),
+            ),
         );
         let _ = state.routes.apply_source_activity(
             src_media,
@@ -163,7 +171,7 @@ impl KeyframeCoalescingBenchFixture {
         Self {
             state,
             buffers,
-            rtc_metrics,
+            worker_metrics,
             _control_rx: control_rx,
         }
     }
@@ -172,7 +180,7 @@ impl KeyframeCoalescingBenchFixture {
     pub fn flush_requests(&mut self) -> usize {
         flush_pending_kf_reqs_at(
             &mut self.state,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &mut self.buffers.pending_keyframe_requests,
             &mut self.buffers.coalesced_keyframe_requests,
             fixed_now(),

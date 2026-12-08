@@ -5,7 +5,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use o_sfu_telemetry::metrics::{RtcMetricsRecorder, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::media::{Mid, Rid};
 use tokio::sync::mpsc;
 
@@ -33,10 +33,10 @@ pub(super) fn set_consumer_packet_gate_at(
     packet_gate: PacketLayerGate,
     now: Instant,
 ) {
-    let rtc_metrics = RuntimeMetrics::default().register_rtc_worker();
+    let worker_metrics = RuntimeMetrics::default().register_worker(0);
     let _ = apply_media_control_batch(
         state,
-        &rtc_metrics,
+        &worker_metrics,
         Bitrate::from_mbps(10),
         now,
         WorkerMediaControlBatch::ConsumerGates {
@@ -49,7 +49,7 @@ pub(super) fn set_consumer_packet_gate_at(
 pub(super) struct LocalVideoRoute {
     pub state: PacketLoopState,
     pub metrics: RuntimeMetrics,
-    pub rtc_metrics: Arc<RtcMetricsRecorder>,
+    pub worker_metrics: Arc<WorkerMetrics>,
     pub source_session: TransportSessionKey,
     pub consumer_session: TransportSessionKey,
     pub src_media: TransportMediaId,
@@ -74,7 +74,7 @@ impl LocalVideoRoute {
         let consumer_session = test_consumer_session_key(seed);
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let src_media = prepare_source_session_with_rid(
             &mut state,
             &source_session,
@@ -92,7 +92,7 @@ impl LocalVideoRoute {
         Self {
             state,
             metrics,
-            rtc_metrics,
+            worker_metrics,
             source_session,
             consumer_session,
             src_media,
@@ -104,7 +104,7 @@ impl LocalVideoRoute {
         let route = self.consumer_route();
         let _ = apply_media_control_batch(
             &mut self.state,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             Bitrate::from_mbps(10),
             Instant::now(),
             WorkerMediaControlBatch::ConsumerFollowUp(vec![
@@ -131,7 +131,7 @@ impl LocalVideoRoute {
     pub fn observe_rid_ready(&mut self, rid: Rid, keyframe: bool, now: Instant) -> bool {
         observe_src_rid_ready(
             &mut self.state,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &self.source_session,
             self.src_media,
             rid,
@@ -158,7 +158,7 @@ impl LocalVideoRoute {
 pub(super) struct RemoteVideoRoute {
     pub state: PacketLoopState,
     pub metrics: RuntimeMetrics,
-    pub rtc_metrics: Arc<RtcMetricsRecorder>,
+    pub worker_metrics: Arc<WorkerMetrics>,
     pub source_session: TransportSessionKey,
     pub consumer_session: TransportSessionKey,
     pub src_media: TransportMediaId,
@@ -184,7 +184,7 @@ impl RemoteVideoRoute {
         let target_id = RelayTargetId::new(target_id);
         let mut state = PacketLoopState::default();
         let metrics = RuntimeMetrics::default();
-        let rtc_metrics = metrics.register_rtc_worker();
+        let worker_metrics = metrics.register_worker(0);
         let (control_tx, mut control_rx) = mpsc::channel(1);
         let source = TransportSourceKey::new(source_session.clone(), src_media);
         assert!(
@@ -192,7 +192,7 @@ impl RemoteVideoRoute {
                 .routes
                 .register_remote_source(
                     &source,
-                    remote_source_control(control_tx, target_id, Arc::clone(&rtc_metrics)),
+                    remote_source_control(control_tx, target_id, Arc::clone(&worker_metrics)),
                 )
                 .is_ok()
         );
@@ -223,7 +223,7 @@ impl RemoteVideoRoute {
         Self {
             state,
             metrics,
-            rtc_metrics,
+            worker_metrics,
             source_session,
             consumer_session,
             src_media,
@@ -241,7 +241,7 @@ impl RemoteVideoRoute {
         );
         apply_media_control_batch(
             &mut self.state,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             Bitrate::from_mbps(10),
             Instant::now(),
             WorkerMediaControlBatch::ConsumerFollowUp(vec![
@@ -254,7 +254,7 @@ impl RemoteVideoRoute {
 pub(super) struct PendingSelectedRidRoute {
     pub state: PacketLoopState,
     pub metrics: RuntimeMetrics,
-    pub rtc_metrics: Arc<RtcMetricsRecorder>,
+    pub worker_metrics: Arc<WorkerMetrics>,
     pub source_session: TransportSessionKey,
     pub consumer_session: TransportSessionKey,
     pub src_media: TransportMediaId,
@@ -266,7 +266,7 @@ impl PendingSelectedRidRoute {
     pub fn observe_rid_ready(&mut self, rid: Rid, keyframe: bool, now: Instant) -> bool {
         observe_src_rid_ready(
             &mut self.state,
-            &self.rtc_metrics,
+            &self.worker_metrics,
             &self.source_session,
             self.src_media,
             rid,
@@ -299,7 +299,7 @@ pub(super) fn prepare_pending_selected_rid_route() -> PendingSelectedRidRoute {
     let fallback_rid = Rid::from("lo");
     let mut state = PacketLoopState::default();
     let metrics = RuntimeMetrics::default();
-    let rtc_metrics = metrics.register_rtc_worker();
+    let worker_metrics = metrics.register_worker(0);
     let src_media = prepare_source_session_with_rid(
         &mut state,
         &source_session,
@@ -335,7 +335,7 @@ pub(super) fn prepare_pending_selected_rid_route() -> PendingSelectedRidRoute {
     PendingSelectedRidRoute {
         state,
         metrics,
-        rtc_metrics,
+        worker_metrics,
         source_session,
         consumer_session,
         src_media,
