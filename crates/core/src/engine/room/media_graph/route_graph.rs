@@ -52,13 +52,24 @@ use crate::{
     },
 };
 
+/// Subscriptions in this room with realization state, indexed by receiver
+/// and by attached source.
 #[derive(Debug)]
 pub(in crate::engine) struct RouteGraph {
+    /// All subscriptions, attached to a source or with intent only.
     entries: BTreeMap<SubscriptionKey, Subscription>,
+    /// `entries` keys by receiver.
     by_receiver: BTreeMap<UserId, BTreeSet<SubscriptionKey>>,
+    /// `entries` keys attached to current sources, by source.
     by_source: BTreeMap<PublishedSourceId, BTreeSet<SubscriptionKey>>,
+    /// Most recently issued reservation id. Reservations get fresh ids, so
+    /// completions for detached or replaced setups no longer match.
     next_reservation: RouteReservationId,
+    /// Absent publishers with remaining intent from a receiver, by receiver,
+    /// oldest first.
     pending_targets: BTreeMap<UserId, VecDeque<UserId>>,
+    /// Room session limit on `pending_targets` queue length. Adding an absent
+    /// target beyond this limit removes the earliest target and its intent.
     pending_target_limit: usize,
 }
 

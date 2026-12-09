@@ -56,17 +56,17 @@ impl Display for RoomInstanceId {
     }
 }
 
-/// Exact identity of one committed transport session.
-///
-/// `room_instance` isolates consecutive lifecycles of the same application room.
-/// `connection` rejects work for a replaced session and `media_worker` selects
-/// the worker that owns the RTC state. `UserId` alone provides none of these
-/// guarantees.
+/// Exact identity of a committed transport session. `UserId` alone provides
+/// none of the guarantees these fields carry.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TransportSessionKey {
+    /// Isolates consecutive lifecycles of the same application room.
     room_instance: RoomInstanceId,
+    /// Worker owning session RTC state.
     media_worker: MediaWorkerId,
+    /// Rejects work for replaced sessions of this user.
     connection: ConnectionId,
+    /// Session user, shared with room entry for this user.
     user: Arc<UserId>,
 }
 
@@ -122,9 +122,13 @@ pub enum TransportAdapterError {
     UnsupportedFeature,
 }
 
+/// Latest connectivity of a transport session, independent of room membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportSessionHealth {
+    /// Session connected, or ICE state changed to connected.
     Connected,
+    /// ICE state changed to disconnected, session failed terminally or owning
+    /// worker stopped.
     Disconnected,
 }
 
@@ -670,7 +674,9 @@ impl ActiveSpeakerSourceDiagnostic {
 /// without knowing room layout, source identity or relay placement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourcePacketGate {
+    /// Forwards all source packets.
     Open,
+    /// Forwards only packets with matching resolved RID.
     Rid(String),
 }
 

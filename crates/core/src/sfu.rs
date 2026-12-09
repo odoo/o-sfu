@@ -46,11 +46,22 @@ use crate::{
 
 /// One remote track as the client binds it: a room track with the MID of its
 /// consumer media.
+///
+/// Track updates include all connection tracks with MIDs and replace prior
+/// updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteTrackProjection {
+    /// MID of the connection SDP media section for this track.
+    /// With client MID reuse, this MID can name another track after consumer
+    /// removal.
     pub consumer_mid: String,
+    /// Track publisher.
     pub user_id: UserId,
+    /// Publisher stream of this track.
     pub stream_id: UserStreamId,
+    /// Whether the publisher stream is currently active.
+    /// Publisher [`MediaSession::deactivate_publication`] calls set this to
+    /// false until a later publish of this stream.
     pub producer_active: bool,
 }
 
@@ -248,10 +259,10 @@ pub struct SfuCore {
     rooms: Arc<RoomManager>,
 }
 
-/// One admitted user connection in one room.
+/// Admitted user connection in one room.
 ///
-/// Room mutations revalidate the connection before committing room state.
-/// [`close`](Self::close) cannot remove a replacement connection and drains
+/// Mutations revalidate this connection before committing room state.
+/// [`close`](Self::close) cannot remove replacement connections and drains
 /// connection-scoped staged media when this session is current.
 ///
 /// Futures returned by [`establish`](Self::establish), [`answer`](Self::answer),
@@ -259,29 +270,35 @@ pub struct SfuCore {
 /// [`deactivate_publication`](Self::deactivate_publication),
 /// [`renegotiate`](Self::renegotiate), [`subscribe`](Self::subscribe),
 /// [`update_info`](Self::update_info) and [`close`](Self::close) are not
-/// cancellation safe. Once polled, await them to completion. Negotiation can
-/// otherwise leave room and transport state out of step with the local phase.
-/// Other mutations can leave committed room state without its transport or
-/// output effects.
+/// cancellation safe. After first poll, await completion. Otherwise,
+/// negotiation can desynchronize room and transport state from local phase.
+/// Other mutations can leave committed room state without matching transport
+/// or output effects.
 ///
-/// Call [`close`](Self::close) before dropping the session. `Drop` performs no
+/// Call [`close`](Self::close) before dropping this session. `Drop` performs no
 /// room or transport cleanup.
 #[derive(Debug)]
 pub struct MediaSession {
+    /// Room manager handle used by [`Self::close`] for connection removal.
     core: SfuCore,
+    /// Session room.
     room: Arc<Room>,
+    /// Transport identity behind [`Self::user_id`] and
+    /// [`Self::connection_id`].
     transport_user_key: TransportSessionKey,
+    /// Negotiation phase plus publishes deferred until initial negotiation
+    /// completes.
     phase: SessionPhase,
-    /// Newest tracks the room gave this connection.
+    /// Latest track snapshot for this connection.
     tracks: RemoteTrackSnapshot,
-    /// MIDs of this connection's consumer media. Each offer replaces the map,
-    /// so a consumer queued since the last offer has none until the next one.
+    /// Consumer media MIDs for this connection. Rebuilt on every offer, so
+    /// consumers created after an offer lack MIDs until next offer.
     consumer_mids: BTreeMap<TransportMediaId, String>,
-    /// Tracks last handed to the caller, each with the consumer it names.
+    /// Tracks last returned to caller, with consumer media ids.
     delivered_tracks: Vec<(TransportMediaId, RemoteTrackProjection)>,
-    /// Whether the client accepts a consumer MID that later names another
-    /// consumer.
+    /// Whether client accepts MID reuse across consumers.
     mid_reuse: bool,
+    /// Set by first [`Self::close`]. Later invocations are no-ops.
     closed: bool,
 }
 
@@ -655,6 +672,9 @@ impl MediaSession {
         self.room.uuid()
     }
 
+    /// Whether this connection is current for the user in this room. Returns
+    /// false when the user leaves or another user connection replaces this
+    /// connection.
     pub async fn is_current_connection(&self) -> bool {
         self.room
             .has_connection(self.user_id(), self.connection_id())

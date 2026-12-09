@@ -14,19 +14,28 @@ use crate::model::{ConnectionId, MediaCapabilities, MediaWorkerId, RouterError, 
 #[path = "../TESTS/topology_support.rs"]
 pub(crate) mod test_support;
 
+/// Router within room and media worker hosting that router.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouterPlacement {
+    /// Router within room.
     pub router: RouterId,
+    /// Media worker hosting router. Fixed after router assignment.
     pub media_worker: MediaWorkerId,
 }
 
+/// Router assignments for a room, with one entry per router.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouterPlacements {
+    /// Router assignment for first join in room.
     primary: RouterPlacement,
+    /// Router assignments opened after primary router.
     spillover: Vec<RouterPlacement>,
 }
 
 impl RouterPlacements {
+    /// Builds router placements for room from primary and spillover
+    /// placements. Excludes spillover placements on primary router. Duplicate
+    /// spillover placements for one router resolve to last placement.
     #[must_use]
     pub fn new(primary: RouterPlacement, spillover: Vec<RouterPlacement>) -> Self {
         let mut placements = Self {
@@ -102,9 +111,13 @@ impl PlacementSnapshot {
 /// pure room router for session placements
 #[derive(Debug)]
 pub struct Router {
+    /// Router required for the initial room join.
     primary: RouterId,
+    /// Assigned router placements. `None` until the initial join commits.
     placements: Option<RouterPlacements>,
+    /// Router RTP capabilities used for negotiation.
     capabilities: MediaCapabilities,
+    /// Current connection and placement of each committed user.
     sessions: BTreeMap<UserId, CommittedSession>,
 }
 
@@ -137,6 +150,8 @@ impl Router {
         &self.capabilities
     }
 
+    /// Media worker id for committed user session. `None` without committed
+    /// user session or when `connection` is stale.
     #[must_use]
     pub fn committed_media_worker_id(
         &self,
@@ -178,6 +193,9 @@ impl Router {
         Ok(placement.media_worker)
     }
 
+    /// Removes committed user session and returns media worker for that
+    /// session. With stale `connection`, returns `None` without removing newer
+    /// session. Router placement remains assigned.
     pub fn retire_committed_placement(
         &mut self,
         user: &UserId,

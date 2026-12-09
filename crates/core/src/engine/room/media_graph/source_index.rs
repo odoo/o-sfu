@@ -8,13 +8,22 @@ use crate::engine::source_model::{
     ActiveSpeakerGroup, ActiveSpeakerSourceRole, PublishedSourceId, SourceEncodingId, UserStreamId,
 };
 
+/// Committed sources of this room. `insert` and `remove` keep lookup indexes
+/// in step with `records`.
 #[derive(Debug)]
 pub(in crate::engine) struct PublishedSources {
+    /// Committed sources by id.
     records: BTreeMap<PublishedSourceId, PublishedSource>,
+    /// Source id by owner and stream.
     id_by_key: BTreeMap<SourceKey, PublishedSourceId>,
+    /// Source ids by owner.
     ids_by_owner: BTreeMap<UserId, BTreeSet<PublishedSourceId>>,
+    /// Source id by producer media, for transport work with only transport
+    /// ids.
     id_by_transport: BTreeMap<TransportMediaId, PublishedSourceId>,
+    /// Next source id. No source id is reused in this room.
     next_id: u64,
+    /// Next encoding id, shared across all sources in this room.
     next_encoding_id: u64,
 }
 

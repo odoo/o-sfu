@@ -122,11 +122,21 @@ fn retrieve_room_reservation(
 /// Coordinates current room admission and lifecycle.
 #[derive(Debug)]
 pub struct RoomManager {
+    /// Current rooms by requester address and issuer, with room lifecycles.
     directory: RwLock<RoomDirectory>,
+    /// Builds rooms and allocates room instance and router ids.
     factory: RoomFactory,
+    /// Shared transport. Source policy turns read worker active-speaker
+    /// snapshots and schedule retries through this transport.
     media_transport: MediaTransport,
+    /// Reservation lifetime before the first join. Matching channel requests
+    /// renew the reservation.
     reservation_ttl: Duration,
+    /// Delay before removal of an empty current room. Zero removes empty rooms
+    /// immediately.
     departure_grace: Duration,
+    /// Caps concurrent source policy turns across rooms at
+    /// `SOURCE_POLICY_CONCURRENCY`.
     policy_permits: Semaphore,
 }
 

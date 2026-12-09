@@ -22,6 +22,8 @@
 //! code that only needs counters, diagnostics or schema names can use those
 //! modules without installing a tracing subscriber
 
+#![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
+
 mod config;
 pub mod diagnostics;
 mod logging;

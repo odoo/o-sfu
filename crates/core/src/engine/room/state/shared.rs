@@ -18,29 +18,60 @@ use crate::{
     engine::{director::ReceiverAllocation, source_model::UserStreamId},
 };
 
+/// Mutable [`Room`](crate::engine::room::Room) state, guarded by its `state`
+/// lock.
 #[derive(Debug)]
 pub struct RoomState {
+    /// Admission limits, fixed on creation.
     pub(super) admission_policy: RoomAdmissionPolicy,
+    /// Source policy limits, fixed on creation.
     pub media_limits: RoomMediaLimits,
+    /// Receiver video adaptation settings, fixed on creation.
     pub video_adaptation_tuning: VideoAdaptationTuning,
+    /// Joined users. Rejoining keeps the user entry under a new connection.
     pub users: BTreeMap<UserId, ActiveUser>,
-    /// rejects stale async callbacks from previous connections
+    /// Counter behind [`ConnectionId::allocate`]. Ids are not reused within
+    /// this room, so work tagged with an earlier connection is stale.
     pub(super) next_connection_id: u64,
+    /// Revision for next [`RemoteTrackSnapshot`]. Starts at 1 so any built
+    /// snapshot supersedes initial empty session snapshot.
     next_track_snapshot_revision: u64,
+    /// Recording state reported to clients. All captures remain off while no
+    /// persistent recording backend exists.
     pub(super) recording_state: RecordingState,
+    /// Publishes with reserved transport media until an answer commits these
+    /// publishes into `topology`. Rejoining tears down publishes from replaced
+    /// connection.
     pub(in crate::engine::room) staged_publishes: StagedPublishes,
+    /// Committed sources, subscriptions, routes and router placements.
     pub(in crate::engine) topology: RoomTopology,
 }
 
+/// Joined user with current connection.
 #[derive(Debug)]
 pub struct ActiveUser {
+    /// Shared with [`TransportSessionKey`] values built for this user.
     pub(super) user_id: Arc<UserId>,
+    /// Client-reported presence, merged from partial updates. Rejoining resets
+    /// presence to default.
     pub(super) info: UserInfo,
+    /// Active-speaker flag from director commits. `None` until director
+    /// features any speaker, then `Some(true)` for top speaker and
+    /// `Some(false)` for all others. Replaces `is_featured` in projected
+    /// presence. Rejoining sets this flag back to `None`.
     pub(super) server_featured: Option<bool>,
+    /// Client RTP capabilities from latest negotiated answer. `None` before
+    /// negotiation completes. Publishing and consumer setup wait for these
+    /// capabilities.
     pub parsed_client_rtp_capabilities: Option<RouterRtpCapabilities>,
+    /// Current connection. Work tagged with a different connection is
+    /// outdated.
     pub connection_id: ConnectionId,
     /// Director's last committed receiver decision for this connection.
     pub(in crate::engine) allocation: ReceiverAllocation,
+    /// Outbound queue for current connection. Rejoining replaces this queue
+    /// and closes the previous queue with
+    /// [`UserCloseReason::Replaced`](crate::engine::room::UserCloseReason::Replaced).
     pub sender: OutboundSender,
 }
 

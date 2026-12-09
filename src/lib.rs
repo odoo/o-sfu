@@ -149,6 +149,9 @@
 //! | Metrics, diagnostics and tracing | [`o_sfu_telemetry`] |
 //! | Shared call identifiers | `o-sfu-model`, including [`o_sfu_protocol::wire::UserId`] |
 //! | Protocol constants and types | [`o_sfu_rfc`] |
+
+#![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
+
 pub mod config;
 pub mod core {
     pub use o_sfu_core::{prelude, server};

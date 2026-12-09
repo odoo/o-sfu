@@ -100,12 +100,24 @@ impl fmt::Debug for RtcWorkerHandle {
 
 /// Worker-local RTC transport API.
 pub struct RtcWorker {
+    /// Process-unique id that producer workers address relayed packets to.
     relay_target_id: RelayTargetId,
+    /// Mailboxes and side-channel state shared with the packet loop thread.
     handle: RtcWorkerHandle,
+    /// Stops the packet loop without draining queued commands or relay packets.
     shutdown: CancellationToken,
+    /// Packet loop join handle until a shutdown waiter removes this handle to
+    /// join. Dropping the worker detaches the packet loop.
     thread: Mutex<Option<thread::JoinHandle<()>>>,
+    /// Cancelled after join completes. All shutdown waiters wait on this
+    /// token, including waiters that find `thread` already empty.
     join_completion: CancellationToken,
+    /// Limits concurrent observation commands to
+    /// `OBSERVATION_CONCURRENCY_LIMIT`. Observations also time out after
+    /// `OBSERVATION_DEADLINE`.
     observation_permits: Semaphore,
+    /// Worker metrics, also updated by relay controls this worker keeps for
+    /// remote producers.
     worker_metrics: Arc<WorkerMetrics>,
 }
 

@@ -67,6 +67,8 @@
 //! # }
 //! ```
 
+#![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
+
 mod bundle_api;
 mod core;
 mod host_bridge;

@@ -23,7 +23,11 @@ const WORKER_OBSERVATION_CONCURRENCY: usize = 8;
 /// Worker availability is independent of missing or delayed loop samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerPlacementState {
+    /// Worker accepts sessions. Reports recent packet-loop delay in
+    /// milliseconds: zero during startup grace, `None` without recent
+    /// heartbeat. Placement treats `None` as unhealthy.
     Running(Option<u64>),
+    /// Worker was cancelled or worker thread exited.
     Unavailable,
 }
 

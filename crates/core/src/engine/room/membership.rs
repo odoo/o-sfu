@@ -16,9 +16,12 @@ use super::{
 };
 use crate::{ConnectionId, MediaWorkerId, engine::room::state::JoinCommit};
 
+/// Reason for closing a user connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserCloseReason {
+    /// User rejoined from another connection.
     Replaced,
+    /// Room removed user after connection close or runtime disconnect.
     RemovedByRuntime,
 }
 
