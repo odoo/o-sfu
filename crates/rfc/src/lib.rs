@@ -3,6 +3,8 @@
 //! higher crates use these  when needs canonical token
 //! spelling, constrained numeric ranges or spec-defined parsing behavior
 
+#![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
+
 mod dtls;
 pub mod jwt;
 pub mod port;

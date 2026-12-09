@@ -46,10 +46,17 @@ pub enum RtcPortRangeError {
     MinAboveMax,
 }
 
+/// RTC TCP listener shared by all workers. Sessions also get passive TCP
+/// candidate at `announced_addr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RtcTcpConfig {
+    /// Listener bind address.
     pub bind_addr: SocketAddr,
+    /// Client-routable address advertised in TCP candidates. Misconfigured
+    /// value makes TCP sessions unreachable even when `bind_addr` accepts.
     pub announced_addr: SocketAddr,
+    /// Maximum concurrent TCP connections. Listener closes excess connections
+    /// on accept.
     pub max_conn: usize,
 }
 

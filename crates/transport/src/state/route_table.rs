@@ -142,15 +142,26 @@ impl<'a> RelayForwardView<'a> {
 /// `try_send` can, so an idle worker must retry without other input.
 pub(in super::super) const REMOTE_CONTROL_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
+/// Forwarding state for all sources this worker routes, local or relayed in.
 #[derive(Debug, Default)]
 pub(in super::super) struct RouteTable {
+    /// Route state by source media id, created on first use. Pruned once
+    /// empty unless a remote registration still needs it.
     sources: BTreeMap<TransportMediaId, RouteSource>,
+    /// Count of sources with a local consumer route or relay target. Zero
+    /// lets sink-only packets skip route lookup.
     forwarding_sources: usize,
+    /// Sources with active-speaker state, most recent first. Their hold
+    /// deadlines wake this worker.
     active: ActiveSpeakerRank,
+    /// Remote-worker sources routed to local consumers, with undelivered
+    /// controls.
     remote: RemoteSources,
     /// Relay targets owed the current activity of a local source.
     relay_activity: BTreeSet<(TransportMediaId, RelayTargetId)>,
+    /// Consumer keyframe requests awaiting refresh, with retry deadlines.
     keyframe_requests: KeyframeRequestTracker,
+    /// Rate limit for keyframe requests, tracked by publisher.
     pub(in super::super) publisher_keyframes: PublisherKeyframeLimiter,
 }
 

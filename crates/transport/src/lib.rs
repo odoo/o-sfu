@@ -51,6 +51,8 @@
 //! `commands` defines shared mailbox contracts, `codec` provides codec rules
 //! and `bootstrap` initializes sockets and sessions.
 
+#![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
+
 #[cfg(feature = "internal-benchmarks")]
 #[path = "TESTS/benchmark_support/mod.rs"]
 pub mod benchmark_support;
@@ -128,13 +130,23 @@ pub(crate) use self::state::{route_control::PacketLayerGate, ufrag_worker_map::U
 pub use self::workers::WorkerPlacementState;
 use self::{packet_sink_registry::RoomPacketSinkRegistry, workers::signaling_to_str0m_media_kind};
 
+/// Session settings one RTC worker applies, derived from
+/// [`MediaTransportConfig`] and worker assignment.
 #[derive(Clone, Debug)]
 struct RtcWorkerConfig {
+    /// Session ingress and egress bitrate ceilings.
     bitrate_limits: SessionBitrateLimits,
+    /// Video bitrate policy for negotiated offers.
     video_bitrate_limits: VideoBitrateLimits,
+    /// Codec profile shared across workers.
     profile: Arc<RtpProfile>,
+    /// str0m stats interval for quality samples. `None` disables sampling.
+    /// Construction maps a zero interval to `None`.
     media_quality_interval: Option<Duration>,
+    /// First transport media id for this worker. Worker bases differ by
+    /// `MEDIA_ID_STRIDE`, so ids remain unique across workers.
     media_id_base: u64,
+    /// Adds a passive TCP candidate at the announced address to each session.
     rtc_tcp_config: Option<RtcTcpConfig>,
 }
 
@@ -150,21 +162,43 @@ struct RtcWorkerConfig {
 /// context such as session keys, media ids and SDP lengths.
 #[derive(Debug, Clone)]
 pub struct MediaTransport {
+    /// RTC workers indexed by [`MediaWorkerId`], with disjoint RTC port range
+    /// slices.
+    /// A [`TransportSessionKey`] names the worker that owns its session.
+    /// [`Self::shutdown`] stops workers for all clones.
     workers: Arc<[RtcWorker]>,
+    /// Codec profile compiled once from configured codecs, shared with all
+    /// workers.
     profile: Arc<RtpProfile>,
+    /// Counts terminal teardown failures. Workers record their own metrics.
     metrics: Arc<RuntimeMetrics>,
-    /// Coalesces transport observations for room policy.
+    /// Coalesces worker observations, packet sink changes and policy
+    /// deadlines into room wakeups.
+    /// [`Self::source_policy_subscription`] returns the single drain of this
+    /// signal.
     source_policy_signal: SourcePolicySignal,
+    /// Room packet sinks, shared with workers delivering source RTP to these
+    /// sinks.
+    /// Registering or removing a sink wakes the source policy turn of its room.
     packet_sinks: Arc<RoomPacketSinkRegistry>,
+    /// Keeps the RTC TCP listener running while any clone lives. `None`
+    /// without RTC TCP configuration.
     _tcp_acceptor: Option<Arc<TcpAcceptor>>,
 }
 
+/// Transport command identifier for failure warnings. Variants map one to one
+/// to [`MediaTransport`] methods sending commands.
 #[derive(Debug, Clone, Copy)]
 enum TransportCommandOp {
+    /// [`MediaTransport::create_initial_session_offer`]
     CreateInitialSessionOffer,
+    /// [`MediaTransport::create_session_renegotiation_offer`]
     CreateSessionRenegotiationOffer,
+    /// [`MediaTransport::apply_session_answer`]
     ApplySessionAnswer,
+    /// [`MediaTransport::publish_media`]
     PublishMedia,
+    /// [`MediaTransport::consume_media`]
     ConsumeMedia,
 }
 

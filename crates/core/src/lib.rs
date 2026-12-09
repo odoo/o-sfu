@@ -211,6 +211,8 @@
 //! [`MediaTransport::shutdown`](server::transport::MediaTransport::shutdown) cancels RTC
 //! workers and waits for their threads to exit.
 
+#![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
+
 pub use o_sfu_model::Bitrate;
 pub use o_sfu_router::{ConnectionId, MediaWorkerId};
 pub use o_sfu_transport::RoomInstanceId;

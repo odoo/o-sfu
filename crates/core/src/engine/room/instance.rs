@@ -79,22 +79,40 @@ impl SourcePolicyGuard<'_> {
 ///
 /// The first identity is visible at the HTTP and websocket edge. The second
 /// is process-local and drives transport ownership, diagnostics and room
-/// topology. Committed membership and routing live in `state`.
+/// topology.
 pub struct Room {
+    /// Process-local id of this room lifetime.
     /// Recreating a room for the same issuer allocates a fresh instance id so
     /// stale transport work cannot be confused with the new room lifetime.
     instance_id: RoomInstanceId,
+    /// Random id sent to Odoo in channel responses. Logs and diagnostics
+    /// report this id as `room_id`.
+    /// Websocket tokens naming a room must name this id.
     uuid: String,
+    /// Issuer from the reserving Odoo channel request.
+    /// Keys the reservation together with the requester address.
     issuer: String,
+    /// Websocket token signature verification key.
+    /// Fixed by initial reservation. Later reservations with another key
+    /// conflict.
     key: SecretSlice<u8>,
+    /// Channel settings fixed by initial reservation.
+    /// Later reservations with other settings conflict.
     pub(super) config: RoomConfig,
+    /// Transcription and recording feature switches. See
+    /// [`RuntimeFeatureFlags`] for when this room advertises these features.
     feature_flags: RuntimeFeatureFlags,
+    /// Router cap and worker health threshold for join placement.
     worker_policy: RoomWorkerPolicy,
+    /// Process-wide metrics shared across rooms.
     pub(in crate::engine) metrics: Arc<RuntimeMetrics>,
+    /// Process-wide media transport handle shared across rooms.
     pub(crate) media_transport: MediaTransport,
     /// Serializes publication commits and activity changes with source-policy
     /// turns so their transport effects cannot overtake each other.
+    /// Acquired through [`Room::lock_source_policy`].
     source_policy_turn: AsyncMutex<()>,
+    /// Membership, publication, routing and recording state.
     /// Code outside `engine` reads through `Room` methods that drop the read
     /// guard before returning.
     pub(in crate::engine) state: RwLock<RoomState>,

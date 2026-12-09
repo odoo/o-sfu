@@ -78,23 +78,27 @@ pub enum BroadcastPayloadError {
     JsonSerialization,
 }
 
+/// Room event pushed to recipient connection queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoomEventMessage {
+    /// Client payload from `sender_id` for all other current users.
     Broadcast {
         sender_id: UserId,
         message: BroadcastPayload,
     },
-    UserJoined {
-        user_id: UserId,
-        info: UserInfo,
-    },
-    UserDeparted {
-        user_id: UserId,
-    },
+    /// User joined with projected presence. Excludes the joining user.
+    UserJoined { user_id: UserId, info: UserInfo },
+    /// User left. Also emitted before `UserJoined` when a user rejoins from
+    /// another connection.
+    UserDeparted { user_id: UserId },
+    /// Projected presence for users with changed reported presence or
+    /// featured flag.
     UserInfoChanged(BTreeMap<UserId, UserInfo>),
+    /// New recording state. Not emitted while no persistent recording backend
+    /// exists.
     RecordingStateChanged(RecordingStateUpdate),
-    /// Whether the recipient sends each of its sources. Replaces the previous
-    /// value. A source missing from it uploads.
+    /// Whether the recipient uploads each source. Replaces the previous value.
+    /// Missing sources upload.
     UploadDemandChanged(BTreeMap<UserStreamId, bool>),
 }
 
@@ -145,19 +149,26 @@ pub const DEFAULT_USER_OUTBOUND_QUEUE_BYTE_CAPACITY: usize =
 
 pub(super) type OutboundSender = UserOutboundSender;
 
-/// One track a connection consumes. The room knows no MID: the session adds
-/// it once an offer has bound `consumer_media`.
+/// Track a connection consumes, built by the room without SDP media id. The
+/// session adds this id after an offer binds `consumer_media`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteTrack {
+    /// Consumer media for this track on this connection.
     pub consumer_media: TransportMediaId,
+    /// Track publisher.
     pub user_id: UserId,
+    /// Publisher stream for this track.
     pub stream_id: UserStreamId,
+    /// True while publisher uploads this stream.
     pub producer_active: bool,
 }
 
+/// Committed connection tracks as of snapshot creation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteTrackSnapshot {
+    /// Tracks mapped 1:1 from committed consumer routes on this connection.
     pub tracks: Vec<RemoteTrack>,
+    /// True when session must renegotiate to add or remove consumer media.
     pub requires_negotiation: bool,
     /// Order in which the room built its snapshots. A higher one supersedes.
     pub(crate) revision: u64,
@@ -180,11 +191,15 @@ impl RemoteTrackSnapshot {
     }
 }
 
-/// room output that belongs to one connected user
+/// Room output for a user connection.
 #[derive(Debug, Clone)]
 pub enum UserOutbound {
+    /// Event for translation into a signaling message.
     Message(RoomEventMessage),
+    /// Latest connection tracks. Sender skips snapshots below latest queued
+    /// revision.
     RemoteTracks(RemoteTrackSnapshot),
+    /// Room closed this connection.
     Close(UserCloseReason),
 }
 
@@ -282,6 +297,8 @@ pub struct UserOutboundQueueLimits {
 }
 
 impl UserOutboundQueueLimits {
+    /// Returns limits for `message_capacity` messages and `byte_capacity`
+    /// bytes. Raises zero capacity to 1.
     #[must_use]
     pub fn new(message_capacity: usize, byte_capacity: usize) -> Self {
         Self {
@@ -335,6 +352,8 @@ pub struct UserOutboundReceiver {
 }
 
 impl UserOutboundSender {
+    /// Builds a queue bounded to `capacity` messages and
+    /// [`DEFAULT_USER_OUTBOUND_QUEUE_BYTE_CAPACITY`] queued bytes.
     #[must_use]
     pub fn channel(capacity: usize, metrics: Arc<RuntimeMetrics>) -> (Self, UserOutboundReceiver) {
         Self::channel_with_limits(
@@ -343,6 +362,8 @@ impl UserOutboundSender {
         )
     }
 
+    /// Builds a queue bounded by message and queued byte capacity. Exceeding
+    /// either capacity rejects the send and signals overflow to receiver.
     #[must_use]
     pub fn channel_with_limits(
         limits: UserOutboundQueueLimits,
@@ -489,6 +510,8 @@ impl UserOutboundSender {
 }
 
 impl UserOutboundReceiver {
+    /// Whether any send overflowed this queue. Remains true for queue
+    /// lifetime.
     #[must_use]
     pub fn has_overflowed(&self) -> bool {
         self.overflow.borrow().is_some()

@@ -82,15 +82,25 @@ pub(crate) struct ProducerRouteControl {
     pub(crate) update: SourceActivityUpdate,
 }
 
+/// Packet gate, activity and keyframe steps for a consumer route.
+/// [`MediaTransport::apply_media_control`] applies these steps in that order.
+/// Packet gate rejection skips later steps.
 #[derive(Debug)]
 pub struct ConsumerRouteControl {
+    /// Target route. Routes spanning two room instances are rejected before
+    /// any step.
     pub(crate) route: TransportConsumerRoute,
+    /// Source packets this route may forward.
     packet_gate: Option<SourcePacketGate>,
+    /// Pauses or resumes delivery without removing this route.
     pub(crate) activity: Option<ConsumerActivity>,
+    /// Requests keyframe from source publisher for this route.
     pub(crate) request_keyframe: bool,
 }
 
 impl ConsumerRouteControl {
+    /// Creates a control without steps. [`MediaControlPlan::push_consumer`]
+    /// panics unless a builder method adds steps.
     #[must_use]
     pub const fn new(route: TransportConsumerRoute) -> Self {
         Self {
@@ -142,6 +152,8 @@ pub(crate) enum ConsumerRouteControlFailure {
     Keyframe(TransportAdapterError),
 }
 
+/// Outcome for [`ConsumerRouteControl`]. Reports first failed step and
+/// transport error, or success when all requested steps applied.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ConsumerRouteControlOutcome(pub(crate) Option<ConsumerRouteControlFailure>);
 

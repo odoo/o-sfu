@@ -8,7 +8,14 @@ use crate::Bitrate;
 /// or user subscription intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoomMediaLimits {
+    /// Maximum active speakers with audio delivered to receivers. Admission
+    /// ranks screen-sharers first, then most recently observed and loudest
+    /// sources. Audio routes of sources beyond this limit pause with
+    /// `AudioSpeakerLimit`.
     max_active_audio_speakers: usize,
+    /// Maximum active video routes per receiver. Lowest-ranked routes beyond
+    /// this limit pause with `VideoDownloadLimit` and new video setups beyond
+    /// this limit start paused.
     max_video_downloads_per_receiver: usize,
 }
 
@@ -73,25 +80,39 @@ impl Default for RoomMediaLimits {
 
 /// Room-wide video budget and adaptation dwell.
 ///
-/// When room membership reaches `multiparty_scalable_video_threshold`,
-/// scalable-video per-route targets use available receiver bandwidth and the
-/// resolved layout role. Pinned, featured, readable-detail and active-speaker
-/// targets use the full receiver budget. When several visible scalable routes
-/// share a receiver, other scalable targets divide that budget by their count and
-/// `thumbnail_budget_divisor`. Soft pauses require continuous receiver pressure
-/// for `soft_pause_dwell`. Upgrades require one eligible target for `upgrade_dwell`.
-/// Headroom is removed before `audio_reserve_per_speaker` is subtracted
-/// for each admitted audio route the receiver consumes. A publisher stops
-/// uploading an audio or video source once no consumer has needed it for
-/// `upload_stop_dwell`.
+/// Per-receiver video budget equals downlink bandwidth estimate, reduced by
+/// `receiver_budget_headroom_percent` and then by `audio_reserve_per_speaker`
+/// for each audio route consumed inside the active speaker limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoAdaptationTuning {
+    /// Member count from which scalable-video routes adapt to video budget and
+    /// layout role.
+    /// Below this count, scalable routes use their highest allowed encoding.
     pub(crate) multiparty_scalable_video_threshold: usize,
+    /// Bias of secondary scalable routes toward thumbnail quality.
+    /// With more than one visible scalable route on a receiver, routes outside
+    /// pinned, featured, readable-detail and active-speaker roles target video
+    /// budget divided by the product of visible scalable route count and
+    /// `thumbnail_budget_divisor`. Routes in those roles skip this division.
     pub(crate) thumbnail_budget_divisor: u64,
+    /// Grace period before budget pressure, hidden tiles or overflow tiles
+    /// pause sending routes.
+    /// Per-receiver timer runs while any route needs soft pausing and restarts
+    /// once no route does.
     pub(crate) soft_pause_dwell: Duration,
+    /// Delay before routes switch to more expensive encodings or resume from
+    /// policy pauses.
+    /// Target changes restart this delay. Routes paused by the video download
+    /// limit resume immediately.
     pub(crate) upgrade_dwell: Duration,
+    /// Duration an audio or video source must remain unneeded by all consumers
+    /// before publisher upload of this source stops.
     pub(crate) upload_stop_dwell: Duration,
+    /// Percent of downlink bandwidth estimate excluded from video.
     pub(crate) receiver_budget_headroom_percent: u8,
+    /// Bitrate reserved for each consumed audio route inside the active speaker
+    /// limit.
+    /// Deafened receivers reserve no bitrate. Zero disables the reservation.
     pub(crate) audio_reserve_per_speaker: Bitrate,
 }
 

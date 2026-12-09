@@ -2,21 +2,27 @@ use std::num::{NonZeroU64, NonZeroUsize};
 
 /// Same-room router cap and packet-loop health threshold.
 ///
-/// Only running workers are eligible. A room's first join selects the first
-/// healthy worker in its cyclic search order or the least-delayed running worker
-/// when none qualify. Later joins prefer the least-delayed healthy assigned
-/// worker. If none qualifies, another router may be allocated on an unused healthy
-/// worker up to `max_local_routers` and the worker count. Otherwise, the
-/// least-delayed running assigned worker is reused. Missing delay samples and
-/// values at or above `packet_loop_delay_threshold_ms` are unhealthy.
+/// Initial join picks first healthy worker in cyclic order starting from
+/// instance-id-selected worker, else least-delayed running worker. Later joins
+/// pick first match, where hosting workers already run same-room routers:
 ///
-/// Placements on failed workers do not count toward the cap. When no assigned
-/// worker is running, a join attaches a fresh placement on another running worker,
-/// even with the single-router policy. If no worker is running, admission returns
+/// 1. least-delayed healthy hosting worker
+/// 2. new router on healthy non-hosting worker
+/// 3. least-delayed running hosting worker
+/// 4. new router on running non-hosting worker
+///
+/// If no worker is running, admission returns
 /// [`RoomManagerJoinError::NoUsableWorker`](crate::server::room::RoomManagerJoinError::NoUsableWorker).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoomWorkerPolicy {
+    /// Maximum same-room routers on running workers.
+    /// Same-room routers use distinct workers, which means worker total also
+    /// bounds router total. Routers on failed workers are excluded from this
+    /// maximum, so under [`Self::strict_single_router`] failure of all hosting
+    /// workers still allows one new router on running workers.
     max_local_routers: usize,
+    /// Packet-loop delay from which running workers are unhealthy.
+    /// Running workers without delay samples are also unhealthy.
     packet_loop_delay_threshold_ms: u64,
 }
 

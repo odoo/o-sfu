@@ -19,6 +19,8 @@
 //! runtime callers should normalize compatibility input at ingress before
 //! storing it in room state, diagnostics indexes or subscription maps
 
+#![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
+
 use std::borrow::Cow;
 
 use serde::{Deserialize, Deserializer, Serialize, de};

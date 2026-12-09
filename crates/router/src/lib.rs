@@ -127,6 +127,8 @@
 //! Consumer negotiation rejects receivers with no compatible media codec. See
 //! [`negotiation`] for an example with payload-type remapping and retransmission formats.
 
+#![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
+
 mod model;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "TESTS/test_support/mod.rs"]

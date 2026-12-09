@@ -57,13 +57,24 @@ pub(super) struct SourceKey {
     stream_id: UserStreamId,
 }
 
+/// Committed publication in this room.
 #[derive(Debug)]
 pub(in crate::engine) struct PublishedSource {
+    /// Identity, policy and encodings fixed at commit.
     pub descriptor: PublishedSourceDescriptor,
+    /// Transport identity of the producer media.
     pub transport: TransportSourceKey,
+    /// Producer RTP parameters. Each consumer negotiates its own parameters
+    /// from these.
     pub rtp: rtp::MediaStream,
+    /// Whether the publisher sends this source. Deactivating the publication
+    /// clears this flag without removing the source.
     pub active: bool,
+    /// Advances on every `active` change. Workers drop activity updates older
+    /// than their last applied update.
     pub activity_revision: SourceActivityRevision,
+    /// Whether consumers need the upload or, once no consumer does, when the
+    /// upload stops. See the `upload_demand` module.
     upload: UploadDemand,
 }
 
