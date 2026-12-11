@@ -37,7 +37,9 @@ pub(super) use probe::{
     RouteEntryProbe, SessionStreamTxSsrcProbe,
 };
 #[cfg(test)]
-pub(super) use probe::{FailSessionProbe, RememberRemoteAddrProbe, SessionStreamRxSsrcProbe};
+pub(super) use probe::{
+    FailSessionProbe, RememberRemoteAddrProbe, SessionStreamRxSsrcProbe, observe_speech,
+};
 #[cfg(test)]
 pub(super) use remote_control::{register_remote_source_control, saturated_remote_control};
 #[cfg(any(test, feature = "internal-benchmarks"))]
@@ -49,8 +51,8 @@ pub(super) use {
     self::packets::sample_rtp_packet,
     super::packet_loop::forwarded_packet::test_support::{
         sample_already_relayed_audio_packet_at, sample_already_relayed_packet,
-        sample_forwarded_packet_with_audio_activity, sample_forwarded_packet_with_rid,
-        sample_local_forwarded_packet, sample_local_repaired_packet,
+        sample_forwarded_packet_with_audio_level, sample_local_forwarded_packet,
+        sample_local_repaired_packet,
     },
 };
 #[cfg(feature = "internal-benchmarks")]
@@ -58,8 +60,7 @@ pub(super) use {
     self::packets::sample_rtp_packet_with_len,
     super::packet_loop::forwarded_packet::test_support::{
         BenchmarkPacketStaging, BenchmarkStreamIdentity, reset_packet_resolution,
-        restage_packet_for_benchmark, sample_forwarded_packet_with_rid_and_audio_activity,
-        sample_local_forwarded_packet_for_benchmark,
+        restage_packet_for_benchmark, sample_local_forwarded_packet_for_benchmark,
         sample_local_forwarded_packet_without_mid_for_benchmark,
     },
 };
@@ -70,11 +71,13 @@ pub(super) use self::{
     route_graph::{MediaWorkerScenario, prepare_source_session, prepare_source_session_with_rid},
 };
 #[cfg(any(test, feature = "internal-benchmarks"))]
-pub(super) use super::packet_loop::forwarded_packet::test_support::resolve_sample_packet;
-#[cfg(any(test, feature = "internal-benchmarks"))]
 pub use super::packet_loop::forwarded_packet::test_support::sample_forwarded_packet;
 #[cfg(test)]
 pub(super) use super::packet_loop::forwarded_packet::test_support::sample_forwarded_packet_without_mid;
+#[cfg(any(test, feature = "internal-benchmarks"))]
+pub(super) use super::packet_loop::forwarded_packet::test_support::{
+    resolve_sample_packet, sample_forwarded_packet_with_rid,
+};
 #[cfg(any(test, feature = "internal-benchmarks"))]
 use crate::{ConnectionId, MediaWorkerId, RoomInstanceId, TransportSessionKey};
 

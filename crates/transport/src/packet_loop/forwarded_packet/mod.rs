@@ -111,8 +111,6 @@ pub(in super::super) struct PacketFacts {
     pub(in super::super) rid: Option<Rid>,
     /// room that owns source-policy wakeups for this packet
     pub(in super::super) room_instance_id: RoomInstanceId,
-    /// audio activity flag projected from RTP header extensions
-    pub(in super::super) voice_activity: Option<bool>,
     /// audio level projected from RTP header extensions
     pub(in super::super) audio_level: Option<i8>,
     /// source codec observations and private local rewrite state
@@ -239,7 +237,6 @@ impl ForwardedPacket {
             src_media,
             rid,
             room_instance_id,
-            voice_activity: extensions.voice_activity,
             audio_level: extensions.audio_level,
             codec,
         };

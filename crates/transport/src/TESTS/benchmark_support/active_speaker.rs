@@ -41,7 +41,6 @@ impl ActiveSpeakerBenchFixture {
             for source in &self.sources {
                 changes += usize::from(self.state.observe_audio_activity(
                     *source,
-                    Some(true),
                     Some(-32),
                     observed_at,
                 ));

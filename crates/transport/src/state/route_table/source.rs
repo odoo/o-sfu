@@ -379,7 +379,6 @@ impl RouteSource {
 
     pub(super) fn observe_audio_activity(
         &mut self,
-        voice_activity: Option<bool>,
         audio_level_dbov: Option<i8>,
         now: Instant,
     ) -> bool {
@@ -387,9 +386,7 @@ impl RouteSource {
             .local_route
             .is_some()
             .then(|| self.packet_filter_gate());
-        let changed = self
-            .packet
-            .observe_audio_activity(voice_activity, audio_level_dbov, now);
+        let changed = self.packet.observe_audio_activity(audio_level_dbov, now);
         if previous_gate.is_some_and(|gate| gate != self.packet_filter_gate()) {
             self.advance_local_delivery();
         }
@@ -529,20 +526,16 @@ impl RouteSource {
 }
 
 impl SourcePacketState {
-    fn observe_audio_activity(
-        &mut self,
-        voice_activity: Option<bool>,
-        audio_level_dbov: Option<i8>,
-        now: Instant,
-    ) -> bool {
+    fn observe_audio_activity(&mut self, audio_level_dbov: Option<i8>, now: Instant) -> bool {
         let previous = self.audio.clone();
         let Some(mut audio) = self.audio.take().or_else(|| {
-            (voice_activity.is_some() || audio_level_dbov.is_some())
+            audio_level_dbov
+                .is_some()
                 .then(SourceAudioPolicyState::default)
         }) else {
             return false;
         };
-        audio.observe_packet(voice_activity, audio_level_dbov, now);
+        audio.observe_packet(audio_level_dbov, now);
         self.audio = Some(audio);
         let changed = self.audio != previous;
         if changed {

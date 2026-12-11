@@ -730,7 +730,6 @@ impl RouteTable {
     pub(in super::super) fn observe_audio_activity(
         &mut self,
         source_id: TransportMediaId,
-        voice_activity: Option<bool>,
         audio_level_dbov: Option<i8>,
         now: Instant,
     ) -> bool {
@@ -738,17 +737,17 @@ impl RouteTable {
             Entry::Occupied(mut entry) => {
                 let source = entry.get_mut();
                 let previous_packet_gate = source.effective_packet_gate();
-                if !source.observe_audio_activity(voice_activity, audio_level_dbov, now) {
+                if !source.observe_audio_activity(audio_level_dbov, now) {
                     return false;
                 }
                 previous_packet_gate != source.effective_packet_gate()
             }
             Entry::Vacant(entry) => {
-                if voice_activity.is_none() && audio_level_dbov.is_none() {
+                if audio_level_dbov.is_none() {
                     return false;
                 }
                 let mut source = RouteSource::default();
-                if !source.observe_audio_activity(voice_activity, audio_level_dbov, now) {
+                if !source.observe_audio_activity(audio_level_dbov, now) {
                     return false;
                 }
                 if source.is_empty() {

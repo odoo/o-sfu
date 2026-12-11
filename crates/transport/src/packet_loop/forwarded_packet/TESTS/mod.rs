@@ -268,7 +268,6 @@ fn forwarded_packet_relay_clone_preserves_source_facts() {
     assert_eq!(relay_facts.src_media, source_facts.src_media);
     assert_eq!(relay_facts.rid, source_facts.rid);
     assert_eq!(relay_facts.room_instance_id, source_facts.room_instance_id);
-    assert_eq!(relay_facts.voice_activity, source_facts.voice_activity);
     assert_eq!(relay_facts.audio_level, source_facts.audio_level);
     assert!(relay_facts.codec.decoder_refresh());
     assert!(relay_packet.was_repair);

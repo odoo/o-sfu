@@ -411,13 +411,11 @@ impl RtcWorker {
     pub async fn debug_observe_audio_activity(
         &self,
         transport_media_id: TransportMediaId,
-        voice_activity: Option<bool>,
-        audio_level_dbov: Option<i8>,
+        audio_level_dbov: i8,
         now: Instant,
     ) -> Result<(), DebugProbeUnavailable> {
         self.probe_debug_worker(ObserveAudioActivityProbe {
             transport_media_id,
-            voice_activity,
             audio_level_dbov,
             now,
         })

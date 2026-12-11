@@ -33,7 +33,11 @@ use tokio::sync::oneshot;
 
 use super::super::{
     control::WorkerCommandContext,
-    state::{PacketLoopState, route_control::PacketLayerGate},
+    state::{
+        PacketLoopState,
+        route_control::{AUDIO_LEVEL_PROMOTION_OBSERVATIONS, PacketLayerGate},
+        route_table::RouteTable,
+    },
 };
 use crate::{Bitrate, TransportMediaId, TransportSessionKey};
 #[cfg(test)]
@@ -305,10 +309,24 @@ impl DebugProbe for RecordIncomingMediaProbe {
     }
 }
 
+/// Observes `audio_level_dbov` as often as audio-level promotion needs, all at `now`.
+///
+/// Returns whether any observation changed room policy or the source packet gate.
+pub fn observe_speech(
+    routes: &mut RouteTable,
+    transport_media_id: TransportMediaId,
+    audio_level_dbov: i8,
+    now: Instant,
+) -> bool {
+    (0..AUDIO_LEVEL_PROMOTION_OBSERVATIONS).fold(false, |changed, _| {
+        routes.observe_audio_activity(transport_media_id, Some(audio_level_dbov), now) || changed
+    })
+}
+
+/// Injects speech through [`observe_speech`].
 pub struct ObserveAudioActivityProbe {
     pub transport_media_id: TransportMediaId,
-    pub voice_activity: Option<bool>,
-    pub audio_level_dbov: Option<i8>,
+    pub audio_level_dbov: i8,
     pub now: Instant,
 }
 
@@ -320,9 +338,9 @@ impl DebugProbe for ObserveAudioActivityProbe {
         state: &mut PacketLoopState,
         _context: &WorkerCommandContext<'_>,
     ) -> Self::Output {
-        state.routes.observe_audio_activity(
+        observe_speech(
+            &mut state.routes,
             self.transport_media_id,
-            self.voice_activity,
             self.audio_level_dbov,
             self.now,
         );

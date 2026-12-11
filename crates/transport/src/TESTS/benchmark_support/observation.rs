@@ -41,7 +41,9 @@ const VP8_INTERFRAME: &[u8] = &[0x90, 0xe0, 0x80, 0x03, 0x0a, 0x20, 0x01, 0x00, 
 /// Setup declares one local RTC producer with a RID-only negotiated encoding,
 /// one incoming bitrate counter and two reusable RTP packets. The first packet
 /// learns the encoding's SSRC from authenticated MID and RID metadata. The
-/// second omits both extensions and resolves through that learned SSRC.
+/// second omits both extensions and resolves through that learned SSRC. Both
+/// carry a speech level, so later turns refresh one active speaker without
+/// flipping its packet gate or dirtying source policy.
 pub struct IncomingObservationBenchFixture {
     state: PacketLoopState,
     buffers: PacketLoopBuffers,
@@ -137,7 +139,6 @@ impl IncomingObservationBenchFixture {
             BenchmarkPacketStaging {
                 sequence_number: 1,
                 rtp_timestamp: 1234,
-                voice_activity: Some(true),
                 audio_level: Some(-24),
                 ..BenchmarkPacketStaging::default()
             },
@@ -157,6 +158,7 @@ impl IncomingObservationBenchFixture {
             BenchmarkPacketStaging {
                 sequence_number: 2,
                 rtp_timestamp: 4234,
+                audio_level: Some(-24),
                 ..BenchmarkPacketStaging::default()
             },
             None,
@@ -219,6 +221,14 @@ impl IncomingObservationBenchFixture {
                 .and_then(|counter| counter.last_observed_age(second.received_at())),
             Some(Duration::ZERO),
             "SSRC-only packet must reach the incoming bitrate observer"
+        );
+        assert!(
+            !self
+                .state
+                .routes
+                .active_speaker_sources(second.received_at())
+                .is_empty(),
+            "both packets must carry speech so turns refresh an active source instead of flipping its packet gate"
         );
     }
 }

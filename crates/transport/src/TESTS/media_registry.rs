@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use super::{super::relay_registry::RelayTargetId, *};
 use crate::{
     TransportSourceKey,
-    test_support::{remote_source_control, test_transport_session_key},
+    test_support::{observe_speech, remote_source_control, test_transport_session_key},
 };
 
 fn rtp_parameters_with_ssrc(mid: Mid, ssrc: u32) -> RouterRtpParameters {
@@ -458,9 +458,7 @@ fn expired_local_and_relay_speakers_resolve_the_same_room_once() {
     );
     let observed_at = Instant::now();
     for source_id in [local_id, relay_id] {
-        state
-            .routes
-            .observe_audio_activity(source_id, Some(true), None, observed_at);
+        observe_speech(&mut state.routes, source_id, -30, observed_at);
     }
     let expired_at = observed_at + Duration::from_millis(251);
 

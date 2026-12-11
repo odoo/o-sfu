@@ -68,11 +68,11 @@
 //!
 //! # why the branches matter
 //!
-//! `observe_packet` dispatches on the VAD extension, and only the `None` arm
-//! reaches `observe_audio_level`. covering the noise-floor, speech-threshold and
-//! promotion branches therefore needs clients that negotiated the audio-level
-//! extension but not VAD, which real browsers do, so the trace models three of
-//! them alongside one client with no audio extension at all
+//! `observe_packet` decides on the audio level alone, as browsers set the V bit
+//! on every packet. covering the noise-floor, speech-threshold and promotion
+//! branches therefore needs levels on both sides of each threshold, so beside
+//! the conversation the trace parks three clients around the thresholds and
+//! keeps one client with no audio extension at all
 //! the bandwidth trace dips and recovers, so receiver bandwidth estimates change
 //! and wake source-policy recomputation instead of staying unset
 //! this is the difference between measuring a room and measuring join
@@ -119,7 +119,7 @@ use super::super::{
         bitrate::BitrateRegistry,
         media_registry::RegisteredMediaHandle,
         relay_registry::{RelayPacketMailbox, RelayTargetId},
-        route_control::PacketLayerGate,
+        route_control::{ACTIVE_SPEAKER_AUDIO_LEVEL_SPEECH_THRESHOLD_DBOV, PacketLayerGate},
         slots::{RouteDestinationHandle, SessionHandle},
         source_route::{DecoderDelivery, MediaRouteDestination},
     },
@@ -252,14 +252,15 @@ const SPEECH_LEVELS_DBOV: [i8; 4] = [-24, -20, -28, -22];
 const SECONDARY_SPEECH_DBOV: i8 = -30;
 const NOISE_FLOOR_DBOV: i8 = -68;
 
-/// participants whose clients negotiated the audio-level extension but not VAD
+/// first participant whose level sits around the policy thresholds rather than
+/// following the conversation
 ///
-/// these are the only packets that reach `observe_audio_level`, so they are what
-/// covers its noise-floor, speech-threshold and promotion-window branches
-const AUDIO_LEVEL_ONLY_PARTICIPANTS: usize = 8;
+/// these cover the below-speech-threshold branch and a promotion window that
+/// fills and drains on a cadence
+const THRESHOLD_PARTICIPANTS: usize = 8;
 /// one participant negotiated no audio extension at all
 ///
-/// packets with neither field never create audio policy state, so this covers the
+/// packets without an audio level never create audio policy state, so this covers the
 /// no-metadata early exit rather than an active-speaker decision
 const EXTENSIONLESS_PARTICIPANT: usize = 11;
 /// below the policy's noise floor
@@ -310,7 +311,6 @@ pub struct MeetingWorkProfile {
     pub keyframe_flushes: usize,
     pub speech_observations: usize,
     pub silence_observations: usize,
-    pub audio_level_fallback_observations: usize,
     pub extensionless_observations: usize,
 }
 
@@ -332,7 +332,6 @@ impl MeetingWorkProfile {
             self.keyframe_flushes,
             self.speech_observations,
             self.silence_observations,
-            self.audio_level_fallback_observations,
             self.extensionless_observations,
         ]
         .into_iter()
@@ -474,7 +473,7 @@ pub struct MeetingFlowBenchFixture<const SAMPLED: bool = false> {
     video_frames: Vec<Arc<VideoLayerFrames>>,
     /// the stream slot each staged packet came from, in staging order
     staged_streams: Vec<(usize, usize)>,
-    audio_plan: Vec<(Option<bool>, Option<i8>)>,
+    audio_plan: Vec<Option<i8>>,
     relay_receivers: Vec<mpsc::Receiver<ForwardedPacket>>,
     relay_activity_receivers: Vec<mpsc::Receiver<RtcWorkerCommand>>,
     activity_revision: SourceActivityRevision,
@@ -713,25 +712,21 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             ..
         } = self;
         for participant in 0..MEETING_PARTICIPANTS {
-            let activity = audio_activity_for(tick, participant, admitted_audio);
-            match activity {
-                (None, None) => {
+            let audio_level = audio_level_for(tick, participant, admitted_audio);
+            match audio_level {
+                None => {
                     profile.extensionless_observations =
                         profile.extensionless_observations.saturating_add(1);
                 }
-                (None, Some(_)) => {
-                    profile.audio_level_fallback_observations =
-                        profile.audio_level_fallback_observations.saturating_add(1);
-                }
-                (Some(true), _) => {
+                Some(level) if level >= ACTIVE_SPEAKER_AUDIO_LEVEL_SPEECH_THRESHOLD_DBOV => {
                     profile.speech_observations = profile.speech_observations.saturating_add(1);
                 }
-                (Some(false), _) => {
+                Some(_) => {
                     profile.silence_observations = profile.silence_observations.saturating_add(1);
                 }
             }
             if let Some(slot) = audio_plan.get_mut(participant) {
-                *slot = activity;
+                *slot = audio_level;
             }
         }
     }
@@ -797,12 +792,9 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             if !stream.emits_on(tick) {
                 continue;
             }
-            let (voice_activity, audio_level) = match stream.kind {
-                MeetingStreamKind::Audio => audio_plan
-                    .get(stream.participant)
-                    .copied()
-                    .unwrap_or((None, None)),
-                MeetingStreamKind::Video => (None, None),
+            let audio_level = match stream.kind {
+                MeetingStreamKind::Audio => audio_plan.get(stream.participant).copied().flatten(),
+                MeetingStreamKind::Video => None,
             };
             // one frame per emitting tick, so every packet the frame is split
             // into carries the frame's timestamp
@@ -830,7 +822,6 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
                         sequence_number: stream.sequence_number,
                         rtp_timestamp: stream.rtp_timestamp,
                         marker: slot + 1 == packets_per_frame,
-                        voice_activity,
                         audio_level,
                     },
                     stream
@@ -1220,7 +1211,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             streams: Vec::new(),
             video_frames: build_video_layer_frames(),
             staged_streams: Vec::new(),
-            audio_plan: vec![(None, None); MEETING_PARTICIPANTS],
+            audio_plan: vec![None; MEETING_PARTICIPANTS],
             relay_receivers: Vec::with_capacity(RELAY_TARGETS),
             relay_activity_receivers: Vec::with_capacity(RELAY_TARGETS),
             activity_revision: SourceActivityRevision::default(),
@@ -1781,26 +1772,22 @@ fn admitted_audio_for_turn(turn: usize) -> Vec<usize> {
         .collect()
 }
 
-/// the audio metadata one participant's packet carries on a given tick
+/// the audio level one participant's packet carries on a given tick
 ///
 /// the primary floor holds speech for a whole turn, secondary admitted speakers
 /// interject in bursts and everyone else sits at the noise floor
-fn audio_activity_for(
-    tick: usize,
-    participant: usize,
-    admitted: &[usize],
-) -> (Option<bool>, Option<i8>) {
+fn audio_level_for(tick: usize, participant: usize, admitted: &[usize]) -> Option<i8> {
     if participant == EXTENSIONLESS_PARTICIPANT {
-        return (None, None);
+        return None;
     }
-    if participant >= AUDIO_LEVEL_ONLY_PARTICIPANTS {
-        return (None, Some(audio_level_only_dbov(tick, participant)));
+    if participant >= THRESHOLD_PARTICIPANTS {
+        return Some(threshold_participant_dbov(tick, participant));
     }
     let Some(seat) = admitted
         .iter()
         .position(|admitted| *admitted == participant)
     else {
-        return (Some(false), Some(NOISE_FLOOR_DBOV));
+        return Some(NOISE_FLOOR_DBOV);
     };
     if seat == 0 {
         let turn = tick / AUDIO_FLOOR_TICKS;
@@ -1809,20 +1796,20 @@ fn audio_activity_for(
             .get(turn % SPEECH_LEVELS_DBOV.len())
             .copied()
             .unwrap_or(SECONDARY_SPEECH_DBOV);
-        return (Some(true), Some(level.saturating_add(ramp)));
+        return Some(level.saturating_add(ramp));
     }
     if (tick / INTERJECTION_TICKS) % MEETING_ADMITTED_AUDIO_SOURCES == seat {
-        return (Some(true), Some(SECONDARY_SPEECH_DBOV));
+        return Some(SECONDARY_SPEECH_DBOV);
     }
-    (Some(false), Some(NOISE_FLOOR_DBOV))
+    Some(NOISE_FLOOR_DBOV)
 }
 
-/// the level an audio-level-only client reports for one tick
+/// the level a threshold participant reports for one tick
 ///
 /// the three clients sit below the noise floor, between the two thresholds, and
 /// alternating across the speech threshold, so the promotion window fills and
 /// drains instead of resting on one branch
-fn audio_level_only_dbov(tick: usize, participant: usize) -> i8 {
+fn threshold_participant_dbov(tick: usize, participant: usize) -> i8 {
     match participant % 3 {
         0 => BELOW_NOISE_FLOOR_DBOV,
         1 => BETWEEN_THRESHOLDS_DBOV,
@@ -1938,13 +1925,9 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             profile.extensionless_observations > 0,
             "audio policy never saw a packet without the audio-level extension"
         );
-        assert!(
-            profile.audio_level_fallback_observations > 0,
-            "no client reported an audio level without VAD, so observe_audio_level never ran"
-        );
         // the counters above only prove the trace intended to carry speech and silence
-        // this proves the packet loop acted on it: a trace whose packets all claim
-        // voice activity elects every publisher at once, and one the policy ignores
+        // this proves the packet loop acted on it: a trace whose packets all carry
+        // speech levels elects every publisher at once, and one the policy ignores
         // entirely elects nobody
         assert!(
             profile.max_active_speakers > 0 && profile.max_active_speakers < MEETING_PARTICIPANTS,
@@ -1955,8 +1938,6 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
         // a hardcoded audio trace collapses these to one or two values
         let reasons = self.observed_activity_reasons();
         for expected in [
-            ActiveSpeakerActivityReason::Vad,
-            ActiveSpeakerActivityReason::VadFalse,
             ActiveSpeakerActivityReason::LowNoise,
             ActiveSpeakerActivityReason::BelowSpeechThreshold,
             ActiveSpeakerActivityReason::AudioLevel,

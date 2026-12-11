@@ -228,33 +228,46 @@ export async function publishSyntheticScreen(page, label) {
 }
 
 export async function publishSyntheticAudio(page, label) {
-    await page.evaluate(async (nextLabel) => {
-        const harness = globalThis.__liveHarness;
-        if (!harness.client) {
-            throw new Error("browser harness client is not connected");
-        }
-        await globalThis.__liveHarnessStopLocalMedia(harness, "audio");
+    // Headless Firefox never starts an AudioContext, so an oscillator there
+    // sends digital silence that the server's audio level gate drops. Its fake
+    // capture device sends an audible tone instead.
+    const fakeCapture = page.context().browser()?.browserType().name() === "firefox";
+    await page.evaluate(
+        async ({ nextLabel, useFakeCapture }) => {
+            const harness = globalThis.__liveHarness;
+            if (!harness.client) {
+                throw new Error("browser harness client is not connected");
+            }
+            await globalThis.__liveHarnessStopLocalMedia(harness, "audio");
 
-        const audioContext = new AudioContext();
-        const destination = audioContext.createMediaStreamDestination();
-        const gain = audioContext.createGain();
-        gain.gain.value = 0.02;
-        const oscillator = audioContext.createOscillator();
-        oscillator.frequency.value = 220 + (nextLabel.length % 12) * 20;
-        oscillator.connect(gain).connect(destination);
-        oscillator.start();
-        globalThis.__liveHarnessResumeAudio(audioContext);
-        const [track] = destination.stream.getAudioTracks();
-        if (!track) {
-            throw new Error("expected synthetic audio graph to expose an audio track");
-        }
-        harness.localMedia.audio = {
-            audioContext,
-            oscillator,
-            track
-        };
-        harness.client.updateUpload("audio", track);
-    }, label);
+            const oscillatorMedia = () => {
+                const audioContext = new AudioContext();
+                const destination = audioContext.createMediaStreamDestination();
+                const gain = audioContext.createGain();
+                gain.gain.value = 0.02;
+                const oscillator = audioContext.createOscillator();
+                oscillator.frequency.value = 220 + (nextLabel.length % 12) * 20;
+                oscillator.connect(gain).connect(destination);
+                oscillator.start();
+                globalThis.__liveHarnessResumeAudio(audioContext);
+                const [track] = destination.stream.getAudioTracks();
+                return { audioContext, oscillator, track };
+            };
+            const media = useFakeCapture
+                ? {
+                      track: (
+                          await navigator.mediaDevices.getUserMedia({ audio: true })
+                      ).getAudioTracks()[0]
+                  }
+                : oscillatorMedia();
+            if (!media.track) {
+                throw new Error("expected synthetic audio to expose an audio track");
+            }
+            harness.localMedia.audio = media;
+            harness.client.updateUpload("audio", media.track);
+        },
+        { nextLabel: label, useFakeCapture: fakeCapture }
+    );
 }
 
 export async function publishSyntheticVideo(

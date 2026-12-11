@@ -698,23 +698,23 @@ async fn rtc_active_speaker_source_snapshot_canonicalizes_worker_observations() 
     let newest = oldest + Duration::from_millis(2);
 
     first_worker
-        .debug_observe_audio_activity(repeated_media_id, Some(true), Some(-30), newest)
+        .debug_observe_audio_activity(repeated_media_id, -30, newest)
         .await
         .expect("test probe must complete");
     first_worker
-        .debug_observe_audio_activity(tied_media_id, Some(true), Some(-40), middle)
+        .debug_observe_audio_activity(tied_media_id, -40, middle)
         .await
         .expect("test probe must complete");
     second_worker
-        .debug_observe_audio_activity(unique_media_id, Some(true), Some(-20), middle)
+        .debug_observe_audio_activity(unique_media_id, -20, middle)
         .await
         .expect("test probe must complete");
     second_worker
-        .debug_observe_audio_activity(tied_media_id, Some(true), Some(-5), middle)
+        .debug_observe_audio_activity(tied_media_id, -5, middle)
         .await
         .expect("test probe must complete");
     second_worker
-        .debug_observe_audio_activity(repeated_media_id, Some(true), Some(-10), oldest)
+        .debug_observe_audio_activity(repeated_media_id, -10, oldest)
         .await
         .expect("test probe must complete");
 
@@ -795,15 +795,15 @@ async fn rtc_diagnostics_group_workers_and_preserve_media_ids() {
             .expect("test probe must complete");
     }
     first_worker
-        .debug_observe_audio_activity(first_media_id, Some(true), None, now)
+        .debug_observe_audio_activity(first_media_id, -30, now)
         .await
         .expect("test probe must complete");
     second_worker
-        .debug_observe_audio_activity(second_media_id, Some(true), None, now)
+        .debug_observe_audio_activity(second_media_id, -30, now)
         .await
         .expect("test probe must complete");
     first_worker
-        .debug_observe_audio_activity(unrelated_media_id, Some(true), None, now)
+        .debug_observe_audio_activity(unrelated_media_id, -30, now)
         .await
         .expect("test probe must complete");
     let snapshot = adapter

@@ -554,16 +554,11 @@ async fn rtc_active_speaker_source_snapshot_orders_recent_audio_sources() {
 
     let now = Instant::now();
     adapter
-        .debug_observe_audio_activity(first_media_id, Some(true), None, now)
+        .debug_observe_audio_activity(first_media_id, -30, now)
         .await
         .expect("test probe must complete");
     adapter
-        .debug_observe_audio_activity(
-            second_media_id,
-            Some(true),
-            None,
-            now + Duration::from_millis(10),
-        )
+        .debug_observe_audio_activity(second_media_id, -30, now + Duration::from_millis(10))
         .await
         .expect("test probe must complete");
 
@@ -595,7 +590,7 @@ async fn active_speaker_expiry_wakes_policy_without_input() {
     let updates = adapter.source_policy_signal.subscribe();
     let room_instance_id = session_key.room_instance_id();
     adapter
-        .debug_observe_audio_activity(media_id, Some(true), None, Instant::now())
+        .debug_observe_audio_activity(media_id, -30, Instant::now())
         .await
         .expect("test probe must complete");
 
