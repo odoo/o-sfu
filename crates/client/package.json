@@ -29,7 +29,7 @@
     "dts-bundle-generator": "^10.0.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.13.0",
-    "eslint-config-prettier": "^10.1.0",
+    "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-n": "^18.6.0",
     "eslint-plugin-prettier": "^5.5.7",
     "globals": "^17.15.0",
