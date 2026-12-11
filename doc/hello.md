@@ -1,0 +1,2303 @@
+// warning: some links (especially to the rustdoc which is based on master) may be stale, will update them after rebase
+
+# Hello?? Can you see my screen?
+
+It's going to be long, but it's a synthesis of everything that think is important to learn
+if you really want to dive deep into the SFU (if you exclude the boring stuff like testing
+and telemetry).
+
+Lets say you want to change what happens when someone turns on their camera.
+Beyond the browser method that handles the request, a few more questions come
+up. What do the other participants want to see? When does the server start
+forwarding packets? Which version of the video does each of them get?
+
+To understand all this, we'll follow
+a example call with 3 participants that looks like this:
+
+```text
+Alice   publishes audio and camera video, then reconnecst later
+Bob     pins Alices camera
+Carol   watches on a weaker connection
+```
+
+During a call, **events happen concurrently**. What we know of browser state
+comes from messages. Messages can arrive late, out of order or not at all.
+
+### A notion of time and speed
+
+We must consider long time frames: A SFU runs continuously for months without restarting and calls can last many hours.
+
+In our internal use cases, we stay in calls all work-day long, which is often
+more than 10 hours between those who start early and those who leave late.
+
+In the other end of the spectrum, a random camera produces a frame every 33ms, often spread
+over several packets. [ITU-T G.114](https://www.itu.int/rec/T-REC-G.114)
+sets the one-way delay budget of a natural conversation around 150ms,
+network included. A single worker forwarding 100k packets per second has 10µs for
+each packet.
+
+A packet that arrives after its frame has been played doesn't help Bob and queuing it delays the packets behind
+it. So the repair cache stores packets only briefly and a decoder
+that has fallen too far behind gets a keyframe instead.
+
+another thing to worry about: there is no single "now" in a system like this.
+Leslie Lamport's [Time, Clocks, and the Ordering of Events in a Distributed System](https://lamport.azurewebsites.net/pubs/time-clocks.pdf)
+shows that without a shared clock, **the only order you can trust is
+causality**. Two events with no causal link can reach the server in either
+order, so the code must handle both.
+
+// todo rework section below
+
+A few seconds of a call:
+
+```text
+time ───────────────────────────────────────────────────────────────────>
+
+Alice     publish(camera) ...... SDP answer .......... Wi-Fi drops
+Bob              subscribe(Alice's camera, pinned)     disconnect()
+Carol                             connect() ....... Error .......... recovery
+network          Carol's packets   Bob's NACK       RTCP reports
+timers                     ICE check due        keyframe request due
+server    reserve media ... commit? ......................... cleanup?
+packet loop     packet - command - packet - packet - packet - packet
+```
+
+You'll see these consequences throughout the guide:
+
+- **A message describes the past**. Check that it applies to the current
+  connection ([identities and generations](#identity-state-and-time)).
+- **Keep what people want, not only what exists right now**. Bob's request for
+  Alice's camera must wait for the camera
+  ([intent and reconciliation](#bob-can-want-a-route-that-cant-exist-yet)).
+- **Work you start is work you owe**, even if the participant who asked for it
+  has left ([obligations](#linear-types-and-lifecycle-obligations)).
+- **Don't hold a lock while you wait**. Decide, release the lock, then apply the
+  decision ([decisions and effects](#separate-decisions-from-effects)).
+
+I'll follow a call from joining a room to forwarding media, introducing each system where the call needs it.
+
+## Table of contents
+
+1. [What an SFU does](#what-an-sfu-does)
+2. [Tenants and rooms](#tenants-and-rooms)
+3. [The browser client](#the-browser-client)
+4. [A call through the architecture](#a-call-through-the-architecture)
+5. [The protocols in a call](#the-protocols-in-a-call)
+6. [Publications, subscriptions and routing](#publications-subscriptions-and-routing)
+7. [SDP negotiation and renegotiation](#sdp-negotiation-and-renegotiation)
+8. [Choose media for each reciever](#choose-media-for-each-reciever)
+9. [Find your way around the repository](#find-your-way-around-the-repository)
+10. [Identity, state and time](#identity-state-and-time)
+11. [Follow a participant into a room](#follow-a-participant-into-a-room)
+12. [Separate decisions from effects](#separate-decisions-from-effects)
+13. [Linear types and lifecycle obligations](#linear-types-and-lifecycle-obligations)
+14. [Cancellation, channels and shutdown](#cancellation-channels-and-shutdown)
+15. [Follow a media packet](#follow-a-media-packet)
+16. [Workers, scheduling and network backends](#workers-scheduling-and-network-backends)
+17. [A map of o-sfu-core](#a-map-of-o-sfu-core)
+18. [Back in the browser client](#back-in-the-browser-client)
+19. TODO: Recording (still work in progress)
+20. [Conclusion](#conclusion)
+
+## What an SFU does
+
+Picture Alice and Bob in a call, then Carol joins. In a mesh (P2P) call,
+Alice sends media to both. Each join adds another
+upload, so `n` participants mean `n - 1` uploads (+encryption):
+
+```text
+Alice's uploads in a mesh call
+
+2 people:  Alice ──> Bob                               1 upload
+3 people:  Alice ──> Bob, Carol                        2 upload
+6 people:  Alice ──> Bob, Carol, Didier, Eric, Frank   5 upload
+```
+
+With an SFU, Alice uploads her audio and video once. The server picks what to
+forward to Bob and Carol and makes the copies itself, which is called
+**fanout**. The extra uploads are the SFU's problem now, not Alice.
+
+```text
+                           ┌──> Bob: Alice's camera at higher quality
+Alice: audio + camera ──> SFU
+                           └──> Carol: Alice's camera at lower quality
+```
+
+Alice can also upload several video qualities, so you can receive a
+version that fits your connection.
+
+You maybe have heard of an MCU (multipoint control unit), which decodes
+participants' media and re-encodes it into a new output. With an SFU, you
+receive the original streams and arrange your view of the call locally.
+This avoids the CPU cost of transcoding on the server.
+
+Inside the SFU, follow control and media separately:
+
+```text
+Control: join the room, turn on a camera, choose what to recieve
+              ─> the server decides who should recieve what
+
+Media:   participants send their audio and video
+              ─> the server forwards the selected streams
+```
+
+Control selects streams, media forwards packets. **Either can fail
+independently**: you can see everyone in the participant list and
+still have no video.
+
+## Tenants and rooms
+
+(I'll mention Odoo/Discuss a few times below, but o-sfu is tenant agnostic, it doesn't need
+to communicate with an Odoo "DB" specifically)
+
+When you join a call in Discuss, Odoo works out which call you belong to and
+hands you credentials for it (credentials it negotiates with
+the SFU, one room at a time). A single SFU process can serve many tenants, like Odoo databases, each with many rooms:
+
+```text
+tenants, outside o-sfu               o-sfu process: one flat set of rooms
+                                     ┌──────────────────────────────────┐
+Odoo database A ──┬── /v1/channel ──>│ room "issuer:A:channel:42"       │
+                  │                  │   [<Alice>, <Bob>, <Carol>]      │
+                  └── /v1/channel ──>│ room "issuer:A:channel:7"        │
+                                     │   [another call]                 │
+Odoo database B ───── /v1/channel ──>│ room "issuer:B:channel:3"    .   │
+                                     │   ...                            │
+                                     └──────────────────────────────────┘
+                                      each room keeps its issuer and its
+                                      own signing key
+```
+
+Note: o-sfu doesn't "spawn" odoo servers. Here, this means that o-sfu's rooms can be "managed/owned" by different tenants
+
+## The browser client
+
+Discuss uses `SfuClient` from the browser bundle to control the call.
+For example, Alice can join with her microphone and camera:
+
+```js
+import { SfuClient } from "/bundle/odoo_sfu.js";
+
+const sfu = new SfuClient();
+sfu.connect(serverUrl, jsonWebToken, { channelUUID });
+sfu.publish("audio", microphoneTrack);
+sfu.publish("camera", cameraTrack);
+```
+
+Bob can pin Alice's camera and listen for the track:
+
+```js
+sfu.subscribe(aliceSessionId, { audio: true, camera: true, cameraLayout: "pinned" });
+// by default you are subscribed to all participants
+// (but still subject to SFU limits decisions)
+
+sfu.addEventListener("update", ({ detail: { name, playload } }) => {
+    switch(name) {
+        case CLIENT_UPDATE.TRACK: // CLIENT_UPDATE enum (object) can be imported from the bundle
+            const {
+                /** the id of the RtcSession that is associated to the user */
+                sessionId,
+                /** `audio` | `camera` | `screen` */
+                type,
+                /** MediaStreamTrack */
+                track,
+                /**
+                 * boolean
+                 * we may think that we could have derived that from `MediaStreamTrack.enabled`,
+                 * but `enabled` could be true even if the stream doesn't actually have data.
+                 * In fact the `enabled` state of the remote track (the other side of the transceiver)
+                 * has no effect on the `enabled` state of this MediaStreamTrack.
+                 * So `active` here represents the actual intention of the sender,
+                 * no matter the technical state of the underlying stream.
+                 */
+                active
+            } = payload;
+    }
+});
+```
+
+Carol uses `cameraLayout: "visible_thumbnail"` with `subscribe` to
+request a smaller picture.
+
+The main API calls:
+
+| Discuss wants to | `SfuClient` |
+| --- | --- |
+| Join or leave the call | `connect(url, jwt, options)`, `disconnect()` |
+| Send a microphone, camera or screen track | `publish(type, track)`, with `null` to stop |
+| Choose what to receive from someone | `subscribe(sessionId, states)` |
+| Share its status (muted, hand raised...) | `updateInfo(info)` |
+| Send an application message to everyone | `broadcast(message)` |
+| Follow the connection | `state` and the `"stateChange"` event |
+| Receive tracks, status changes and messages | the `"update"` event |
+| Hear about failures | `errors` and the `"handledError"` event |
+
+Stats and recording add more calls. See
+[`API.md`](../crates/client/API.md) for the full list.
+
+Discuss passes only **intent**, "I want to send this track" or "I want Alice's
+camera, pinned", never how. It has no SDP, no transceiver, no request ID and
+no reconnect logic.
+
+### Behind `SfuClient`
+
+Those requests go to `ProtocolCore`, which processes events in Rust and
+**returns ordered commands**. It touches no sockets and no browser APIs
+(Sans I/O). TypeScript then runs the commands one after another, since a
+later command may depend on an earlier effect.
+
+```text
+BrowserRuntime (TypeScript)                        │ ProtocolCore (Rust / Wasm)
+───────────────────────────────────────────────────┼─────────────────────────
+incoming event (user call, socket, timer)          │
+      │                                            │
+      ├───────── 1. input event ──────────────────>│ pure state transition
+      │                                            │        │
+      │<──────── 2. ordered commands ──────────────┼────────┘
+      v                                            │
+execute in order:                                  │
+  [ cmd 1 ] ────> [ cmd 2 ] ────> [ cmd 3 ]        │
+      │               │               │            │
+      v               v               v            │
+mutate WebRTC   send signaling    notify app       │
+ (add track)     (WebSocket)    (state update)     │
+───────────────────────────────────────────────────┴─────────────────────────
+```
+
+Rust checks the protocol logic at compile time.
+
+Stale replies, interrupted operations and reconnects come back in
+[Back in the browser client](#back-in-the-browser-client).
+
+[client/README.md](../crates/client/README.md)
+
+## A call through the architecture
+
+Alice joins a call in Discuss and Bob requests her camera. We need to create
+a room, authenticate them, negotiate media, then start forwarding.
+
+### Create the room and join it
+
+To create an SFU room, the tenant backend (like an Odoo database) calls
+`GET /v1/channel` and negotiates credentials. Odoo supplies connection details
+and signed participant credentials to the browser before Alice connects over a
+WebSocket with those credentials. After authentication, the SFU assigns a
+media worker, sends the welcome state, then starts media negotiation.
+
+```text
+Odoo backend                           o-sfu
+     │                                   │
+     ├────── GET /v1/channel ───────────>│
+     │<───── room UUID + URL ────────────┘
+     │
+     │ room information + credentials
+     v
+Alice's browser                       o-sfu
+     │                                   │
+     ├────── open WebSocket ────────────>│
+     ├────── authenticate ──────────────>│
+     │<───── welcome ────────────────────┤
+     │<───── SDP offer ──────────────────┤
+     ├────── SDP answer ────────────────>│
+     │                                   │
+     │<═════ WebRTC transport ══════════>│
+```
+
+### Agree on media and connect the streams
+
+The server sends an SDP offer over WebSocket and the browser uses its WebRTC
+API to answer it. ICE and DTLS then set up the network path and encryption.
+The WebSocket also handles renegotiation and application messages during
+the call.
+
+To forward Alice's video to Bob, the SFU needs Alice's publication and Bob's
+subscription. Room policy decides whether to connect them and
+which video quality Bob should receive.
+
+```text
+Publications + subscriptions + negotiated media settings
+                         │
+                         v
+              Room and routing decisions
+                 │                  ^
+                 │                  │
+                 ├──> further offer/answer when needed
+                 │
+                 v
+          commands to media workers
+```
+
+Later publications or subscriptions may need more [SDP negotiation](#sdp-negotiation-and-renegotiation).
+
+### Forward packets while the call changes
+
+Inside each media worker, a packet loop handles network input, commands
+and timers. It forwards Alice's packets to Bob and Carol according to their
+preferences and connections.
+
+```text
+                 WebSocket requests
+                         │
+                         v
+                  Room decisions <────────────┐
+                         │                    │
+                  worker commands        observations
+                         │                    │
+                         v                    │
+Alice ══ media ══> [ worker packet loops ] ───┘
+                              │
+                              ╞══ selected media ══> Bob
+                              │
+                              ╘══ selected media ══> Carol
+```
+
+The packet loops start lazily and run for the worker's lifetime and handle
+transport setup commands during negotiation. They apply the current
+forwarding choices **without deciding the room's policy per packet**.
+
+Those choices change constantly: Bob might hide a tile, Alice may stop her
+camera or Carols bandwith may drop. Signaling requests and worker
+observations inform room decisions, which update workers while
+packets keep flowing.
+
+[server rustdoc](https://odoo.github.io/o-sfu/o_sfu/), [core rustdoc](https://odoo.github.io/o-sfu/o_sfu_core/)
+
+## The protocols in a call
+
+If WebRTC is new to you, the pile of protocol names can feel overwhelming.
+Knowing each one's job is enough to track bugs down without getting lost.
+
+| Term | Job in the call |
+| --- | --- |
+| HTTP | Lets the application backend create rooms and disconnect users |
+| WebSocket | Transmits messages about joining, sending media and choosing what to recieve |
+| [SDP](https://www.rfc-editor.org/rfc/rfc8866) (Session Description Protocol) | Describes the media formats and connection settings the browser and server agree to use |
+| ICE (Interactive Connectivity Establishment) | Tests possible network paths and chooses one that works |
+| [STUN](https://www.rfc-editor.org/rfc/rfc8489) (Session Traversal Utilities for NAT) | Supplies the connectivity-check messages used by ICE |
+| [TURN](https://www.rfc-editor.org/rfc/rfc8656) (Traversal Using Relays around NAT) | Relays traffic when a direct network path isn't available |
+| DTLS-SRTP (Datagram Transport Layer Security and Secure Real-time Transport Protocol) | Negotiates keys and encrypts media between a browser and the SFU |
+| RTP (Real-time Transport Protocol) | Transmits encoded audio or video in packets, with information about their order and timing |
+| RTCP (RTP Control Protocol) | Transmits feedback about media delivery, such as reception reports and repair requests |
+
+In practice, they appear in roughly this order:
+
+```text
+1. WebSocket signaling    SDP offer and answer       what we could send
+2. ICE (STUN, maybe TURN) connectivity checks        a network path that works
+3. DTLS                   handshake                  keys for that path
+4. SRTP                   RTP media, RTCP feedback   the actual audio and video
+```
+
+**Step 1 can succeed while step 2 fails**, which leaves you with working
+signaling and no video. The [deployment guide](deployment.md) explains how
+to make those paths reachable.
+
+[RFC 3550 (RTP and RTCP)](https://www.rfc-editor.org/rfc/rfc3550),
+[RFC 8445 (ICE)](https://www.rfc-editor.org/rfc/rfc8445),
+[RFC 5764 (DTLS-SRTP)](https://www.rfc-editor.org/rfc/rfc5764),
+[RFC subcrate rustdoc](https://odoo.github.io/o-sfu/o_sfu_rfc/)
+
+## Publications, subscriptions and routing
+
+Alice sends media through a **producer**. A **consumer** represents Bob's use of
+that producer:
+
+```text
+Alice's camera ──> producer ──┬──> consumer for Bob
+                              │
+                              └──> consumer for Carol
+```
+
+The [router](https://odoo.github.io/o-sfu/o_sfu_router/) describes those
+relationships but moves no packets. Forwarding media to Bob is the
+transport's job.
+
+Before a route can transmit video, the router works out what it can accept from
+Alice, then matches that against what Bob's connection supports (in practice
+all sides support both vp8 and h264 as they are required by the webRTC
+standard for compliant endpoints like browsers).
+
+they're connections negotiate media settings independently, so some packet
+identifiers need translating between them. For example:
+
+```text
+Alice's connection:  VP8 is payload type 96
+Bob's connection:    VP8 is payload type 98
+forwarding:          rewrite 96 ─> 98, leave the VP8 bytes alone
+```
+
+The [RTP negotiation code](https://odoo.github.io/o-sfu/o_sfu_router/model/rtp_negotiation/index.html)
+shows how those parameters match.
+
+### Bob can want a route that can't exist yet
+
+Bob might ask for Alice's camera before she turns it on. We keep
+his request until the source exists, including while Alice pauses or resumes
+the camera. So **a subscription preference and an active consumer
+route are separate informations**.
+
+```text
+Bob's intent: recieve Alice's camera
+                       │
+             publication exists?
+                reciever ready?
+             policy allows route?
+                       │
+                       v
+             current transport route
+```
+
+**Reconciliation** compares desired state with current capabilities and updates what differs. Turning "we can't create the route yet" into "delete Bob's
+preference" would throw his request away. Treat them as conditions that
+must all hold at the same time.
+
+**An omitted field is unchanged**,
+unlike switching it off. `DownloadStates`
+in the [shared model](https://odoo.github.io/o-sfu/o_sfu_model/) represents
+both cases:
+
+```text
+Bob's preferences for Alice:  { "audio": true,  "camera": true }
+
+update:                       { "camera": false }
+result:                       { "audio": true,  "camera": false }   audio untouched
+
+update:                       { "camera": false, "audio": false }
+result:                       { "audio": false, "camera": false }   audio switched off
+```
+
+The guideline on
+[preserving meaningful outcomes](coding_guidelines/c05-preserve-meaningful-outcomes.md)
+explains why the API distinguishes them. See also
+[separating intent from realization](coding_guidelines/s04-separate-intent-from-current-realization.md),
+[`SourceSubscriptionIntent`](https://odoo.github.io/o-sfu/o_sfu_core/engine/source_model/intent/struct.SourceSubscriptionIntent.html)
+and the
+[subscription transition](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/transition/subscription/index.html).
+
+### Source identity is not an encoding choice
+
+SfuClient and Discuss know Alice's camera as a camera stream, next to audio and screen sharing. For the SFU, **that camera is
+one source with possibly several encodings**, which Bob can switch between
+without the application replacing the source. The
+[application stream catalog](../src/application/stream_catalog.rs) maps
+between them.
+
+You'll find a source and it's encodings in
+[`PublishedSourceDescriptor`](https://odoo.github.io/o-sfu/o_sfu_core/engine/source_model/descriptor/struct.PublishedSourceDescriptor.html)
+and the selection among them in
+[`SourceSelector`](https://odoo.github.io/o-sfu/o_sfu_core/engine/source_model/selection/enum.SourceSelector.html).
+
+Media protocols pile more identifiers onto a source. A **MID** names a
+negotiated media section, a **RID** tells apart encodings of the same source
+and an **SSRC** marks an RTP source on a connection. For Alice's camera
+(example values):
+
+```text
+                     room identity      on Alice's connection
+Alice's camera       source-7           MID "1"
+  small version      encoding-3         RID "lo", its own SSRC
+  large version      encoding-4         RID "hi", its own SSRC
+```
+
+The right column lets the browser and SFU match packets with
+negotiated media, but none replaces Alice's camera identity.
+You'll see them in [browser media matching](../crates/client/src/internals/remote_media.ts),
+[encoding identification](../crates/transport/src/codec/rid.rs)
+and [outgoing streams](https://odoo.github.io/o-sfu/o_sfu_transport/consumer_egress/streams/index.html).
+
+These cases need different diagnoses:
+"Alice's camera is selected but paused by policy" tells you something
+different from "Alice has no camera publication".
+
+You might wonder "does webRTC need all this complexity?"...
+Probably not. I think it was stitched together from whatever browser code already existed
+for peer-to-peer connections, mixing unrelated concepts into one API. Maybe
+in a few years we'll have webTransport.
+
+## SDP negotiation and renegotiation
+
+In WebRTC, **media can't flow until sender and receiver agree on the
+parameters.** We renegotiate to change those parameters, for example to
+receive a new camera. Pausing and resuming a
+camera we've already negotiated doesn't need another exchange.
+
+### Two browsers that have never met
+
+WebRTC was made for two browsers (the **peers**) to call each other directly,
+with no server in the middle of the media. That is a lot to ask if Alice and
+Bob have never talked: they don't share cameras, codecs or
+hardware and they both sit behind a router that hides them from the
+internet. Before sending a packet, we need to answer a few
+questions:
+
+- What do we send? Audio, video, how many streams, in which direction?
+- How do we encode it? Bob can't use a codec that only Alice has.
+  (so negotiation selects a codec both sides support)
+- Where do we send it? We need addresses to try for ICE.
+- How do we encrypt it? We need the DTLS fingerprint of the other peer.
+
+WebRTC puts all those answers in a text fil, the **session
+description**. Alice writes one to say what she can do: the **offer**. Bob
+reads it and writes back what he accepts: the **answer**. The format is SDP.
+Its from 1998 and predates WebRTC, which explains the primitive look
+(anectode: FFPEG also takes a SDP as parameter)
+
+```text
+Alice's browser                 signaling                  Bob's browser
+     │                                                           │
+     ├── offer: "I can do Opus and VP8, try these addresses" ───>│
+     │                                                           │
+     │<── answer: "ok for both, try these addresses for me" ─────┤
+     │                                                           │
+     │<═══════════ ICE checks, DTLS handshake, media ═══════════>│
+```
+
+WebRTC doesn't tell you how to transporte these two documents to the other peer.
+This transport is **signaling**. You can use a WebSocket, an email or a
+carrier pigeon for it. In the browser, the exchange takes a few calls on
+an `RTCPeerConnection`, shown here for the peer that answers:
+
+```js
+const peer = new RTCPeerConnection();
+peer.ontrack = ({ track, transceiver }) => { /* media we agreed to receive */ };
+
+await peer.setRemoteDescription(offer);    // what the other peer can do
+const answer = await peer.createAnswer();  // what we accept
+await peer.setLocalDescription(answer);
+signaling.send(answer);                    // up to the application
+```
+
+With an SFU, Bob isn't the other peer: **o-sfu is the peer of every
+browser**. Each participant has a peer connection and a session description to maintain. If Alice publishes
+her camera for the first time, there is nothing to change between Alice and
+Bob: we change the description we have with Alice to receive the camera and
+the one we have with Bob to send it to him.
+
+### What a session description says
+
+We need a **media section** in the description for each stream we send or
+receive (an `m=` block in SDP), identified by MID. To add Alice's
+camera to Bob's connection, we negotiate a section for it with another offer
+and answer. We can open a fresh section or reuse a compatible one left by
+a previous consumer. That exchange is **renegotiation**, and a call goes through
+many of them.
+
+```text
+m=video 9 UDP/TLS/RTP/SAVPF 96 97    one media section
+a=mid:3                              the MID we use to refer to it
+a=sendonly                           direction, for the peer that wrote it
+a=rtpmap:96 VP8/90000                payload type 96 is VP8
+a=rtpmap:97 rtx/90000                payload type 97 is for RTX repair
+```
+
+The offer describes the media one peer can send and receive. In the answer,
+the other peer can accept or refuse a section, but can't add any
+([RFC 3264](https://www.rfc-editor.org/rfc/rfc3264)). Sections never leave
+the description: if we need to remove media, we offer that MID again
+as `inactive`.
+
+The initial offer also sets up ICE and DTLS
+([The protocols in a call](#the-protocols-in-a-call)). After that, we negotiate
+only to change media sections.
+
+### The server writes every offer
+
+WebRTC allows both peers to offer. If they offer at the same time, we get
+**glare** and a peer must roll back, which is what
+[perfect negotiation](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Perfect_negotiation)
+is for. We don't have this problem in o-sfu: we write all the offers
+on the server and the browser only has to answer.
+
+Uploads work this way too. If Alice publishes a camera for the first time,
+the client sends us a `publish` message and we offer a `recvonly` section for
+it. We call it an **upload slot**:
+
+```text
+Alice's browser                                o-sfu
+     │                                           │
+     ├── publish(camera) ───────────────────────>│  queue a receive section
+     │                                           │
+     │<─ renegotiate: SDP offer + upload slots ──┤  m=video, recvonly, MID 2
+     │                                           │
+     │  setRemoteDescription(offer)              │
+     │  attach the camera track to MID 2         │
+     │  createAnswer, setLocalDescription        │
+     │                                           │
+     ├── SDP answer ────────────────────────────>│  commit the publication
+```
+
+We send the upload slots with the offer (MID, kind, codecs and simulcast
+encodings) for
+[`LocalUploads`](../crates/client/src/internals/local_uploads.ts) to attach
+the tracks to publish.
+
+### One offer at a time
+
+We can't write another offer for a connection while awaiting the browser's answer. But the call shouldn't stop for that: Carol can
+turn on her camera and share her screen in the meantime. For allowing this, we
+keep a **queue** of changes for each session in the
+[RTC worker](https://odoo.github.io/o-sfu/o_sfu_transport/negotiation/index.html):
+
+```text
+add recv, add send, remove ──> queue ── take_offer ──> offer ── answer ──> idle
+                                 ^                       │
+                                 └── changes made while the offer is out
+```
+
+We queue a receive section for a producer, a send section for a consumer and
+the MID to disable for a removal. We replay that queue in `take_offer` to
+build the offer. If more changes arrive before the browser replies, we keep
+them in the queue for the next round:
+
+```text
+time ──────────────────────────────────────────────────────────────>
+
+room        Alice's camera     Carol's camera   Carol's screen
+Bob's queue [send]             [send]           [send, send]
+Bob         offer 1 ───────────────────── answer 1   offer 2 ── answer 2
+            (Alice's camera)                         (both of Carol's)
+```
+
+So we can add Carol's camera and screen for Bob in the same
+exchange. If you join a busy room, we can also negotiate all the published
+tracks at once..
+
+On the main runtime,
+[`MediaSession`](https://odoo.github.io/o-sfu/o_sfu_core/sfu/struct.MediaSession.html)
+tracks the same rule: before the initial offer, stable or waiting
+for an answer. If we need to renegotiate in that last phase, we record
+it and we get the next offer when we apply the answer.
+
+There's an exception for the initial answer. If Alice wants to publish before
+we get it, we keep the publish in `MediaSession` since we don't yet know
+what the browser supports.
+
+### A MID exists once its offer does
+
+When building an offer, we can give a consumer a compatible freed MID if the
+client supports reuse (`midReuse: true`). Otherwise, we ask str0m to add a
+section and pick a new MID. Reuse still needs an offer and answer, but avoids adding sections whenever a publisher leaves and another joins.
+A `TransportMediaId` refers to queued media until we bind it to a MID
+while building the offer.
+
+We still register producers and consumers when declared without awaiting
+the offer. Room policy needs to address a consumer route before we
+negotiate it, for example to set its gates or activity. If a packet is for a
+destination that has no MID yet, the packet loop drops it. Once `take_offer`
+returns MIDs, we add them to the registered media.
+
+### Name the tracks before the offer
+
+When Bob's browser applies an offer for a new receiving section, it fires a
+`track` event. The transceiver gives us a MID, but we need a `Tracks` message
+for the client to know who published that MID and what it is. With MID
+reuse, the browser can keep the same receiver track without another event, so
+`Tracks` also updates that track's owner
+([Join tracks with their meaning](#join-tracks-with-their-meaning)).
+
+`MediaSession` combines Bob's committed tracks from the room with worker
+MIDs, then sends `Tracks` before the offer:
+
+```text
+room:    committed tracks ──┐
+                            ├──> MediaSession ──> Tracks ──> SDP offer ──> Bob
+worker:  offer + MIDs ──────┘
+```
+
+We read the room once for this. In consumer setup, we declare media
+on the worker before we commit the route in the room, so `take_offer` doesn't
+add a consumer to the offer if we don't list it as committed. If we commit a
+consumer after we read the room, we add it in the next negotiation.
+
+If Alice leaves during Bob's offer creation, we still name her track with
+it and we remove it on receiving the snapshot of her departure.
+
+### When the answer comes back
+
+We accept an answer only if it refers to the request we're waiting for
+([Messages, requests and correlated answers](#messages-requests-and-correlated-answers)).
+The worker applies it to str0m, then we can commit in the room what we
+staged for it. Bob can now see Alice's publication
+([Follow a participant into a room](#follow-a-participant-into-a-room)).
+We use it to read client capabilities.
+
+**We can't roll back an answer once str0m has consumed it.** If str0m then
+rejects it, we have to close the session. So don't
+cancel a `MediaSession` negotiation future after it's polled
+([Cancellation, channels and shutdown](#cancellation-channels-and-shutdown)).
+
+[negotiation/state.rs](../crates/transport/src/negotiation/state.rs),
+[Server media negotiation](../src/application/user_session/media.rs),
+[`PeerSession`](../crates/client/src/internals/peer_session.ts),
+[RFC 8829 (JSEP)](https://www.rfc-editor.org/rfc/rfc8829)
+
+## Choose media for each reciever
+
+Bob wants Alice's camera enlarged. Carol wants a thumbnail and has
+less bandwidth. So we **choose video quality for each receiver**, from
+source demand, layout intent, active speakers and bandwidth observations.
+
+### Simulcast: one camera, several versions
+
+Sending only the large video wastes Carol's bandwidth, since her smaller tile
+shows no extra detail. Sending only the small one leaves Bob with a blurry
+picture.
+
+Alice's browser can encode her camera several times at different
+resolutions, frame rates or bitrates. Sending these versions together is
+called **simulcast**. Each version is a separate stream, so the SFU
+can choose one per reciever:
+
+```text
+Alice's browser              SFU                         recievers
+                    ┌──────────────────────┐
+large version ─────>│ large for Bob        ├───────────> Bob's pinned tile
+medium version ────>│ choose per reciever  │
+small version ─────>│ small for Carol      ├───────────> Carol's thumbnail
+                    └──────────────────────┘
+```
+
+Alice pays for the extra encoding and the larger upload, so we don't need to
+resize or re-encode video on the SFU.
+
+A codec defines how media is compressed and reconstructed. o-sfu enables
+Opus for audio and VP8 for video by default in its
+[codec options](https://odoo.github.io/o-sfu/o_sfu_transport/options/codecs/index.html).
+with some simulcast support ([RFC 8853](https://www.rfc-editor.org/rfc/rfc8853))
+
+### Budgeting is a feedback-control problem
+
+As Bob's network changes, the SFU measures available bandwidth and source
+rates, chooses what to send, then measures the result. **Those estimates
+arrive late and noisy.**
+
+The [video solver](https://odoo.github.io/o-sfu/o_sfu_core/engine/director/planner/video/solver/index.html)
+computes an effective video budget with this formula:
+
+```text
+usable total = estimated recieve bandwith * usable percentage / 100
+video budget = max(0, usable total - reserved audio bandwith)
+```
+
+With an estimated 2 mpbs, 90% usable capacity and 100 kbps
+reserved for audio (examples, not repos defaults), the video
+budget is 1,7mbps.
+
+Bandwidth isn't the only limit. Policy also limits how many video routes
+we can use and gives pinned cameras, thumbnails and hidden content different
+priorities. These are fixed rules: we don't search for a globally optimal
+allocation.
+
+**Don't confuse the capacity in use with the capacity we want.** During
+congestion, the SFU may pause a video route while sitll asking it's bandwith
+controller for enough capacity to restore it. Otherwise the paused route
+would lose its recovery signal. See the
+[bandwith control code](https://odoo.github.io/o-sfu/o_sfu_transport/control/bwe/index.html).
+
+### Keep the call steady
+
+If we change quality **too late, the call suffers, but too early and it
+flickers**. So we choose delays according to the cost:
+
+| Change | When o-sfu makes it | Why |
+| --- | --- | --- |
+| Lower video quality | Right away | Staying would make congestion worse |
+| Raise video quality | After a delay | Each upgrade costs a keyframe and the estimate may drop again |
+| Pause a video route under pressure | After continuous pressure | A short dip shouldn't blank a tile |
+| Stop treating Alice as speaking | After a short hold window | A pause between words isn't the end of a sentence |
+| Switch to another version | At that version's next keyframe | The decoder needs a starting picture |
+
+Suppose Carol has just enough bandwidth for the larger video. Following
+every fluctuation, we keep switching versions and requesting keyframes.
+Start on the small version:
+
+```text
+tick                    1    2    3    4    5    6    7    8    9
+large version fits?     yes  no   yes  no   yes  yes  yes  yes  no
+follow every estimate   L    S    L    S    L    L    L    L    S
+o-sfu                   S    S    S    S    S    S    L    L    S
+                                            ├─ delay ─┤         │
+                                                      │         └── down right away
+                                                      └── up after a full delay
+```
+
+We call this **hysteresis**: we use the actual state and the
+latest measurement to decide when to change quality.
+`VideoAdaptationTuning` sets the delays:
+`upgrade_dwell` for upgrades and `soft_pause_dwell` for pausing a route.
+
+Audio has the same problem. If we stopped forwarding the moment the sound
+level fell, we would cut speech between words. The
+[active-speaker detector](https://odoo.github.io/o-sfu/o_sfu_transport/state/route_control/active_speaker/index.html)
+reads the audio level and voice activity sent with her packets and keeps Alice
+marked as speaking for a short time after that activity drops:
+
+```text
+time ───────────────────────────────────────────────────────────>
+
+Alice's voice:   #####  ###  ######
+speaking:        [═══════════════════════════]
+                                   │<───────>│
+                                   hold window (250 ms)
+```
+
+`ACTIVE_SPEAKER_HOLD_WINDOW` sets that delay. In the
+[audio policy](https://odoo.github.io/o-sfu/o_sfu_core/engine/director/planner/audio/index.html),
+receiver preferences also apply. If Bob disables incoming audio, we
+don't send it even while Alice speaks.
+
+[input.rs](../crates/core/src/engine/director/planner/video/input.rs),
+[action.rs](../crates/core/src/engine/director/action.rs),
+[active_speaker.rs](https://odoo.github.io/o-sfu/o_sfu_transport/state/route_control/active_speaker/index.html)
+
+### Switching video needs a starting picture
+
+Carol enlarges Alice's camera tile but hasn't received earlier pictures
+from that version and she can't decode changes to pictures she doesn't
+have. We need a **keyframe** before she can start decoding:
+
+```text
+time ──────────────────────────────────────────────────────────────>
+
+large video:    [keyframe] [changes] [changes] [keyframe] [changes]
+                                               ^
+Carol's choice:                 select large   │
+                                    │          │
+SFU forwarding:                     └── wait ──┼── forward ─────────>
+                                               │
+                                     a new starting picture
+```
+
+For VP8, o-sfu can ask for a keyframe and wait for its start when the
+reciever needs one. The
+[packet handling code](../crates/transport/src/codec/packet.rs)
+ties that starting point to forwarding.
+
+## Find your way around the repository
+
+The server is a workspace of crates, each with its own compilation and
+dependency boundary (although that is mostly to enforce strict boundaries between I/O, Orchestration, async, RFCs,...).
+
+One of them isn't really a "crate": `crates/client` is the TypeScript browser
+package. I should probably move that out eventually, here's its complaint counter: 0, make a PR to increment it and at 10, I'll move that directory.
+
+| Area | Responsibility | Start reading |
+| --- | --- | --- |
+| `o-sfu` | The orchestration layer. It holds the control I/O interfaces (HTTP and WebSocket) and the configuration | [doc](https://odoo.github.io/o-sfu/o_sfu/) |
+| `o-sfu-core` | Coordinates rooms. The central part of the SFU: networking logic and topology, the low-level packet loop and I/O, the difficult async parts and the routing decisions | [doc](https://odoo.github.io/o-sfu/o_sfu_core/) |
+| `o-sfu-router` | Describes who sends media to whom and matches compatible media settings | [doc](https://odoo.github.io/o-sfu/o_sfu_router/) |
+| `o-sfu-model` | Defines shared participant, stream and preference types. These are essentially the Discuss application-layer concepts | [doc](https://odoo.github.io/o-sfu/o_sfu_model/) |
+| `o-sfu-rfc` | Everything related to RFCs lives here, instead of being magic values sprinkled across the codebase | [doc](https://odoo.github.io/o-sfu/o_sfu_rfc/) |
+| `o-sfu-protocol` | Decides how the client respond to signaling and connection events. This is the brain of the client bundle, written in Rust and compiled to Wasm | [doc](https://odoo.github.io/o-sfu/o_sfu_protocol/) |
+| `o-sfu-telemetry` | The tooling used to observe the server | [doc](https://odoo.github.io/o-sfu/o_sfu_telemetry/) |
+| Browser client | Provides the Odoo-facing `SfuClient` (essentially a client SDK) | [doc](../crates/client/API.md) |
+
+`o-sfu-core` is the hardest to navigate. It gets its own map in
+[A map of o-sfu-core](#a-map-of-o-sfu-core).
+
+### Read across a boundary in both directions
+
+**Start with the caller**: what does it know, and what decision does
+it need? Then trace the call through the types and errors of the next
+component. The router, for example, determines media compatibility without
+opening a network connection, which makes it testable without sockets or a
+browser. We cover this in
+[keeping infrastructure out of domain crates](coding_guidelines/r07-preserve-crate-dependency-direction.md).
+
+### Use rustdoc as a map
+
+You don't have to read a crate from top to bottom. Open its rustdoc
+introduction, pick a type from the overview and follow the links, or open
+the repo with rust-analyzer to nagivate the codebase.
+
+## Identity, state and time
+
+Alice disconnects and rejoins right away. To Bob, shes still Alice. For
+the server, **these are different connections**, each with work in flight.
+If we keyed everything on the user ID, old cleanup could hit the new connection.
+So we use several kinds of identity:
+
+| Identity | What it identifies | Where to begin |
+| --- | --- | --- |
+| User | The participant identity supplied by the application | [`UserId`](https://odoo.github.io/o-sfu/o_sfu_model/) |
+| Connection | One accepted connection for that user | [`Router`](https://odoo.github.io/o-sfu/o_sfu_router/), [`MediaSession`](https://odoo.github.io/o-sfu/o_sfu_core/sfu/struct.MediaSession.html) |
+| Room instance | A particular room lifetime, including protection against stale work after replacement | [`Room`](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/instance/index.html) |
+| Published source | The logical media source and its encodings | [`source IDs`](https://odoo.github.io/o-sfu/o_sfu_core/engine/source_model/ids/index.html), [`descriptor`](https://odoo.github.io/o-sfu/o_sfu_core/engine/source_model/descriptor/struct.PublishedSourceDescriptor.html) |
+
+An index alone has the same problem: a slot can have a new occupant by the
+time old work comes back. The worker's
+[`SlotHandle<Tag>`](https://odoo.github.io/o-sfu/o_sfu_transport/state/slots/struct.SlotHandle.html)
+**pairs the index with a generation**:
+
+```text
+                      remove old entry       reuse slot
+slot 4:     [ old connection ] ───────> empty ───────> [ new connection ]
+handle:          (4, 7)                                     (4, 8)
+                    │
+                    └────── delayed work: lookup (4, 7) ──────┐
+                                                              │
+                                                     generation differs
+                                                              │
+                                                            None
+                                                 new connection untouched
+```
+
+That reuse problem is a bitlike the ABA problem. Advancing the gerenation
+lets the lookup distinguish thé old lifetime from the new one. The marker
+tag lets the compiler tell session handles from consumer-stream handles.
+Neither makes a handle valid in every store, so you must still use it
+with the store that created it.
+
+Time hides a similar trap. Time values look like plain numbers, but we have 3 "clocks" with different meanings:
+
+| Question | Clock |
+| --- | --- |
+| How long has this policy choice been eligible? | Monotonic elapsed time |
+| When did this happen, for an operators log? | Wall-clock time |
+| Where does this packet sit in the media? | RTP media clock, which eventually wraps back to zero |
+
+Before comparing two time values, **check that they belong to the same row**.
+The guideline on [units, arithmetic and clock choice](coding_guidelines/c03-make-units-arithmetic-and-time-semantics-explicit.md)
+covers the code's conventions.
+
+## Follow a participant into a room
+
+Now I'll follow Alice into a call in the code. At each step, ask what the
+next component recieves and what it must do before the call can move on:
+
+1. The backend requests a room through the HTTP control API. Start with the
+   [room creation handler](https://odoo.github.io/o-sfu/o_sfu/runtime/http_server/rooms/create/index.html) and
+   its [HTTP contract](https://odoo.github.io/o-sfu/o_sfu/runtime/http_server/contract/index.html).
+2. The browser connects by WebSocket to the returned server URL. We check
+   participant credentials from the first message in the
+   [`WebSocket handshake`](https://odoo.github.io/o-sfu/o_sfu/runtime/websocket_server/handshake/index.html)
+   before we admit the participant.
+3. The [WebSocket session](../src/runtime/websocket_server/session.rs)
+   accepts Alice. We record membership through the
+   [room manager](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/manager/index.html)
+   and [placement](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/placement/index.html)
+   chooses where to process media.
+4. The [`application session`](../src/application/user_session/lifecycle.rs)
+   sends the welcome state, then we start preparing media.
+5. [`Server media negotiation`](../src/application/user_session/media.rs)
+   lets the browser and server agree on what media they can send and
+   recieve.
+6. Alice requests publication and the
+   [`publication transition`](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/transition/publication/index.html)
+   prepares for media, but other participants can see the source only
+   after the SDP answer confirms the required media settings.
+7. Bob's reciever preferences become
+   [`subscription intent`](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/transition/subscription/index.html).
+   Once Alice's publication and Bob's receiving connection are ready, the
+   server can connect them and start forwarding packets.
+
+In step 6, we prepare to forward video before other participants can see
+the publication. Alice can leave or reconnect before answering, so we must
+**recheck the connection before committing**:
+
+```text
+publish request ──> stage transport ──> send offer ──> await answer
+                                                            │
+                         Alice may leave or reconnect here  │
+                                                            v
+                                               same connection still current?
+                                                  │                     │
+                                                 yes                    no
+                                                  │                     │
+                                                  v                     v
+                                          commit, source is    roll back the staged
+                                          visible in the room  transport ressources
+```
+
+Somebody must to finish that rollback. That bring us to room effects and
+obligations.
+
+### Leases: a room lives on borrowed time
+
+Odoo can reserve a room without sending anyone to it, so we use a **lease**
+to bound the reservation's lifetime. To renew it, Odoo must request it
+again, or we remove it once the timeout runs out.
+
+We reserve the room for `ROOM_RESERVATION_TTL`, unless a join commits first.
+When the last participant leaves, we allow `ROOM_DEPARTURE_GRACE` for
+reconnection, which we call **departure grace**. A reaper task checks deadlines
+every 10 seconds:
+
+```text
+              renew
+              ┌───┐
+              v   │
+create ──> Reservation ─────── join commits ───────> Alive
+              │                                      │   ^
+              │                          last leaves │   │ join commits
+              │                                      v   │
+              │ expires                              Grace
+              │                                        │ expires
+              v                                        │
+           Closing <───────────────────────────────────┘
+     (only once no work lease is held)
+```
+
+We can't remove a room on timeout alone while Alice is
+joining. To prevent removal mid-operation, we acquire a
+[`RoomLifecycleLease`](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/directory/struct.RoomLifecycleLease.html).
+That lease has no timeout. We release it once the operation finishes.
+**We can remove an expired room only after all work leases have been
+released and we can't acquire new ones once closing begins**.
+
+The final lease determines whether an empty room enters its grace.
+**The lease is an `Obligation`**: if we drop it unfinished, we release it
+without requesting removal, then report `room lifecycle lease`
+([Let unfinished work make noise](#let-unfinished-work-make-noise)). A
+canceled join can't keep the room alive forever.
+
+## Separate decisions from effects
+
+When Bob changes which video he wants, we update room state, then
+send the changes to a media worker. If we held the room lock until
+both jobs finished, Carol would have to wait before changing her own
+subscriptions.
+
+```text
+time ───────────────────────────────────────────────────────────────────────>
+
+lock held through the effects
+room lock    [ Bob decides ─> Bob's worker ][ Carol decides ─> Carol's worker ]
+
+lock released before the effects
+room lock    [ Bob decides ][ Carol decides ]
+RoomEffects                 [ Bob's worker ]
+                                             [ Carol's worker ]
+```
+
+So we **release the room lock before waiting**. The pending work is returned as
+[`RoomEffects`](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/effects/batch/struct.RoomEffects.html).
+Here's Bob's change, simplified from the
+[room state](../crates/core/src/engine/room/media_graph/subscription.rs)
+and the
+[subscription transition](../crates/core/src/engine/room/transition/subscription.rs):
+
+```rust
+impl RoomState {
+    // the decision: a plain fn, so it can't .await a worker
+    fn apply_receiver_intent(&mut self, ...) -> Option<ReceiverRouteCommit> {
+        // a request from Bob's old connection stops here
+        self.user_for_connection(user_id, connection_id)?;
+        let work = self.plan_receiver_intent_change(...);
+        Some(ReceiverRouteCommit {
+            work,
+            origin: ConsumerSetupOrigin::Subscribe,
+            track_snapshots: Vec::new(),
+        })
+    }
+}
+
+impl RoomUserOperation<'_> {
+    async fn apply_receiver_intent(self, ...) -> Option<()> {
+        // the mutex guard is inline, so dropped at the end of the statement
+        let commit = self.room.state.write().await.apply_receiver_intent(...)?;
+        // the lock is free again, Bob's worker can take its time
+        RoomEffects::from(commit)
+            .execute(self.room, RoomEffectContext::runtime(self.media_transport))
+            .await;
+        Some(())
+    }
+}
+```
+
+**We must run the collected work in order.** Before packets
+flow from a new publication, we must apply forwarding policy. The
+[effect runner](../crates/core/src/engine/room/effects/mod.rs) drives that
+sequence, including the
+[transport effects](../crates/core/src/engine/room/effects/transport.rs).
+
+We release the room-state lock before awaiting transport work, yet a
+[`SourcePolicyGuard`](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/instance/struct.SourcePolicyGuard.html) can span
+those same awaits. **They protect different things.** One guards the
+room data while we change it. The other stops a later policy
+decision from overtaking the work that applies this one.
+
+[guideline: pure decisions](coding_guidelines/p04-keep-decision-logic-pure.md),
+[guideline: state guards and async effects](coding_guidelines/o02-make-asynchronous-commit-boundaries-explicit.md),
+[guideline: derived-state validity](coding_guidelines/s03-define-how-derived-state-stays-valid.md)
+
+## Linear types and lifecycle obligations
+
+We reserved resources for Alice's publication, but she leaves before
+negotiation finishes. Someone has to roll that reservation back. **Rust ownership
+tracks who owns it, but doesn't require them to finish cleanup.**
+[`Obligation`](https://odoo.github.io/o-sfu/o_sfu_transport/obligation/index.html)
+adds that check.
+
+### Affine and linear are different promises
+
+First, some type theory:
+
+Once you move a non-`Copy` value into a function, the caller can't use it
+anymore. The function may pass it on or let it drop. Rust accepts both.
+That is an **affine** type: a resource consumed at most
+once. A **linear** type demands exactly one use.
+
+Immagine you have a cinema ticket. You can give it to someone
+else, use it or throw it in the garbage and forget about it. That's "affine".
+
+Now immagine you have a live grenade (without the pin). You can give it away or disarm it. But you don't want to drop it
+and forget about it. It must go from creation to consumption. That's "linear".
+
+For Alice's reservation, we want that stronger promise: **commit it or
+finish rolling it back**.
+
+You might try `Drop`: release a resource when its value is
+destroyed (RAII). But cleanup
+must send commands to workers and wait for replies, possibly trying a
+fallback along the way... **A Rust drop can't await those steps.**
+
+In o-sfu we use the concept of `Obligation`. Completion must use the
+work's implementation and abandoning it is detected at runtime (yes I know... we
+want a compile-time guarantees, but it's actually quite hard.
+If you can design one, please open a PR! Otherwise we will wait for [soon™ rust features](https://goals.rust-lang.org/2026/move-trait.html)).
+
+```text
+                    used 0 times      used once     used twice
+affine (`!Copy`)    ok (drop/forget)    ok          compile error
+obligation          runtime error       ok          compile error
+linear (ideal)      compile error       ok          compile error
+```
+Incomplete work is logged. Tests and debug builds also panic, as explained
+[below](#let-unfinished-work-make-noise).
+
+### The obligation owns its work
+
+A separate guard would let you mark work complete without running it.
+`Obligation<W>` closes that hole by **owning the work**: you can inspect it
+through `work()` but never remove it. To complete or transfer it, use
+these operations:
+
+| Method | What it does | The guard afterwards |
+| --- | --- | --- |
+| `complete(context).await` | Runs the work's `Execute` implementation | Disarmed once execution returns |
+| `try_complete(context)` | Tries a synchronous state change through `TryComplete` | Disarmed on success. Returns the obligation on rejection, still armed |
+| `transfer()` | Calls `Transfer` to convert the work | Still armed, same label |
+| `merge(other)` | Uses `Extend` to move work from `other` into this batch | Disarms `other` after moving the work |
+
+Implement these traits for the operations a work type supports. For
+Alice's reservation, we implement `TryComplete` and `Transfer`, but not
+`Execute`:
+
+```rust
+impl TryComplete<PublishAcceptance<'_>> for PublishReservation { /* commit into room state */ }
+
+impl Transfer for PublishReservation {
+    type Target = TransportTeardownAction;
+
+    fn transfer(self) -> Self::Target {
+        TransportTeardownAction::RemoveMedia {
+            session_key: self.descriptor.session_key,
+            transport_media_id: self.media,
+        }
+    }
+}
+```
+
+So you can't just mark a reservation finished:
+
+```rust
+let reservation = Obligation::new(PublishReservation { descriptor, media });
+reservation.complete(()).await;
+//          -------- `PublishReservation` doesn't implement `Execute<()>`
+```
+
+Follow Alice's reservation end to end:
+
+```text
+Obligation<PublishReservation>                    label "staged publication"
+      │
+      ├── try_complete, room accepts ──> PublishCommit, guard disarmed
+      │                                  (its effects get their own obligation)
+      │
+      ├── try_complete, room rejects ──> Err(same obligation, still armed)
+      │                                          │
+      └── Alice leaves first ───────────────────>│
+                                                 │
+                                                 v
+                                            transfer()
+                                                 │
+                                                 v
+                    Obligation<TransportTeardownAction>, holding RemoveMedia
+                    same guard, still labelled "staged publication"
+                                                 │
+                                                 v
+                    complete(&media_transport).await
+                    remove the media, fall back to closing the session
+                                                 │
+                                                 v
+                                          guard disarmed
+```
+
+**Queuing rollback doesn't complete it.** `transfer()` turns the reservation
+into a [`TransportTeardown`](../crates/transport/src/teardown.rs)
+and we disarm the guard only once cleanup and the required fallback finish.
+On a successful commit, we complete the reservation before running its effects.
+
+### Batches nest
+
+We guard room effects, the transport plan and its teardowns separately:
+
+```text
+RoomEffects: Obligation<RoomEffectWork>                  "room effects"
+ ├── transport: Obligation<RoomTransportWork>            "room transport plan"
+ │     ├── relays, source activity, route control
+ │     ├── teardown: [TransportTeardown, ...]            "transport media teardown", ...
+ │     └── consumer setup turns
+ ├── output: notifications
+ └── source_policy
+
+execute: transport plan ──> output ──> source policy ──> last output
+                                                              │
+                                          "room effects" disarms here
+```
+
+When merging batches, we move work before disarming the donor.
+**The destination guard protects that work.** An empty batch starts unarmed
+and we arm it with `extend` when adding work.
+
+### Completion is not success
+
+Cleanup can fail even when we've done everything required. If transport
+teardown can't remove the media, it records the failure and closes the entire
+session as a fallback. If that fails too, it logs and returns. Then the
+guard disarms and `MediaTransport::teardown` moves on to the next item.
+
+**Completion means finishing the required attempts, including any fallback,
+even if they fail.** Each `Execute` implementation defines these attempts and
+handles failures before returning, which the compiler can't verify.
+
+### Let unfinished work make noise
+
+A guard dropped before completion logs an error. With debug assertions or
+`cfg(test)`, it also panics unless the thread is already unwinding:
+
+```text
+release:          error event "unfinished lifecycle obligation"
+                  with obligation = "staged publication"
+
+debug and tests:  the same event, then
+                  panic "unfinished lifecycle obligation: staged publication"
+```
+
+This diagnostic doesn't clean up (it's just a warning for devs to tell that something went wrong).
+
+`complete` transfers the guard into its future immediately, so canceling
+that future reports incomplete work even before the first poll.
+`transfer()` preserves the original label, so the error identifies Alice's
+publication even after conversion to cleanup.
+
+`#[must_use]` warns when a value is ignored, but assigning thé guard to a
+variable silences it. The destructor catches that case, but can be skipped with
+[`mem::forget`](https://doc.rust-lang.org/std/mem/fn.forget.html) or by
+terminating the process, which limits detection to ordinary execution.
+See the
+[destructor reference](https://doc.rust-lang.org/reference/destructors.html),
+[`must_use` reference](https://doc.rust-lang.org/reference/attributes/diagnostics.html#the-must_use-attribute)
+and
+[asynchronous cleanup](https://without.boats/blog/asynchronous-clean-up/)
+for the language rules behind that choice.
+
+If you're curious about linear types, [I recommend you this video on the topic](https://www.youtube.com/watch?v=QtlkqJGdnuM). It's also a goal of the Rust project to support it (eventually...): https://goals.rust-lang.org/2026/move-trait.html
+
+## Cancellation, channels and shutdown
+
+When you drop a future, you stop polling it. **Cancellation doesn't rewind mutations
+or unsend messages.** The losing branch of a
+[`tokio::select!`](https://docs.rs/tokio/latest/tokio/macro.select.html)
+race gets the same treatment.
+
+Canceling after sending:
+
+```text
+caller                                      worker
+  │                                            │
+  ├─── enqueue command ───────────────────────>│
+  │                                            │ command waiting
+  X  drop future                               │
+     borrow ends                               │ execute command
+     stop waiting                              │
+                                               │ produce reply
+    no reciever <..............................│
+
+    canceling the wait did not undo the send
+```
+
+If we cancel before sending a command, the worker may never see it. Cancel
+afterward and it may still run. A retry could then execute the
+operation twice, so we must recognise retries or check what became of the
+first attempt. The [worker request code](https://odoo.github.io/o-sfu/o_sfu_transport/worker/lifecycle/index.html)
+shows these stages.
+
+So if you drop `MediaSession`, you still need to close it.
+Worker cancellation won't help either: you can't assume it processes every
+command left in its queue.
+
+We need both a stop request and confirmation that the thread has
+terminated. `RtcWorker::wait_for_shutdown` continues the join after one waiter is canceled,
+so we can await it from another caller.
+
+The [WebSocket session loop](../src/runtime/websocket_server/session.rs)
+handles each event before waiting again.
+Simplified:
+
+```rust
+loop {
+    tokio::select! {
+        biased;
+        () = shutdown.cancelled() => { /* exit */ }
+        outbound = self.outbound.recv_event() => {
+            // Once this arm wins, the handler runs to completion.
+            // A new socket message can't cut it short.
+            self.handle_outbound_event(outbound).await;
+        }
+        message = self.reader.next() => {
+            self.handle_socket_event(message, &mut pong).await;
+        }
+    }
+}
+```
+
+Branches race for an event, but the selected handler completes
+before racing resumes. **We choose the cancellation points.**
+
+### What a message loses when the receiver falls behind
+
+Picking a channel means deciding what happens if we send faster
+than we receive. That depends of what the message means:
+
+**Commands must not be lost.** If we lose Alice's close command, her session can stay open. Bounded `mpsc` queues make senders wait or return
+errors. The worker answers through a
+`oneshot` reply and shouldn't treat failed sends as errors, since the
+caller may have stopped waiting.
+
+**Snapshots can be overwritten.** `watch` channels store only the latest
+value, like the overflow state of the
+[user outbound queue](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/outbound/index.html).
+
+`broadcast` channels drop the oldest events for slow receivers. We need to
+decide whether those receivers can continue or must disconnect.
+
+Larger queues absorb bursts, but **they can't fix senders producing
+work faster than the reciever can process it**.
+
+[Tokio channels](https://tokio.rs/tokio/tutorial/channels),
+[guideline: async delivery](coding_guidelines/o05-choose-async-primitives-by-delivery-semantics.md),
+[guideline: spawned-work lifecycle](coding_guidelines/o03-give-spawned-work-a-lifecycle-policy.md)
+
+
+## Follow a media packet
+
+Now trace one of Alice's packets as the server recieves it, selects it's
+destinations and forwards it.
+
+I'll describe things over UDP, the SFU's main transport. We added recently TCP support, but most logic is shared.
+
+o-sfu use the [`str0m`](https://docs.rs/str0m/0.26.0/str0m/) to interpret
+packets, update protocol state and run protocol timers. We feed it network
+input and the current time. It give back outgoing packets, events and
+deadlines. The sockets, and when to call it again, stay with o-sfu:
+
+```text
+              o-sfu worker: sockets, thread and clock
+       ┌────────────────────────────────────────────────────┐
+Alice ════> UDP recv                         UDP send ═════════> Bob
+       │       │                                ^           │
+       │       │ Input::Receive                 │ Transmit  │
+       │       v                                │           │
+       │  ┌───────────┐  Event(RtpPacket)  ┌───────────┐    │
+       │  │ str0m Rtc │ ─────────────────> │ str0m Rtc │    │
+       │  │   Alice   │    write_rtp()     │    Bob    │    │
+       │  └───────────┘                    └───────────┘    │
+       │    ^      │                                        │
+       │    │      │ Timeout(t1)                            │
+       │    └──────┘                                        │
+       │    Input::Timeout(now) once t1 is due              │
+       └────────────────────────────────────────────────────┘
+```
+
+Each session has an `Rtc` for both directions. The worker writes the
+event from Alice's `Rtc` into Bob's with `StreamTx::write_rtp` and sends the
+`Transmit` that Bob's emits. Alice's own `Rtc` also emits her ICE and DTLS
+replies, RTCP feedback and subscribed media.
+
+Every arrow leaving str0m is a `poll_output()` result. The worker calls it
+until it returns a `Timeout` specifying the next deadline. The
+[session drain](https://odoo.github.io/o-sfu/o_sfu_transport/worker/session_drain/index.html)
+does this for each ready session:
+
+```rust
+loop {
+    match session_state.rtc.poll_output() {
+        Ok(Output::Transmit(transmit)) => { /* queue for the socket */ }
+        Ok(Output::Event(Event::RtpPacket(packet))) => { /* hand to forwarding */ }
+        Ok(Output::Event(Event::KeyframeRequest(request))) => { /* ask the publisher */ }
+        Ok(Output::Event(event)) => { /* observe and log */ }
+        Ok(Output::Timeout(timeout_at)) => { /* drained: next deadline */ }
+        Err(error) => { /* fail this session */ }
+    }
+}
+```
+
+Like Protocol and Router, Str0m is **Sans I/O**: a pure state machine that
+works out what should happen while choosing none of the threads, sockets or
+async runtime that make it happen. It doesn't even keep its own sense of time.
+
+In o-sfu, each worker runs the packet loop that joins those parts:
+
+```text
+ network      │        datagram
+              │           │  demux: Rtc::accepts()
+──────────────┼───────────v──────────────────────────────────────────
+ str0m Alice  │      Alice's Rtc
+              │           │  decrypt, parse
+──────────────┼───────────v──────────────────────────────────────────
+ forwarding   │   RtpPacket, rid "hi"
+              │           │  source gate
+              │           ├────────────────┬────────────────┐
+              │           v                v                v
+              │       recording      relay mailbox    Bob's session
+              │                      (worker 2,             │  rewrite seq,
+              │                       for Carol)            │  timestamp,
+              │                                             │  SSRC and PT
+──────────────┼─────────────────────────────────────────────v────────
+ str0m Bob    │                                         Bob's Rtc
+              │                                             │  write_rtp()
+──────────────┼─────────────────────────────────────────────v────────
+ network      │                                      Transmit ══> Bob
+```
+
+The **packet gates** are where room policy meets the packet path. The loop
+applies the latest policy gates without recomputing layout
+and bandwidth choices for each packet.
+
+[loop_driver.rs](https://odoo.github.io/o-sfu/o_sfu_transport/worker/loop_driver/index.html),
+[ingress_routing.rs](https://odoo.github.io/o-sfu/o_sfu_transport/packet_loop/ingress_routing/index.html),
+[forwarding_planner.rs](https://odoo.github.io/o-sfu/o_sfu_transport/packet_loop/forwarding_planner/index.html)
+
+### Open an RTP packet
+
+Before we forward a packet from Alice, str0m decrypts it and parses the
+RTP header. Here's the wire format, with 32 bits per row in the fixed
+header:
+
+```text
+ 0                   1                   2                   3  bytes
+ 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|V=2|P|X|  CC   |M|     PT      |       sequence number         |
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|                           timestamp                           |
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|                             SSRC                              |
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+| CSRC list, if present                                         |
++---------------------------------------------------------------+
+| Header extensions, if present                                 |
++---------------------------------------------------------------+
+| Codec payload: encoded audio or a fragment of encoded video   |
+| ...                                                           |
++---------------------------------------------------------------+
+| Padding, if present                                           |
++---------------------------------------------------------------+
+```
+
+The first 12 bytes are fixed and the remaining sections have variable sizes.
+Compare the camera packet from Alice with what we send to Bob (example
+values):
+
+```diff
+  V=2 P=0 X=1 CC=0          framing, rebuilt by str0m
+  M=1                       marker: last packet of this VP8 frame
+- PT=96
++ PT=102                    Bob's payload type for VP8
+- seq=8812 ts=1638400
++ seq=301  ts=90000         Bob's packet order and media timeline
+- SSRC=0x1a2b3c4d
++ SSRC=0x77e0c512           Bob's outgoing stream
+  CSRC list                 passed on when present
+  ext video-orientation     copied, like audio level and voice activity
+- ext mid=1
++ ext mid=3                 Bob's media section
+- ext rid=hi                names Alice's encoding, removed
+- ext transport-seq=4410
++ ext transport-seq=127     numbered by str0m for Bob's connection
+  VP8 payload               same encoded media, counters below
+- padding                   stripped by str0m
+```
+
+We keep the encoded media, but the
+[egress writer](https://odoo.github.io/o-sfu/o_sfu_transport/consumer_egress/index.html)
+still has to build a new packet for Bob.
+
+[RFC 3550 section 5.1](https://www.rfc-editor.org/rfc/rfc3550.html#section-5.1)
+
+### Projection: same packet, different numbers
+
+The small and large encodings count separately. Forwarded as-is, a version
+switch would look like thousands of lost packets. So we map source numbers
+onto one stream per receiver, which we call **projection**:
+
+```text
+                  Alice        Bob
+encoding "lo"      410  ────>  720   anchor: 410 is 720
+                   411  ────>  721   +1 from the anchor
+                   413  ────>  723   +3, so 722 stays missing like 412
+switch to "hi"    9000  ────>  724   reanchor: Bob's last value + 1
+                  9001  ────>  725   +1 from the new anchor
+```
+
+Within one source, Bob's numbers preserve their distance from the **anchor**,
+so packet loss produces a gap he can repair. After a switch or resumption, projection **reanchors** right after Bob's last number. Simplified
+from the [VP8 counters](https://odoo.github.io/o-sfu/o_sfu_transport/codec/vp8/enum.CounterProjection.html):
+
+```rust
+enum Projection {
+    Empty,
+    Anchored { src_anchor: u16, dst_anchor: u16 },
+}
+
+impl Projection {
+    fn project(&mut self, src: u16, reanchor: bool) -> u16 {
+        let dst = match *self {
+            Self::Empty => src,
+            // new source: continue right after Bob's last number
+            Self::Anchored { dst_anchor, .. } if reanchor => {
+                dst_anchor.wrapping_add(1)
+            }
+            // same source: keep the distance from the anchor
+            Self::Anchored { src_anchor, dst_anchor } => {
+                dst_anchor.wrapping_add(src.wrapping_sub(src_anchor))
+            }
+        };
+        *self = Self::Anchored { src_anchor: src, dst_anchor: dst };
+        dst
+    }
+}
+```
+
+Sequence numbers, PictureID and TL0PICIDX follow these rules, but timestamps
+reanchor by the elapsed time instead of by one. Each consumer route has
+separate state in
+[`ConsumerStreamStore`](https://odoo.github.io/o-sfu/o_sfu_transport/consumer_egress/streams/struct.ConsumerStreamStore.html),
+so Bob and Carol number the same packet differently while sharing its bytes.
+
+### Packets are not frames
+
+Say Alice's packet counter keeps rising while Carol's video is frozen.
+Packet counts alone can't tell you whether Carol can decode. **One video
+frame can span many RTP packets**. Carol may have received only some of them:
+
+```text
+one video frame
+┌────────────┬────────────┬────────────┬────────────┐
+│ packet 100 │ packet 101 │ packet 102 │ packet 103 │
+└────────────┴────────────┴────────────┴────────────┘
+Carol gets:    100          101          (lost)       103
+
+packets recieved: 3 of 4          frames Carol can decode: 0
+```
+
+Packets can also arrive out of order. RTP sequence numbers track packet
+order and RTP timestamps place packets on the media clock, which isn't the
+wall clock.
+
+A compressed video frame can also depend on earlier frames, so the
+SFU waits for a keyframe when it switches what a reciever gets, as we saw in
+[Switching video needs a starting picture](#switching-video-needs-a-starting-picture).
+We check the VP8 payload to identify keyframes.
+
+### Look inside the VP8 payload
+
+A VP8 RTP payload contains a **payload descriptor**, then part of the encoded
+frame. Parse the optional descriptor fields to find where the
+encoded data starts:
+
+```text
+          7 6 5 4 3 2 1 0    bits, most significant first
+         +-+-+-+-+-+-+-+-+
+always:  |X|R|N|S|R| PID |  start flag (S) and partition index (PID)
+         +-+-+-+-+-+-+-+-+
+if X:    |I|L|T|K| RSV   |  flags say which fields follow
+         +-+-+-+-+-+-+-+-+
+if I:    |M| PictureID   |  picture counter, 7 or 15 bits
+         +-+-+-+-+-+-+-+-+  M selects the width
+if I,M:  | PictureID low |  second byte of the 15-bit form
+         +-+-+-+-+-+-+-+-+
+if L:    |   TL0PICIDX   |  base temporal-layer picture counter
+         +-+-+-+-+-+-+-+-+
+if T/K:  |TID|Y| KEYIDX  |  temporal layer, layer sync and keyframe index
+         +-+-+-+-+-+-+-+-+
+         | encoded frame fragment ...
+```
+
+`X` and `M` here are unrelated to RTP's `X` and marker. Temporal layers
+group pictures so a decoder can use a lower frame rate.
+[RFC 7741 section 4.2](https://www.rfc-editor.org/rfc/rfc7741.html#section-4.2)
+describes every field.
+
+The [VP8 code](../crates/transport/src/codec/vp8.rs)
+parses only the fields we need:
+
+```text
+Alice's packet, rid "hi"                   Bob's packet
+┌──────────────────────┐                   ┌──────────────────────┐
+│ S=1  PID=0           ├────── read ──────>│ S=1  PID=0           │
+│ PictureID  20342     ├──── project ─────>│ PictureID  815       │
+│ TL0PICIDX  91        ├──── project ─────>│ TL0PICIDX  17        │
+│ N  TID  Y  KEYIDX    ├──────────────────>│ N  TID  Y  KEYIDX    │
+│ frame fragment ...   ├──────────────────>│ frame fragment ...   │
+└──────────────────────┘                   └──────────────────────┘
+
+read     S=1 and PID=0 start a frame, so check the fragment for a
+         keyframe prefix
+project  map the counters of each RID onto one counter for Bob
+───>     forward unchanged, o-sfu doesn't choose temporal layers (yet?!)
+```
+
+We rewrite PictureID and TL0PICIDX so that Bob sees one sequence
+across encodings with different counters, but we don't change the
+compressed data.
+
+At the start of a frame, the encoded data has its own header. A keyframe
+starts like this, with byte counts below the frame tag:
+
+```text
+          7 6 5 4 3 2 1 0
+         +-+-+-+-+-+-+-+-+
+         |Size0|H| VER |P|  frame tag, byte 1
+         +-+-+-+-+-+-+-+-+
+         |     Size1     |  frame tag, byte 2
+         +-+-+-+-+-+-+-+-+
+         |     Size2     |  frame tag, byte 3
+         +---------------+
+         | 9d 01 2a      |  keyframe sync code, 3 bytes
+         +---------------+
+         | width + scale |  2 bytes
+         +---------------+
+         | height + scale|  2 bytes
+         +---------------+
+         | compressed picture data ...
+
+P=0: keyframe          P=1: changes based on earlier pictures
+```
+
+This `P` specifies the frame type, not RTP padding. To detect a keyframe
+start, we check the frame type, version, sync code and nonzero dimensions.
+See the
+[keyframe probe](https://odoo.github.io/o-sfu/o_sfu_rfc/rtp/index.html) and
+[VP8 frame header specification](https://www.rfc-editor.org/rfc/rfc6386.html#section-9.1).
+
+### Fanout and cross-worker relay
+
+We use cross-worker relay to send media between workers in the same process.
+[Spread a room across workers](#spread-a-room-across-workers) explains placement.
+
+**Relayed packets skip source observation and further relay** to prevent
+duplicate counts and cycles:
+
+```text
+             < Alice >
+                 │
+                 v
+┌───────────────────────────────────┐
+│ worker 1: Alice's packet arrives  │
+│   observe the source              │
+│   plan local and relay delivery   │
+└───────────────────────────────────┘
+         │                │
+  local  │                │ relay
+         v                v
+      < Bob >     ┌───────────────────────────────────┐
+                  │ worker 2: relayed packet arrives  │
+                  │   source already observed: skip   │
+                  │   no relay onward                 │
+                  │   write into Carol's session      │
+                  └───────────────────────────────────┘
+                                  │
+                                  v
+                              < Carol >
+```
+
+Destinations and relay mailboxes share the `Arc<[u8]>` payload through
+`Arc::clone`, which bumps the reference count instead of copying bytes.
+Immutable payloads need no lock. Headers we copy before rewriting them
+for receivers.
+
+### Keep one numbering across an encoding switch
+
+Alice's small and large videos have separate packet histories. Bob needs
+one outgoing history across a switch. These example sequence numbers show
+the translation, assuming no packet loss:
+
+```text
+                              switch to large
+                                     │
+Alice's small video: ───410───411────┼- - - - - - - - >     (sequence numbers)
+Alice's large video: - - - - - - - - └───9000───9001──>
+                        │      │          │      │
+                        v      v          v      v
+Bob's stream:        ──720────721────────722────723───>
+```
+
+Passing Alice's numbers through would make a quality change look
+like lost or reordered packets. Timestamps need a similar translation so
+Bob's media clock doesn't jump to the other encoding's timeline.
+
+[`ConsumerStreamStore`](https://odoo.github.io/o-sfu/o_sfu_transport/consumer_egress/streams/struct.ConsumerStreamStore.html)
+projects both per consumer.
+
+### Close skipped gaps and keep lost ones
+
+We need to distinguish packets we chose not to forward from packets lost
+in transit. Only lost packets should leave gaps in the receiver's numbering,
+so the receiver can request retransmission:
+
+```text
+Intentional gap: route paused and resumed
+
+Alice: ───[10]───[11]───[12]─── [PAUSED] ───[1000]───[1001]───>
+            │      │      │                    │        │
+            v      v      v   (gap compacted)  v        v
+Bob:   ───[50]───[51]───[52]─────────────────[53]─────[54]─────>
+                               contiguous: no hole, no NACK
+
+Unintentional gap: packet lost in transit
+
+Alice: ───[10]───[11]─── (12 lost) ──────────[13]─────────────>
+            │      │                          │
+            v      v     (gap preserved)      v
+Bob:   ───[50]───[51]────────────────────────[53]─────────────>
+                               hole kept: missing 52 triggers NACK
+```
+
+We use a **delivery generation** to distinguish these cases. When we resume
+a paused route, we start a new generation and continue numbering after the
+last packet sent to Bob. Within that generation, we preserve gaps from
+missing source packets. We must check the generation when retransmitting
+too, so we don't send packets from a stream we've already replaced.
+
+### Repair a lost packet with RTX
+
+When Bob notices a gap like the missing packet 52, his browser sends an
+[RTCP NACK](https://www.rfc-editor.org/rfc/rfc4585) back to o-sfu.
+If we still have the packet in the worker's egress cache, we retransmit it
+over a dedicated RTX stream, so we don't need to ask Alice to send it again:
+
+```text
+Bob                                             o-sfu
+ │                                                │
+ │<─── primary RTP (seq 51) ──────────────────────┤
+ │                                                │
+ │                                 X──────────────┤  packet 52 lost in transit
+ │                                                │
+ │<─── primary RTP (seq 53) ──────────────────────┤  detect missing 52
+ │                                                │
+ ├──── RTCP NACK (request seq 52) ───────────────>│
+ │                                                │  lookup in RTX cache
+ │<─── RTX packet (OSN 52 + payload) ─────────────┤  retransmit
+ │                                                │
+ v                                                v
+ restore packet 52 into jitter buffer
+```
+
+We use separate SSRC and sequence numbers for RTX, so retransmissions don't
+skew congestion control or packet loss estimates on the primary stream.
+An
+[RFC 4588](https://www.rfc-editor.org/rfc/rfc4588) RTX packet wraps the
+original payload with a 2-byte prefix called the Original Sequence Number (OSN):
+
+```text
+┌─────────────────────────────────────────────────────────────────┐
+│ RTX RTP header: RTX SSRC, RTX payload type, separate seq number │
+├───────────────────────────────┬─────────────────────────────────┤
+│ OSN: original seq number (52) │ original packet payload ...     │
+└───────────────────────────────┴─────────────────────────────────┘
+```
+
+Bob reads the OSN, restores packet 52 and continues decoding.
+
+**Repairing a packet and refreshing a decoder are separate fixes.** If the
+packet has already expired from the cache or the decoder lacks the reference
+picture it needs, the SFU requests a keyframe instead. Read
+[recovery](https://odoo.github.io/o-sfu/o_sfu_transport/recovery/index.html) alongside
+[consumer egress](https://odoo.github.io/o-sfu/o_sfu_transport/consumer_egress/index.html)
+to follow those two paths.
+
+## Workers, scheduling and network backends
+
+HTTP, WebSocket and orchestration live on the main Tokio runtime. The
+RTC media workers run the packet loops.
+
+Each media worker has a dedicated OS thread and **is the only one to change
+its packet state**. Other tasks send it commands through a mailbox. This
+resembles the actor model.
+
+```text
+main Tokio runtime                    media worker (its own OS thread)
+HTTP, WebSocket, rooms               ┌─────────────────────────────┐
+        │                            │ mailbox commands            │
+        ├─────── command ──────────> │ network packets             │ <══ packets in
+        │                            │ relay packets               │
+        └<─── reply, observation ─── │ timers                      │ ══> packets out
+                                     └─────────────────────────────┘
+```
+
+Commands share each worker turn with network packets, relay packets and
+timeouts. Each turn does limited work, so a flood of packets can't
+stop the worker from noticing a command or timer. On the main runtime,
+writing `async` doesn't stop a long CPU loop from hogging an executor thread
+either.
+
+[worker/mod.rs](https://odoo.github.io/o-sfu/o_sfu_transport/worker/index.html),
+[lifecycle.rs](https://odoo.github.io/o-sfu/o_sfu_transport/worker/lifecycle/index.html),
+[input.rs](https://odoo.github.io/o-sfu/o_sfu_transport/worker/input/index.html)
+
+### Throughput and latency answer different questions
+
+Batching spreads one syscall's cost over several datagrams, at the price of
+latency while the batch fills. A queue absorbs a short burst. If input keeps
+exceeding what you can process, you get delay or loss. In a call, **hearing
+Alice a second late is often worse than losing a few packets**. When you
+propose an optimization, name the cost you're reducing and the workload you
+reduce it for
+([packet-path costs](coding_guidelines/r05-keep-media-hot-paths-cheap.md)).
+
+### Spread a room across workers
+
+`RoomWorkerPolicy` controls whether later joins can use additional workers.
+We use workers from the same process.
+
+For the first join, we search workers in a cycle from the room instance ID
+modulo the worker count, to distribute initial placements across workers.
+We stop at the first healthy worker, or if we can't find one, we use the
+shortest delay among workers still running.
+
+To check health, we schedule a heartbeat every 100 ms and compare the
+scheduled time with when we actually run it. We report the smaller of
+the last two delays to ignore isolated slow turns. If we miss a heartbeat
+or get a delay of at least 100 ms, we can't report a usable measurement:
+
+```text
+heartbeat            1      2      3      4      5
+reached late by      0 ms   30 ms  25 ms  3 ms   (missed)
+reported delay       0      0      25     3      none
+healthy (< 20 ms)    yes    yes    no     yes    no
+```
+
+Later joins go through a short list of preferences:
+
+```text
+Carol joins Alice's room
+        │
+        v
+an assigned worker under the threshold?   ── yes ──>  join the least-delayed one
+        │ no
+        v
+room under its router cap and an unused   ── yes ──>  new placement on that worker
+healthy worker?
+        │ no
+        v
+join the least-delayed running assigned worker
+```
+
+`ROOM_MAX_LOCAL_ROUTERS` defaults to 1, so we keep using the assigned
+worker even with delays, unless it stops. We can raise the limit to the
+worker count to allow more placements.
+
+Room state uses `Router` (from `o-sfu-router`) outside the workers,
+so placements map router IDs to media workers. Subscribing across
+placements takes a relay, as when Carol subscribes to Alice below:
+
+```text
+Router: one per room, kept in room state, no I/O
+┌────────────────────────────────────┬───────────────────────────────┐
+│ router 1 ─> worker 1               │ router 2 ─> worker 2          │
+│   Alice  home   camera producer    │   Carol  home                 │
+│                      ├──> Bob      │                               │
+│                      └──> Carol    │                               │
+│                           (shadow) │                               │
+│   Bob    home                      │                               │
+└────────────────────────────────────┴───────────────────────────────┘
+                  │                                         │
+                  │ worker 1's routes                       │ worker 2's routes
+                  v                                         v
+Alice ══> worker 1 packet loop ─── relay mailbox ───> worker 2 packet loop ══> Carol
+                  │
+                  ╘══> Bob
+```
+
+We create a home session to publish media within a placement. To subscribe
+to a producer in a different placement, we need a **shadow session** there.
+In this example, we add Carol's shadow and consumer under router 1, next to
+Alice's producer, which we translate into relay from worker 1 in
+`o-sfu-core`. When we remove Carol's home session, we remove the shadow too.
+
+[placement.rs](https://odoo.github.io/o-sfu/o_sfu_core/engine/room/placement/index.html),
+[routing.rs](https://odoo.github.io/o-sfu/o_sfu_core/options/routing/index.html),
+[delay.rs](../crates/transport/src/worker/delay.rs),
+[topology/mod.rs](https://odoo.github.io/o-sfu/o_sfu_router/model/topology/index.html)
+
+### UDP backends and TCP fallback
+
+| Backend or transport | Idea to understand |
+| --- | --- |
+| `tokio` UDP | Use the async runtime to wait for socket readiness |
+| Linux `tokio_batch` UDP | Send several datagrams together to reduce syscall overhead |
+| Linux `io_uring` UDP | Batching and shared buffers (WIP) |
+| Optional RTC TCP | Offer another media path when UDP connectivity is unavailable |
+
+The [deployment guide](deployment.md) covers backend selection. For a
+learner, compare what the kernel tells you and when.
+
+With **readiness-based I/O**, a worker waits until the socket reports that a
+read can probably make progress, then attempts the read. With
+**completion-based I/O**, it submits the operation and later recieves its
+result:
+
+```text
+readiness                             completion (io_uring)
+
+worker              kernel            worker                  kernel
+  ├── wait ───────────>│                ├── submit read(buf) ────>│
+  │<── readable ───────┤                │                         │  kernel is
+  ├── read(buf) ──────>│                │                         │  using buf
+  │<── data ───────────┘                │<── read completed ──────┘
+```
+
+That changes what a buffer means. Once a read is submitted, **we can't
+assume the kernel is done with its memory** just because our task feels like
+canceling or shutting down. Here again, the lifetime of the work matters as
+much as the lifetime of the Rust value standing for it.
+
+## A map of o-sfu-core
+
+In `o-sfu-core`, room code runs on the main Tokio runtime. It records
+what each receiver wants and decides what to forward. We use
+`MediaTransport` to communicate with RTC workers, which manage str0m
+sessions and forward the packets.
+
+```text
+                                                             
+        MediaSession               dirty rooms, snapshots <───────────┐
+     one per connection                       │                       │
+              │                               │                       │
+              v                               v                       │
+         transition                      policy turn                  │
+              │                               │                       │
+              ├────────> RoomState <──────────┤                       │
+              │          one RwLock           │                       │
+              v                               v                       │
+         RoomEffects                  gates, activity,                │
+              │                       bandwidth targets               │
+              │                               │                       │
+              └───────> MediaTransport <──────┘                       │
+                              │                                       │
+                              │ commands                              │ [[ main runtime ]] tokio tasks on thread pool
+- - - - - - - - - - - - - - - │ - one mailbox per worker - - - - - - -│- - -
+                              │                                       │ [[ media workers ]] 1 worker per thread
+         ┌────────────────────┼─────────────────────┐                 │
+         │                    v                     │                 │
+         │                 control                  │                 │
+         │                    │ writes gates        │                 │
+         │                    v                     │                 │
+         │             PacketLoopState              │                 │
+         │                    │ read per packet     │                 │
+         │                    v                     │                 │
+UDP/Relay ════════════> packet_loop ═══════════════════> UDP, relay   │
+ Input   │                    │                     │      Output     │
+         │                    v                     │                 │
+         │              observations ───────────────┼─────────────────┘
+         │                                          │
+         └──── RtcWorker, one OS thread each ───────┘
+```
+
+Paths below are relative to `crates/core/src/engine/`, with `rtc/` short for
+`media_transport/rtc/`. `sfu.rs` is at the crate root.
+
+| Purpose | Module | Runtime |
+| --- | --- | --- |
+| Connection operations | `sfu.rs`: `MediaSession` | Main runtime |
+| Which rooms exist, admission and placement | `room/manager/`, `room/placement.rs` | Main runtime |
+| Receiver preferences | `room/state/`, `room/media_graph/` (holds the `Router`) | Main runtime |
+| Updating room state | `room/transition/`, then `room/effects/` | Main runtime |
+| Choosing streams for receivers | `room/source_policy/` | Main runtime |
+| Communicating with workers | `media_transport/` | Main runtime |
+| Worker commands | `rtc/commands.rs` | Both |
+| SDP, media and route controls inside a worker | `rtc/control/` | Worker |
+| Running worker turns | `rtc/worker/loop_driver.rs` | Worker |
+| Demux, observe, plan and flush | `rtc/packet_loop/` | Worker |
+| Sessions, routes, gates and relays | `rtc/state/` | Worker |
+| Rewriting packets for a receiver, RTX | `rtc/consumer_egress/` | Worker |
+| Keyframe requests | `rtc/recovery/` | Worker |
+| VP8, H.264 and RID rules | `rtc/codec/` | Worker |
+| Sending datagrams | `rtc/egress/` | Worker |
+
+### Commands go down
+
+A transition updates `RoomState` under the lock and returns `RoomEffects`,
+which call `MediaTransport` once the lock is released
+([Separate decisions from effects](#separate-decisions-from-effects)).
+`MediaTransport` sends an `RtcWorkerCommand` to the worker running that
+session. When we need a response, for example when applying an SDP answer,
+we include a `oneshot` channel. Route controls are best effort: we may have
+already removed the target relay or session.
+
+**Commands are the only way in.** Nothing outside the worker thread ever
+touches `PacketLoopState`, so the packet path doesn't need a lock.
+
+### Packets stay below
+
+In `packet_loop`, we find the session for a datagram and let str0m
+decrypt it. We process RTP packets through three steps in
+`PacketForwarder`, before another packet can change route state:
+
+```text
+observe   resolve source and encoding, count bitrate, audio activity, keyframes
+plan      read RouteTable: local destinations, relay targets, gates
+flush     packet sinks ─> relay mailboxes ─> local sessions (consumer_egress)
+```
+
+`RouteTable` is where we use `PacketLayerGate` to choose which source
+encodings (RIDs) we may send to a destination. We check the union of
+destination gates first, then delivery for each destination on its own. Switching
+encodings waits for a keyframe, requested through `recovery`,
+via the producer's worker when the source lives on a different worker.
+
+**We write gates only in room policy. The packet loop uses them without changes.**
+
+### Observations go up
+
+We collect observations on workers without calling room code:
+
+- **Snapshots:** we record receiver bandwidth, transport health and media
+  quality in `RtcSnapshotState`, using a mutex outside the packet path.
+  Room code obtains these through `MediaTransport`, along with source
+  bitrates. We request active speakers from workers with a cold-path command.
+- **Wakeups:** when speaker ranking or estimated bandwidth changes, or we
+  have a new one-second bitrate sample, we mark the room dirty on
+  `SourcePolicySignal` so policy can reconsider which streams to forward.
+
+In `spawn_source_packet_policy_update_task`, we wait for those wakeups,
+read snapshots and plan under the room state read lock. It then sends
+commands updating gates, route activity and bandwidth targets. Policy
+deadlines get scheduled too, so the upgrade delay from
+[Keep the call steady](#keep-the-call-steady) can expire without another
+observation.
+
+```text
+                          [[ main runtime ]]
+
+  SourcePolicySignal   ───────── wakeup ─────────>  policy turn
+  coalesced per room   <─────── deadline ─────────  one per room at a time
+                                                    reads snapshots, plans
+          ^                                             │
+          │ marks room dirty                            │ gates, activity,
+          │                                             │ bandwidth targets
+- - - - - │ - - - - - - - - - - - - - - - - - - - - - - │ - - - - - - - - - - -
+          │                                             v
+     observations    <────────────────────────────  packet loop
+     bitrate: per media packet                      applies the gates
+     speech: per audio packet
+     bandwidth: per str0m estimate
+
+                          [[ media worker ]]
+```
+
+This implements the feedback loop from
+[Budgeting is a feedback-control problem](#budgeting-is-a-feedback-control-problem).
+**We must check room state before acting on observations** because snapshots
+can race packet processing or teardown.
+
+**We update only worker-local state per packet.** We need locks, wakeups
+and planning only for changes:
+
+- We count bitrate with a few atomic operations. Only the worker writes
+  that counter. We track speech in `RouteTable` without locking
+  per packet.
+- When we receive the first packet after registration or a full idle window,
+  complete a bitrate window or change speaker ranking, we mark the room dirty.
+  We deduplicate room IDs across a packet batch, locking `SourcePolicySignal`
+  at most once.
+- Bandwidth takes the snapshot mutex once per str0m estimate.
+- We wake the policy task only when adding to an empty set of pending
+  rooms. Repeated updates for a pending room need only a single turn.
+- We send commands only if selections change. Otherwise, we skip commands
+  and the room state write lock.
+
+### The special subsystems
+
+| Subsystem | Policy | Implementation |
+| --- | --- | --- |
+| Cross-worker relay | `RoomTopology`: we create a shadow consumer for subscriptions across placements | Through `MediaTransport`, we add a relay target on the producer worker using the subscriber worker's mailbox. We keep it inactive until enabling it through route control |
+| Keyframe recovery | Decoder gates in `RouteTable` | `rtc/recovery/`: we retry on the consumer worker and request keyframes from the publisher through the producer worker |
+| Packet sinks (like recording) | `RoomPacketSinkRegistry` | We call sinks synchronously on the origin worker before relaying. We don't filter by gates and sinks must not block |
+| Placement | `room/placement.rs` | See [Spread a room across workers](#spread-a-room-across-workers) |
+| Diagnostics | `room/read_model.rs` | We collect room data under the lock and transport snapshots after releasing it. These don't form an atomic snapshot |
+
+[core rustdoc](https://odoo.github.io/o-sfu/o_sfu_core/),
+[transport/lib.rs](https://odoo.github.io/o-sfu/o_sfu_transport/index.html),
+[route_table.rs](https://odoo.github.io/o-sfu/o_sfu_transport/state/route_table/index.html),
+[policy_invalidation.rs](https://odoo.github.io/o-sfu/o_sfu_transport/policy_invalidation/index.html)
+
+## Back in the browser client
+
+The server isn't the only place with these problems.
+[The browser client](#the-browser-client) needs the same checks.
+
+### Messages, requests and correlated answers
+
+When Bob's SDP answer comes in, we need to know which offer it belongs to.
+**Valid SDP isn't enough**: a response to an older offer must not complete
+the current negotiation.
+
+We tag signaling requests to match them with responses.
+`q` identifies the request and `r` refers to it:
+
+```text
+o-sfu ─> Bob   {"t": "offer", "q": "server-3", "p": {"sdp": "..."}}
+Bob ─> o-sfu   {"t": "offer", "r": "server-3", "p": {"sdp": "..."}}
+                              ───────────────
+                              answers request server-3
+```
+
+If the server is waiting for `server-3`, an answer with `"r": "server-2"` is
+rejected as unknown or stale. Events don't need an answer, so they contain
+neither field. [envelope.rs](../crates/protocol/src/signaling/envelope.rs)
+defines the format.
+
+The [request tracker](../crates/protocol/src/core/request_tracker.rs) tracks
+requests until they recieve a reply or time out.
+[Server media negotiation](../src/application/user_session/media.rs) uses
+that correlation when handling SDP offers and answers.
+
+### Ordered turns and reentrancy
+
+Suppose we start an operation on Bob's connection, then swap that
+connection out while awaiting a Promise. We end up with a result for a
+connection we're no longer using. JavaScript runs one callback at a time, but
+**other events can change state while we await a Promise**.
+
+[`TurnQueue`](../crates/client/src/internals/turn_queue.ts) runs turns
+in order. When an interrupted operation resumes, it can check whether
+it should continue:
+
+```text
+turn:      replaceTrack() on peer 1 ─── await ...................... resolves
+                                                                       │
+recovery:                 peer 1 replaced by peer 2                    │
+                                                                       v
+                                                   isCurrent()? no, drop the result
+```
+
+[`PeerSession`](../crates/client/src/internals/peer_session.ts) and
+[`LocalUploads`](../crates/client/src/internals/local_uploads.ts) also check
+which generation of the peer an operation belongs to, like Alice's
+connection identity on the server.
+
+Order matters within a turn too. The application can observe whether a
+public update comes before or after browser teardown. Running the commands
+as parallel Promises would change that, even if each command still ran once.
+
+### Join tracks with their meaning
+
+When Bob receives a media track, we know whether it contains audio or video,
+but we don't know who published it or whether it represents a microphone,
+camera or screen share. We allow multiple streams of each type, so to
+identify the track we need a binding snapshot from the server, which may
+arrive before or after the track.
+
+Both halves include a MID. The browser's `track` event gives us the MID of its
+transceiver, while a server binding maps that MID to a participant and a
+stream type and says whether the stream is active.
+[`RemoteMedia`](../crates/client/src/internals/remote_media.ts) keeps one
+slot per MID and gives Discuss a clone of the receiver track once both
+the track and its binding are in:
+
+```text
+MID "3" in Bob's browser
+
+   event                     receiver track   binding         Discuss gets
+1  binding: Alice, camera     -                Alice, camera   nothing yet
+2  track event               track R          Alice, camera   clone A of R
+3  binding: Carol, camera     track R          Carol, camera   clone C of R
+```
+
+We can receive steps 1 and 2 in either order. In step 3, we stop clone A and
+give Discuss clone C of the same receiver track for Carol. If the section
+stays active between consumers, we get no new `track` event, so we keep
+the receiver track. Stopping clone A also prevents Alice's old track
+from playing Carol's media.
+
+Snapshots contain all bindings, so we clear the binding and stop its clone
+for MIDs missing from a new snapshot, but keep the receiver track for reuse.
+We also apply Bob's preferences to `active`: if Bob disabled
+Alice's camera with `subscribe`, we report it as inactive even if the server
+binding says active.
+
+### Recovery replays state selectively
+
+After a brief connection loss, we keep Bob's intent to publish or subscribe.
+We **restore subscriptions but don't repeat broadcasts**, which would
+repeat application actions:
+
+| After reconnecting | The client replays |
+| --- | --- |
+| Authentication succeeds | Subscriptions and participant information |
+| Media is ready again | Active publications |
+| Never | Broadcasts |
+
+How the connection closed determines whether there is a reconnect at all:
+
+```text
+recoverable close                                ─> retry with increasing delays
+explicit disconnect                              ─> clear intent, no recovery
+auth failure, protocol failure, kick, room full  ─> stop, no endless retry loop
+```
+
+[Connection lifecycle](https://odoo.github.io/o-sfu/o_sfu_protocol/core/connection_lifecycle/index.html)
+and [sticky replay](../crates/protocol/src/core/sticky_replay.rs) implement
+these rules.
+
+**`connect()` can return before authentication and media negotiation finish.**
+The documented events tell you when the connection is usable.
+
+## Conclusion
+
+Back to the opening question, then: what happens when someone turns on their camera?
+Follow Alice one last time:
+
+1. Alice calls `sfu.publish("camera", track)` and the client and server
+   negotiate it with SDP
+   ([agree on media](#agree-on-media-and-connect-the-streams)).
+2. We reserve media before receiving the SDP answer, then we must either
+   commit that reservation or clean it up
+   ([obligations](#linear-types-and-lifecycle-obligations)).
+3. After the SDP answer confirms the media settings, we commit the
+   publication so other participants can see it
+   ([follow a participant into a room](#follow-a-participant-into-a-room)).
+4. Bob's pending request for the camera
+   ([Bob can want a route that can't exist yet](#bob-can-want-a-route-that-cant-exist-yet))
+   becomes a route. We apply forwarding policy before sending packets
+   ([separate decisions from effects](#separate-decisions-from-effects)).
+5. We send the large version to Bob and the small version to Carol
+   ([simulcast](#simulcast-one-camera-several-versions)), each starting at a
+   keyframe
+   ([a starting picture](#switching-video-needs-a-starting-picture)).
+6. Alice's packets go through str0m in her session, get forwarded, then go
+   through str0m again in Bob's and Carol's sessions with their own
+   numbering ([follow a media packet](#follow-a-media-packet)).
+
+If Alice reconnects midway, we give her new connection
+a distinct identity while the old connection's cleanup still has to finish. The
+client replays her publication once media is ready again.
+
+You've reached the end. Come back to the section on whatever system you're
+working on, it may read differently after you thinkered with it.
+
+Check the [coding guidelines](coding_guidelines.md) next.
