@@ -78,15 +78,15 @@ use super::{
             keyframe_tracker::KEYFRAME_REQUEST_RETRY_DELAY,
             media_registry::RegisteredMediaHandle,
             relay_registry::{ActiveRelayTarget, RelayPacketMailbox, RelayTargetId},
-            route_control::PacketLayerGate,
+            route_control::{AUDIO_LEVEL_PROMOTION_OBSERVATIONS, PacketLayerGate},
             slots::ConsumerStreamHandle,
             source_route::{DecoderDelivery, MediaRouteDestination},
         },
         test_support::{
-            DebugProbe, DebugProbeRequest, collect_ready_session_keys,
+            DebugProbe, DebugProbeRequest, collect_ready_session_keys, observe_speech,
             prepare_source_session_with_rid, remote_source_control, resolve_sample_packet,
             sample_already_relayed_audio_packet_at, sample_already_relayed_packet,
-            sample_forwarded_packet, sample_forwarded_packet_with_audio_activity,
+            sample_forwarded_packet, sample_forwarded_packet_with_audio_level,
             sample_forwarded_packet_with_rid, sample_local_forwarded_packet,
             sample_local_repaired_packet, sample_rtp_packet, serialize_stun_message,
             test_transport_session_key,
@@ -102,9 +102,9 @@ use super::{
     session_drain::{DirectStr0m, Str0mCalls},
 };
 use crate::{
-    Bitrate, CodecPreferences, MediaCodecFlags, ProducerActivity, RtcUdpIoBackend,
-    SourceActivityRevision, SourceActivityUpdate, SourcePolicySignal, TransportMediaId,
-    TransportSessionKey, TransportSourceKey, VideoBitrateLimits,
+    ActiveSpeakerActivityState, Bitrate, CodecPreferences, MediaCodecFlags, ProducerActivity,
+    RtcUdpIoBackend, SourceActivityRevision, SourceActivityUpdate, SourcePolicySignal,
+    TransportMediaId, TransportSessionKey, TransportSourceKey, VideoBitrateLimits,
     packet_sink_registry::{
         PacketSink as MediaPacketSink, PacketSinkKind, PacketSinkRouteCache, RegisteredPacketSink,
         RoomPacketSinkRegistry,
@@ -1983,6 +1983,13 @@ fn due_relay_observation_expires_in_same_pump() -> Result<(), &'static str> {
         let observed_at = Instant::now()
             .checked_sub(Duration::from_millis(300))
             .ok_or("test instant should support a short subtraction")?;
+        // stop one observation short of promotion, so the relay packet promotes
+        // the source inside the pump with a hold that has already expired
+        for _ in 1..AUDIO_LEVEL_PROMOTION_OBSERVATIONS {
+            state
+                .routes
+                .observe_audio_activity(source_id, Some(-32), observed_at);
+        }
         relay_tx
             .send(sample_already_relayed_audio_packet_at(
                 session.clone(),
@@ -2002,12 +2009,18 @@ fn due_relay_observation_expires_in_same_pump() -> Result<(), &'static str> {
             &mut inputs,
         );
 
-        assert!(
+        let checked_at = Instant::now();
+        assert!(state.routes.active_speaker_sources(checked_at).is_empty());
+        assert_eq!(
             state
                 .routes
-                .active_speaker_sources(Instant::now())
-                .is_empty()
+                .active_speaker_diagnostics(&[source_id], checked_at)
+                .iter()
+                .map(|diagnostic| diagnostic.state())
+                .collect::<Vec<_>>(),
+            [ActiveSpeakerActivityState::RecentlyExpired]
         );
+        assert!(state.routes.take_expired_speakers(checked_at).is_empty());
         assert_eq!(
             subscription.take_pending_updates(),
             BTreeSet::from([session.room_instance_id()])
@@ -2399,11 +2412,10 @@ fn silent_audio_packets_are_dropped_from_routed_fanout_after_transport_activity_
     harness
         .buffers
         .pending_packets
-        .push(sample_forwarded_packet_with_audio_activity(
+        .push(sample_forwarded_packet_with_audio_level(
             producer_session,
             "aud-up",
-            Some(false),
-            Some(-72),
+            -72,
             b"payload",
         ));
 
@@ -2447,15 +2459,17 @@ fn repeated_active_audio_packets_do_not_republish_source_policy_dirty_room() {
     let mut buffers = PacketLoopBuffers::new();
     let mut forwarder = PacketForwarder::default();
 
-    buffers
-        .pending_packets
-        .push(sample_forwarded_packet_with_audio_activity(
-            producer_session.clone(),
-            "aud-up",
-            Some(true),
-            Some(-30),
-            b"payload",
-        ));
+    // promote the source first so the later packet only refreshes it
+    for _ in 0..AUDIO_LEVEL_PROMOTION_OBSERVATIONS {
+        buffers
+            .pending_packets
+            .push(sample_forwarded_packet_with_audio_level(
+                producer_session.clone(),
+                "aud-up",
+                -30,
+                b"payload",
+            ));
+    }
     record_incoming_stats(
         &mut state,
         &source_policy_signal,
@@ -2471,11 +2485,10 @@ fn repeated_active_audio_packets_do_not_republish_source_policy_dirty_room() {
     buffers.clear();
     buffers
         .pending_packets
-        .push(sample_forwarded_packet_with_audio_activity(
+        .push(sample_forwarded_packet_with_audio_level(
             producer_session,
             "aud-up",
-            Some(true),
-            Some(-30),
+            -30,
             b"payload",
         ));
     record_incoming_stats(
@@ -2499,16 +2512,16 @@ fn active_audio_rank_change_publishes_source_policy_dirty_room() {
     let second_transport_media_id =
         register_producer_media(&mut state, &second_producer_session, "aud-second");
     let shared_observed_at = Instant::now();
-    assert!(state.routes.observe_audio_activity(
+    assert!(observe_speech(
+        &mut state.routes,
         first_transport_media_id,
-        Some(true),
-        Some(-30),
+        -30,
         shared_observed_at,
     ));
-    assert!(state.routes.observe_audio_activity(
+    assert!(observe_speech(
+        &mut state.routes,
         second_transport_media_id,
-        Some(true),
-        Some(-10),
+        -10,
         shared_observed_at,
     ));
     let metrics = RuntimeMetrics::default();
@@ -2520,11 +2533,10 @@ fn active_audio_rank_change_publishes_source_policy_dirty_room() {
 
     buffers
         .pending_packets
-        .push(sample_forwarded_packet_with_audio_activity(
+        .push(sample_forwarded_packet_with_audio_level(
             first_producer_session,
             "aud-first",
-            Some(true),
-            Some(-1),
+            -1,
             b"payload",
         ));
     record_incoming_stats(

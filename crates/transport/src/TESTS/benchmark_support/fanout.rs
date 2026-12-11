@@ -16,8 +16,8 @@ use super::super::{
         route_control::PacketLayerGate,
     },
     test_support::{
-        MediaWorkerScenario, sample_forwarded_packet,
-        sample_forwarded_packet_with_rid_and_audio_activity, test_transport_session_key,
+        MediaWorkerScenario, sample_forwarded_packet, sample_forwarded_packet_with_rid,
+        test_transport_session_key,
     },
 };
 use crate::{TransportSourceKey, packet_sink_registry::PacketSinkRouteCache};
@@ -159,12 +159,10 @@ impl RelayFanoutBenchFixture {
             state,
             packet_sinks: PacketSinkRouteCache::default(),
             metrics: RuntimeMetrics::default().register_worker(0),
-            pending_packets: vec![sample_forwarded_packet_with_rid_and_audio_activity(
+            pending_packets: vec![sample_forwarded_packet_with_rid(
                 producer_session,
                 "cam-up",
                 Some("hi"),
-                None,
-                None,
                 b"payload",
             )],
             forwards: Vec::with_capacity(receivers.len()),

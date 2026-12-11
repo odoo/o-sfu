@@ -594,10 +594,8 @@ pub enum ActiveSpeakerActivityState {
 /// Reason attached to one transport-owned active-speaker diagnostic state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveSpeakerActivityReason {
-    Vad,
     AudioLevel,
     AudioLevelWarmup,
-    VadFalse,
     LowNoise,
     BelowSpeechThreshold,
     MissingAudioMetadata,
@@ -865,10 +863,8 @@ impl From<ActiveSpeakerActivityState> for DiagnosticsActiveSpeakerState {
 impl From<ActiveSpeakerActivityReason> for DiagnosticsActiveSpeakerReason {
     fn from(value: ActiveSpeakerActivityReason) -> Self {
         match value {
-            ActiveSpeakerActivityReason::Vad => Self::Vad,
             ActiveSpeakerActivityReason::AudioLevel => Self::AudioLevel,
             ActiveSpeakerActivityReason::AudioLevelWarmup => Self::AudioLevelWarmup,
-            ActiveSpeakerActivityReason::VadFalse => Self::VadFalse,
             ActiveSpeakerActivityReason::LowNoise => Self::LowNoise,
             ActiveSpeakerActivityReason::BelowSpeechThreshold => Self::BelowSpeechThreshold,
             ActiveSpeakerActivityReason::MissingAudioMetadata => Self::MissingAudioMetadata,

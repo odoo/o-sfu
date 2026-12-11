@@ -239,7 +239,6 @@ pub(in super::super) fn record_incoming_packet<'a>(
     let decoder_refresh = facts.codec.decoder_refresh();
     let audio_policy_changed = state.routes.observe_audio_activity(
         transport_media_id,
-        facts.voice_activity,
         facts.audio_level,
         packet.received_at(),
     );

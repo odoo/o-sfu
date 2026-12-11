@@ -5,8 +5,11 @@ const FIREFOX = {
     browserName: "firefox",
     launchOptions: {
         // Firefox needs camera permission to gather loopback candidates
-        // for the synthetic canvas fixtures.
+        // for the synthetic canvas fixtures, and fake capture devices for
+        // synthetic audio, see publishSyntheticAudio.
         firefoxUserPrefs: {
+            "media.navigator.permission.disabled": true,
+            "media.navigator.streams.fake": true,
             "media.peerconnection.ice.loopback": true,
             "permissions.default.camera": 1
         }

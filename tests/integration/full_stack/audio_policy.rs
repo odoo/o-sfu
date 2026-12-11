@@ -1,6 +1,6 @@
 use super::support::{self as s, media as m, setup as st, spillover as sp};
 
-macro_rules! opus_vad_test {
+macro_rules! opus_audio_test {
     (
         $name:ident,
         $issuer:literal,
@@ -42,14 +42,16 @@ macro_rules! opus_vad_test {
                 )
                 .await;
             }
-            assert_opus_vad_flow(&mut peers, $level, $voice_activity, $state, $reason).await;
+            assert_opus_audio_flow(&mut peers, $level, $voice_activity, $state, $reason).await;
             peers.server.join().await
         }
     };
 }
 
-opus_vad_test!(
-    fake_rtc_opus_vad_true_drives_active_speaker_diagnostics,
+// The V bit never decides activity: libwebrtc sets it on every packet without
+// DTX, including muted tracks at -127 dBov. Only the audio level counts.
+opus_audio_test!(
+    fake_rtc_opus_speech_drives_active_speaker_diagnostics,
     "issuer-opus-active-speaker",
     88,
     89,
@@ -57,51 +59,50 @@ opus_vad_test!(
     -32,
     true,
     s::DiagnosticsActiveSpeakerState::Active,
-    s::DiagnosticsActiveSpeakerReason::Vad,
+    s::DiagnosticsActiveSpeakerReason::AudioLevel,
     false
 );
 
-opus_vad_test!(
-    fake_rtc_cross_worker_opus_vad_true_forwards_and_drives_active_speaker,
-    "issuer-cross-worker-opus-active-speaker",
+opus_audio_test!(
+    fake_rtc_cross_worker_opus_muted_level_blocks_relay_fanout,
+    "issuer-cross-worker-opus-muted-level",
     188,
     189,
     Some(st::cross_worker_test_config()),
-    -32,
+    -127,
     true,
-    s::DiagnosticsActiveSpeakerState::Active,
-    s::DiagnosticsActiveSpeakerReason::Vad,
+    s::DiagnosticsActiveSpeakerState::Blocked,
+    s::DiagnosticsActiveSpeakerReason::LowNoise,
     true
 );
 
-// A nonzero audio level must preserve the clear VAD bit on the wire.
-opus_vad_test!(
-    fake_rtc_opus_vad_false_blocks_audio_forwarding,
+opus_audio_test!(
+    fake_rtc_opus_vad_false_speech_forwards_audio,
     "issuer-opus-vad-false",
     86,
     87,
     None,
     -32,
     false,
-    s::DiagnosticsActiveSpeakerState::Blocked,
-    s::DiagnosticsActiveSpeakerReason::VadFalse,
+    s::DiagnosticsActiveSpeakerState::Active,
+    s::DiagnosticsActiveSpeakerReason::AudioLevel,
     false
 );
 
-opus_vad_test!(
-    fake_rtc_cross_worker_opus_vad_false_blocks_relay_fanout,
+opus_audio_test!(
+    fake_rtc_cross_worker_opus_vad_false_speech_forwards_relay_fanout,
     "issuer-cross-worker-opus-vad-false",
     186,
     187,
     Some(st::cross_worker_test_config()),
     -32,
     false,
-    s::DiagnosticsActiveSpeakerState::Blocked,
-    s::DiagnosticsActiveSpeakerReason::VadFalse,
+    s::DiagnosticsActiveSpeakerState::Active,
+    s::DiagnosticsActiveSpeakerReason::AudioLevel,
     true
 );
 
-async fn assert_opus_vad_flow(
+async fn assert_opus_audio_flow(
     peers: &mut st::ReadyRoomFakePeers,
     audio_level: i8,
     voice_activity: bool,
@@ -130,8 +131,17 @@ async fn assert_opus_vad_flow(
     .await;
 
     let mut clock = s::FakeClock::default();
-    if voice_activity {
+    if expected_state == s::DiagnosticsActiveSpeakerState::Active {
         m::assert_packet_forwarded(publisher, subscriber, &mut source, &mut clock).await;
+        // Promotion needs consecutive speech packets. The slow forwarding check
+        // above can leave the first one outside the promotion window.
+        assert!(
+            publisher
+                .rtc()
+                .send_rtp_packets(&mut source, &mut clock, 2)
+                .await
+                .is_some()
+        );
     } else {
         m::assert_packet_dropped(publisher, subscriber, &mut source, &mut clock).await;
     }

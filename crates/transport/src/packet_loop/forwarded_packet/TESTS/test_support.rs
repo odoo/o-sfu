@@ -49,8 +49,7 @@ pub fn sample_already_relayed_audio_packet_at(
     src_media: TransportMediaId,
     received_at: Instant,
 ) -> ForwardedPacket {
-    let mut packet =
-        sample_forwarded_packet_with_audio_activity(src_key, "aud-up", Some(true), Some(-32), b"");
+    let mut packet = sample_forwarded_packet_with_audio_level(src_key, "aud-up", -32, b"");
     resolve_sample_packet(&mut packet, &PacketLoopState::default(), src_media);
     packet.visits_origin_sinks = false;
     packet.received_at = received_at;
@@ -111,7 +110,7 @@ pub fn sample_local_repaired_packet(
     packet
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "internal-benchmarks"))]
 #[must_use]
 pub fn sample_forwarded_packet_with_rid(
     src_key: TransportSessionKey,
@@ -124,11 +123,10 @@ pub fn sample_forwarded_packet_with_rid(
 
 #[cfg(test)]
 #[must_use]
-pub fn sample_forwarded_packet_with_audio_activity(
+pub fn sample_forwarded_packet_with_audio_level(
     src_key: TransportSessionKey,
     mid: &str,
-    voice_activity: Option<bool>,
-    audio_level: Option<i8>,
+    audio_level: i8,
     payload: &[u8],
 ) -> ForwardedPacket {
     sample_forwarded_packet_with_extensions(
@@ -136,31 +134,7 @@ pub fn sample_forwarded_packet_with_audio_activity(
         mid,
         None,
         ExtensionValues {
-            audio_level,
-            voice_activity,
-            ..ExtensionValues::default()
-        },
-        payload,
-    )
-}
-
-#[cfg(feature = "internal-benchmarks")]
-#[must_use]
-pub fn sample_forwarded_packet_with_rid_and_audio_activity(
-    src_key: TransportSessionKey,
-    mid: &str,
-    rid: Option<&str>,
-    voice_activity: Option<bool>,
-    audio_level: Option<i8>,
-    payload: &[u8],
-) -> ForwardedPacket {
-    sample_forwarded_packet_with_extensions(
-        src_key,
-        mid,
-        rid,
-        ExtensionValues {
-            audio_level,
-            voice_activity,
+            audio_level: Some(audio_level),
             ..ExtensionValues::default()
         },
         payload,
@@ -189,7 +163,6 @@ pub struct BenchmarkPacketStaging {
     pub rtp_timestamp: u32,
     /// set on the last packet of a frame
     pub marker: bool,
-    pub voice_activity: Option<bool>,
     pub audio_level: Option<i8>,
 }
 
@@ -375,5 +348,7 @@ pub fn restage_packet_for_benchmark(
     packet.header.timestamp = staging.rtp_timestamp;
     packet.header.marker = staging.marker;
     packet.header.ext_vals.audio_level = staging.audio_level;
-    packet.header.ext_vals.voice_activity = staging.voice_activity;
+    // str0m writes the audio-level extension only beside V, which browsers set
+    // on every packet outside Opus DTX
+    packet.header.ext_vals.voice_activity = staging.audio_level.map(|_| true);
 }

@@ -374,7 +374,8 @@ impl MediaTransportTestApi<'_> {
             .await
     }
 
-    /// Injects one audio activity observation into every worker.
+    /// Injects speech at `audio_level_dbov` into every worker, enough to promote
+    /// the source.
     ///
     /// # Errors
     ///
@@ -389,12 +390,7 @@ impl MediaTransportTestApi<'_> {
         for worker in self.transport.workers.iter() {
             observed_worker = true;
             worker
-                .debug_observe_audio_activity(
-                    transport_media_id,
-                    Some(true),
-                    Some(audio_level_dbov),
-                    now,
-                )
+                .debug_observe_audio_activity(transport_media_id, audio_level_dbov, now)
                 .await?;
         }
         if observed_worker {

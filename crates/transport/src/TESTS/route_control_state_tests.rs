@@ -10,16 +10,20 @@ use super::super::{
             KeyframeRequestTracker,
         },
         relay_registry::{RelayPacketMailbox, RelayTargetId},
-        route_control::PacketLayerGate,
+        route_control::{AUDIO_LEVEL_PROMOTION_OBSERVATIONS, PacketLayerGate},
         route_table::{RidReadinessScratch, RouteTable},
         slots::{ConsumerStreamHandle, RouteDestinationHandle},
         source_route::{DecoderDelivery, MediaRouteDestination},
     },
-    test_support::test_transport_session_key,
+    test_support::{observe_speech, test_transport_session_key},
 };
 use crate::{
     ActiveSpeakerActivityReason, ActiveSpeakerActivityState, ActiveSpeakerSource, TransportMediaId,
 };
+
+const SPEECH_DBOV: i8 = -30;
+/// Level libwebrtc reports for a track disabled through `enabled = false`.
+const SILENCE_DBOV: i8 = -127;
 
 fn assert_active_speaker_ids(state: &RouteTable, now: Instant, expected: &[TransportMediaId]) {
     let ids = state
@@ -28,19 +32,6 @@ fn assert_active_speaker_ids(state: &RouteTable, now: Instant, expected: &[Trans
         .map(ActiveSpeakerSource::transport_media_id)
         .collect::<Vec<_>>();
     assert_eq!(ids.as_slice(), expected);
-}
-
-fn assert_single_active_speaker(
-    state: &RouteTable,
-    now: Instant,
-    src_media: TransportMediaId,
-    last_audio_level_dbov: Option<i8>,
-) {
-    let snapshot = state.active_speaker_sources(now);
-    assert_eq!(snapshot.len(), 1);
-    let source = &snapshot[0];
-    assert_eq!(source.transport_media_id(), src_media);
-    assert_eq!(source.last_audio_level_dbov(), last_audio_level_dbov);
 }
 
 fn assert_single_active_speaker_diagnostic(
@@ -533,8 +524,9 @@ fn route_control_transport_audio_policy_blocks_silent_sources() {
     let now = Instant::now();
 
     state.set_local_pkt_gate(src_media, Some(PacketLayerGate::Open));
-    state.observe_audio_activity(src_media, Some(false), None, now);
+    state.observe_audio_activity(src_media, Some(SILENCE_DBOV), now);
 
+    assert!(state.active_speaker_sources(now).is_empty());
     assert_eq!(
         state.effective_packet_gate(src_media),
         Some(PacketLayerGate::Block)
@@ -542,53 +534,38 @@ fn route_control_transport_audio_policy_blocks_silent_sources() {
 }
 
 #[test]
-fn route_control_vad_true_promotes_active_speaker_immediately() {
-    let mut state = RouteTable::default();
-    let src_media = TransportMediaId::new(28);
-    let now = Instant::now();
-
-    assert!(state.observe_audio_activity(src_media, Some(true), Some(-90), now));
-
-    assert_single_active_speaker(&state, now, src_media, Some(-90));
-    assert_single_active_speaker_diagnostic(
-        &state,
-        now,
-        src_media,
-        ActiveSpeakerActivityState::Active,
-        ActiveSpeakerActivityReason::Vad,
-    );
-}
-
-#[test]
-fn route_control_vad_true_refresh_extends_deadline_without_dirtying_room_policy() {
+fn route_control_speech_refresh_extends_deadline_without_dirtying_room_policy() {
     let mut state = RouteTable::default();
     let src_media = TransportMediaId::new(33);
     let now = Instant::now();
 
-    assert!(state.observe_audio_activity(src_media, Some(true), None, now));
+    assert!(observe_speech(&mut state, src_media, SPEECH_DBOV, now));
     let first_deadline = state.next_active_speaker_deadline(now).unwrap();
-    let refresh_at = now + Duration::from_millis(20);
 
-    assert!(!state.observe_audio_activity(src_media, Some(true), None, refresh_at));
-    assert_eq!(
-        state.next_active_speaker_deadline(refresh_at),
-        Some(first_deadline + Duration::from_millis(20))
-    );
-    assert_active_speaker_ids(&state, refresh_at, &[src_media]);
+    // 20 ms browser packets outlast the promotion window, and each one still
+    // refreshes the hold
+    for offset in (20..=160).step_by(20) {
+        let refresh_at = now + Duration::from_millis(offset);
+        assert!(!state.observe_audio_activity(src_media, Some(SPEECH_DBOV), refresh_at));
+        assert_eq!(
+            state.next_active_speaker_deadline(refresh_at),
+            Some(first_deadline + Duration::from_millis(offset))
+        );
+        assert_active_speaker_ids(&state, refresh_at, &[src_media]);
+    }
 }
 
 #[test]
-fn route_control_vad_false_inside_hold_window_does_not_dirty_room_policy() {
+fn route_control_silence_inside_hold_window_does_not_dirty_room_policy() {
     let mut state = RouteTable::default();
     let src_media = TransportMediaId::new(34);
     let now = Instant::now();
 
-    assert!(state.observe_audio_activity(src_media, Some(true), None, now));
+    assert!(observe_speech(&mut state, src_media, SPEECH_DBOV, now));
 
     assert!(!state.observe_audio_activity(
         src_media,
-        Some(false),
-        None,
+        Some(SILENCE_DBOV),
         now + Duration::from_millis(100)
     ));
     assert_eq!(
@@ -596,6 +573,25 @@ fn route_control_vad_false_inside_hold_window_does_not_dirty_room_policy() {
         Some(PacketLayerGate::Open)
     );
     assert_active_speaker_ids(&state, now + Duration::from_millis(100), &[src_media]);
+
+    // speech after the pause refreshes the hold without another warmup
+    let resumed_at = now + Duration::from_millis(200);
+    assert!(!state.observe_audio_activity(src_media, Some(SPEECH_DBOV), resumed_at));
+    assert_eq!(
+        state.next_active_speaker_deadline(resumed_at),
+        Some(resumed_at + Duration::from_millis(250))
+    );
+    assert_eq!(
+        state
+            .active_speaker_diagnostics(&[src_media], resumed_at)
+            .iter()
+            .map(|diagnostic| (diagnostic.state(), diagnostic.confidence_observations()))
+            .collect::<Vec<_>>(),
+        [(
+            ActiveSpeakerActivityState::Active,
+            AUDIO_LEVEL_PROMOTION_OBSERVATIONS
+        )]
+    );
 }
 
 #[test]
@@ -605,11 +601,16 @@ fn route_control_newer_speaker_order_change_dirties_room_policy() {
     let second_src_media = TransportMediaId::new(36);
     let now = Instant::now();
 
-    assert!(state.observe_audio_activity(first_src_media, Some(true), None, now));
-    assert!(state.observe_audio_activity(
+    assert!(observe_speech(
+        &mut state,
+        first_src_media,
+        SPEECH_DBOV,
+        now
+    ));
+    assert!(observe_speech(
+        &mut state,
         second_src_media,
-        Some(true),
-        None,
+        SPEECH_DBOV,
         now + Duration::from_millis(10)
     ));
     assert_active_speaker_ids(
@@ -620,8 +621,7 @@ fn route_control_newer_speaker_order_change_dirties_room_policy() {
 
     assert!(state.observe_audio_activity(
         first_src_media,
-        Some(true),
-        None,
+        Some(SPEECH_DBOV),
         now + Duration::from_millis(20)
     ));
     assert_active_speaker_ids(
@@ -638,18 +638,22 @@ fn route_control_top_speaker_refresh_keeps_room_policy_clean() {
     let second_src_media = TransportMediaId::new(136);
     let now = Instant::now();
 
-    assert!(state.observe_audio_activity(first_src_media, Some(true), None, now));
-    assert!(state.observe_audio_activity(
+    assert!(observe_speech(
+        &mut state,
+        first_src_media,
+        SPEECH_DBOV,
+        now
+    ));
+    assert!(observe_speech(
+        &mut state,
         second_src_media,
-        Some(true),
-        None,
+        SPEECH_DBOV,
         now + Duration::from_millis(10)
     ));
 
     assert!(!state.observe_audio_activity(
         second_src_media,
-        Some(true),
-        None,
+        Some(SPEECH_DBOV),
         now + Duration::from_millis(20)
     ));
     assert_active_speaker_ids(
@@ -666,12 +670,17 @@ fn route_control_expired_rank_dirties_refresh_after_all_sources_expire() {
     let second_src_media = TransportMediaId::new(138);
     let now = Instant::now();
 
-    state.observe_audio_activity(first_src_media, Some(true), None, now);
-    state.observe_audio_activity(second_src_media, Some(true), None, now);
+    observe_speech(&mut state, first_src_media, SPEECH_DBOV, now);
+    observe_speech(&mut state, second_src_media, SPEECH_DBOV, now);
 
     let refresh_at = now + Duration::from_millis(300);
 
-    assert!(state.observe_audio_activity(first_src_media, Some(true), None, refresh_at));
+    assert!(observe_speech(
+        &mut state,
+        first_src_media,
+        SPEECH_DBOV,
+        refresh_at
+    ));
     assert_active_speaker_ids(&state, refresh_at, &[first_src_media]);
 }
 
@@ -682,17 +691,22 @@ fn route_control_expiry_consumes_cached_rank_tail() {
     let second_src_media = TransportMediaId::new(140);
     let now = Instant::now();
 
-    state.observe_audio_activity(first_src_media, Some(true), None, now);
-    state.observe_audio_activity(
+    observe_speech(&mut state, first_src_media, SPEECH_DBOV, now);
+    observe_speech(
+        &mut state,
         second_src_media,
-        Some(true),
-        None,
+        SPEECH_DBOV,
         now + Duration::from_millis(100),
     );
 
     let refresh_at = now + Duration::from_millis(300);
 
-    assert!(!state.observe_audio_activity(second_src_media, Some(true), None, refresh_at));
+    assert!(!observe_speech(
+        &mut state,
+        second_src_media,
+        SPEECH_DBOV,
+        refresh_at
+    ));
     assert_eq!(
         state.next_active_speaker_deadline(refresh_at),
         Some(refresh_at + Duration::from_millis(250))
@@ -710,32 +724,10 @@ fn route_control_same_timestamp_audio_level_rank_change_dirties_room_policy() {
     let second_src_media = TransportMediaId::new(38);
     let now = Instant::now();
 
-    state.observe_audio_activity(first_src_media, Some(true), Some(-30), now);
-    state.observe_audio_activity(second_src_media, Some(true), Some(-10), now);
-    assert!(state.observe_audio_activity(first_src_media, Some(true), Some(-1), now));
-    assert!(!state.observe_audio_activity(first_src_media, Some(true), Some(-1), now));
-}
-
-#[test]
-fn route_control_vad_false_overrides_loud_audio_level() {
-    let mut state = RouteTable::default();
-    let src_media = TransportMediaId::new(29);
-    let now = Instant::now();
-
-    state.observe_audio_activity(src_media, Some(false), Some(-12), now);
-
-    assert!(state.active_speaker_sources(now).is_empty());
-    assert_eq!(
-        state.effective_packet_gate(src_media),
-        Some(PacketLayerGate::Block)
-    );
-    assert_single_active_speaker_diagnostic(
-        &state,
-        now,
-        src_media,
-        ActiveSpeakerActivityState::Blocked,
-        ActiveSpeakerActivityReason::VadFalse,
-    );
+    observe_speech(&mut state, first_src_media, -30, now);
+    observe_speech(&mut state, second_src_media, -10, now);
+    assert!(state.observe_audio_activity(first_src_media, Some(-1), now));
+    assert!(!state.observe_audio_activity(first_src_media, Some(-1), now));
 }
 
 #[test]
@@ -745,11 +737,10 @@ fn route_control_transport_audio_policy_holds_recent_speech_open() {
     let now = Instant::now();
 
     state.set_local_pkt_gate(src_media, Some(PacketLayerGate::Rid("hi".into())));
-    state.observe_audio_activity(src_media, Some(true), None, now);
+    observe_speech(&mut state, src_media, SPEECH_DBOV, now);
     state.observe_audio_activity(
         src_media,
-        Some(false),
-        None,
+        Some(SILENCE_DBOV),
         now + Duration::from_millis(100),
     );
 
@@ -766,11 +757,10 @@ fn route_control_transport_audio_policy_reblocks_after_the_hold_window() {
     let now = Instant::now();
 
     state.set_local_pkt_gate(src_media, Some(PacketLayerGate::Open));
-    state.observe_audio_activity(src_media, Some(true), None, now);
+    observe_speech(&mut state, src_media, SPEECH_DBOV, now);
     state.observe_audio_activity(
         src_media,
-        Some(false),
-        None,
+        Some(SILENCE_DBOV),
         now + Duration::from_millis(300),
     );
 
@@ -781,13 +771,13 @@ fn route_control_transport_audio_policy_reblocks_after_the_hold_window() {
 }
 
 #[test]
-fn route_control_transport_audio_policy_uses_repeated_audio_level_fallback() {
+fn route_control_transport_audio_policy_promotes_repeated_speech_level() {
     let mut state = RouteTable::default();
     let src_media = TransportMediaId::new(25);
     let now = Instant::now();
 
     state.set_local_pkt_gate(src_media, Some(PacketLayerGate::Open));
-    state.observe_audio_activity(src_media, None, Some(-24), now);
+    state.observe_audio_activity(src_media, Some(-24), now);
 
     assert!(state.active_speaker_sources(now).is_empty());
     assert_eq!(
@@ -795,10 +785,17 @@ fn route_control_transport_audio_policy_uses_repeated_audio_level_fallback() {
         Some(PacketLayerGate::Open)
     );
 
-    state.observe_audio_activity(src_media, None, Some(-24), now + Duration::from_millis(20));
+    state.observe_audio_activity(src_media, Some(-24), now + Duration::from_millis(20));
 
     let observed_at = now + Duration::from_millis(20);
-    assert_single_active_speaker(&state, observed_at, src_media, Some(-24));
+    assert_eq!(
+        state.active_speaker_sources(observed_at),
+        [ActiveSpeakerSource::with_audio_level(
+            src_media,
+            observed_at,
+            Some(-24),
+        )]
+    );
     assert_single_active_speaker_diagnostic(
         &state,
         observed_at,
@@ -815,12 +812,7 @@ fn route_control_transport_audio_policy_rejects_persistent_low_noise() {
     let now = Instant::now();
 
     for offset in [0, 20, 40] {
-        state.observe_audio_activity(
-            src_media,
-            None,
-            Some(-80),
-            now + Duration::from_millis(offset),
-        );
+        state.observe_audio_activity(src_media, Some(-80), now + Duration::from_millis(offset));
     }
 
     assert!(
@@ -847,7 +839,7 @@ fn route_control_active_speaker_expiry_is_observable() {
     let src_media = TransportMediaId::new(30);
     let now = Instant::now();
 
-    state.observe_audio_activity(src_media, Some(true), None, now);
+    observe_speech(&mut state, src_media, SPEECH_DBOV, now);
 
     let expired_at = now + Duration::from_millis(300);
     assert!(state.active_speaker_sources(expired_at).is_empty());
@@ -867,8 +859,8 @@ fn route_control_active_speaker_order_is_deterministic_for_equal_observations() 
     let second_src_media = TransportMediaId::new(32);
     let now = Instant::now();
 
-    state.observe_audio_activity(second_src_media, Some(true), None, now);
-    state.observe_audio_activity(first_src_media, Some(true), None, now);
+    observe_speech(&mut state, second_src_media, SPEECH_DBOV, now);
+    observe_speech(&mut state, first_src_media, SPEECH_DBOV, now);
 
     assert_active_speaker_ids(&state, now, &[first_src_media, second_src_media]);
 }
@@ -880,7 +872,7 @@ fn route_control_local_packet_gate_composes_with_transport_audio_policy() {
     let now = Instant::now();
 
     state.set_local_pkt_gate(src_media, Some(PacketLayerGate::Rid("hi".into())));
-    state.observe_audio_activity(src_media, Some(true), None, now);
+    observe_speech(&mut state, src_media, SPEECH_DBOV, now);
 
     assert_eq!(
         state.effective_packet_gate(src_media),
@@ -889,8 +881,7 @@ fn route_control_local_packet_gate_composes_with_transport_audio_policy() {
 
     state.observe_audio_activity(
         src_media,
-        Some(false),
-        None,
+        Some(SILENCE_DBOV),
         now + Duration::from_millis(300),
     );
 

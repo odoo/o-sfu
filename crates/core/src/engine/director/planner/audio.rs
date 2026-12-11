@@ -19,9 +19,9 @@ const AUDIO_PAUSE_REASONS: [PolicyPauseReason; 2] = [
 ///    with [`PolicyPauseReason::ReceiverDeafened`]. When undeafened, routes are not blindly
 ///    resumed; they are re-evaluated against the current active speaker quota.
 /// 2. **Low-Latency Voice Onset**: For a receiver that is not deafened, sources outside the
-///    room-wide active-source set remain unpaused by audio route policy. Worker-local VAD gating
-///    is separate and opens before destination planning on a VAD-true packet, so that packet does
-///    not wait for a policy turn.
+///    room-wide active-source set remain unpaused by audio route policy. The worker-local audio
+///    level gate is separate and opens before destination planning on the first packet at or
+///    above the speech threshold, so that packet does not wait for a policy turn.
 /// 3. **Active Speaker Admission**: When the room has more active speakers than
 ///    `max_active_audio_speakers`, screen-sharers are admitted first. Sources otherwise retain
 ///    room ranking by newest observation, audio level and source id. Sources beyond the limit are
@@ -40,7 +40,7 @@ const AUDIO_PAUSE_REASONS: [PolicyPauseReason; 2] = [
 ///                                         v
 ///                         +-------------------------------+
 ///                         |   Is Source in Room Active    | -- no  --> [ No Audio-Owned Pause ]
-///                         |   Set?                        |             (VAD gate is separate)
+///                         |   Set?                        |             (level gate is separate)
 ///                         +-------------------------------+
 ///                                         | yes
 ///                                         v
