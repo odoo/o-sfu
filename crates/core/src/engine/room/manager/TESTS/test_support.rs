@@ -12,7 +12,7 @@ use super::{
     RoomManager,
 };
 #[cfg(test)]
-use crate::engine::room::Room;
+use crate::engine::room::{Room, directory::RoomLifecycle};
 use crate::{RoomMediaLimits, RuntimeFeatureFlags, VideoAdaptationTuning};
 
 const DEFAULT_TEST_MAX_SESSIONS: usize = 100;
@@ -31,6 +31,14 @@ impl RoomManager {
         Fut: Future<Output = T>,
     {
         self.run_current_room_mutation(room_id, action, None).await
+    }
+
+    #[cfg(test)]
+    pub(in crate::engine::room) async fn room_lifecycle_for_test(
+        &self,
+        room_id: &str,
+    ) -> Option<RoomLifecycle> {
+        self.entry(room_id).await.map(|entry| entry.lifecycle)
     }
 
     #[must_use]
