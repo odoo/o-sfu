@@ -10,6 +10,17 @@ impl RoomLifecycle {
         };
     }
 
+    /// Holds the lifecycle mutex, so lease admission and release block until
+    /// the returned guard drops.
+    ///
+    /// The guard blocks its thread rather than yielding, so a lease waiting on
+    /// it parks a runtime worker.
+    #[cfg(test)]
+    #[must_use = "dropping the hold releases the parked lease work"]
+    pub(crate) fn hold_for_test(&self) -> impl Sized + '_ {
+        lock_unpoisoned(&self.state)
+    }
+
     #[must_use]
     pub(crate) fn active_mutations_for_test(&self) -> usize {
         lock_unpoisoned(&self.state).active_mutations

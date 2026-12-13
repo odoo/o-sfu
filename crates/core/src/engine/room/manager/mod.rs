@@ -581,9 +581,14 @@ impl RoomManager {
         let CurrentRoomMutation { room, lease } = mutation;
         // Read emptiness after this mutation. A later accepted mutation can
         // supply the final removal proof. Dropping the final lease supplies no
-        // proof and cancels the pending claim.
-        let empty = room.state.read().await.users.is_empty();
-        if lease.finish(on_empty, empty)
+        // proof and cancels the pending claim. The read guard spans the release
+        // so that no join commits between the read and the release, where a
+        // stale `true` would close an occupied room or arm its grace.
+        let claimed_removal = {
+            let state = room.state.read().await;
+            lease.finish(on_empty, state.users.is_empty())
+        };
+        if claimed_removal
             && self
                 .directory
                 .write()

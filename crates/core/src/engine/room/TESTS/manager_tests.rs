@@ -5,7 +5,8 @@ use std::{
     num::{NonZeroU64, NonZeroUsize},
     slice,
     sync::Arc,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
@@ -1269,6 +1270,114 @@ async fn a_rejoin_during_the_departure_grace_keeps_the_room() {
     assert!(
         manager.get_by_uuid(room.uuid()).await.is_some(),
         "a reaper pass after the rejoin must leave the occupied room alone"
+    );
+    assert_eq!(
+        manager.room_gauges().await,
+        RoomGaugeValues {
+            rooms: 1,
+            users: 1,
+            ..RoomGaugeValues::default()
+        }
+    );
+}
+
+// The departure blocks its worker on the held lifecycle mutex. A second worker
+// lets the join run alongside the departure's release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_join_racing_the_last_departure_release_keeps_the_room() {
+    let manager = Arc::new(RoomManager::for_test_with_reservation_ttl(
+        real_adapter(),
+        LONG_EXPIRATION,
+    ));
+    let room = serve_test_room(&manager, "issuer-departure-release-race").await;
+    let (sender, mut receiver) = test_sender();
+    let connection_id = manager
+        .join_user(
+            room.uuid(),
+            JoinUserRequest {
+                user_id: UserId::Integer(1),
+                label: None,
+                permissions: UserPermissions::default(),
+                sender,
+                mid_reuse: true,
+            },
+        )
+        .await
+        .expect("the departing user should join")
+        .connection_id;
+    let lifecycle = manager
+        .room_lifecycle_for_test(room.uuid())
+        .await
+        .expect("the served room should be current");
+
+    let held_state = room.test_api().hold_state().await;
+    let departure = {
+        let manager = Arc::clone(&manager);
+        let room_id = room.uuid().to_owned();
+        tokio::spawn(async move {
+            manager
+                .close_session(&room_id, &UserId::Integer(1), connection_id)
+                .await
+        })
+    };
+    manager
+        .wait_for_room_mutations_for_test(room.uuid(), 1)
+        .await;
+
+    // The departure parks in its lease release once it has read the room
+    // empty. No await may run until the hold drops.
+    let held_lifecycle = lifecycle.hold_for_test();
+    drop(held_state);
+    // The close follows the departure's policy turn, whose room state reads
+    // could pass the probes below. Only the emptiness read comes after it.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !iter::from_fn(|| receiver.try_recv().ok()).any(|outbound| {
+        matches!(
+            outbound,
+            UserOutbound::Close(UserCloseReason::RemovedByRuntime)
+        )
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "the departure should close its user"
+        );
+        thread::yield_now();
+    }
+    let departure_holds_empty_state = || {
+        // A separate statement drops the probe's read guard before `try_write`.
+        let empty = room
+            .state
+            .try_read()
+            .is_ok_and(|state| state.users.is_empty());
+        empty && room.state.try_write().is_err()
+    };
+    // An emptiness read that ends before the release is transient. Only a
+    // guard that spans the parked release survives consecutive probes.
+    let mut held_probes = 0;
+    while held_probes < 3 {
+        assert!(
+            Instant::now() < deadline,
+            "the departure should keep the room state it read empty until its release"
+        );
+        held_probes = if departure_holds_empty_state() {
+            held_probes + 1
+        } else {
+            0
+        };
+        thread::sleep(Duration::from_millis(1));
+    }
+    let join = {
+        let manager = Arc::clone(&manager);
+        let room = Arc::clone(&room);
+        tokio::spawn(async move { manager_join_user(&manager, &room, 2).await })
+    };
+    drop(held_lifecycle);
+
+    assert!(departure.await.expect("departure task should not panic"));
+    join.await.expect("join task should not panic");
+    assert!(
+        !manager.has_room_departure_grace_for_test(room.uuid()).await,
+        "the joined room must not keep a departure grace"
     );
     assert_eq!(
         manager.room_gauges().await,
