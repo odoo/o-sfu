@@ -397,6 +397,7 @@ fn build_media_transport(config: &Config, services: &RuntimeServices) -> AnyResu
             rtc_port_range: config.transport.rtc_port_range,
             rtc_udp_io_backend: config.transport.rtc_udp_io_backend,
             rtc_tcp_config: config.transport.rtc_tcp_config,
+            rtc_turn_config: config.transport.rtc_turn_config.clone(),
             codec_flags: config.codecs.flags,
             codec_preferences: config.codecs.preferences,
             media_quality_interval: config.telemetry.media_quality_interval,

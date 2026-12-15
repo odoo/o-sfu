@@ -4,7 +4,7 @@ use std::{
 };
 
 use ipnet::IpNet;
-use o_sfu_core::prelude::{Bitrate, RtcTcpConfig};
+use o_sfu_core::prelude::{Bitrate, RtcTcpConfig, RtcTurnConfig};
 use secrecy::SecretString;
 
 use super::{
@@ -66,7 +66,7 @@ pub struct UserConfig {
     pub departure_grace: Duration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct TransportConfig {
     pub announced_ip: IpAddr,
     pub max_bitrate_in: Bitrate,
@@ -74,6 +74,7 @@ pub struct TransportConfig {
     pub video_bitrate_limits: VideoBitrateLimits,
     pub rtc_port_range: RtcPortRange,
     pub rtc_tcp_config: Option<RtcTcpConfig>,
+    pub rtc_turn_config: Option<RtcTurnConfig>,
     pub rtc_udp_io_backend: RtcUdpIoBackend,
     pub rtc_media_worker_count: usize,
     pub room_worker_policy: RoomWorkerPolicy,

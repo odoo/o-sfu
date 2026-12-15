@@ -17,8 +17,9 @@ pub use crate::{
     options::{
         AudioCodecPreference, CodecPreferences, MediaCodecFlags, RoomMediaLimits,
         RoomMediaLimitsError, RoomWorkerPolicy, RtcPortRange, RtcPortRangeError, RtcTcpConfig,
-        RtcUdpIoBackend, RuntimeFeatureFlags, SessionBitrateLimits, VideoAdaptationTuning,
-        VideoAdaptationTuningError, VideoBitrateLimits, VideoCodecPreference,
+        RtcTurnConfig, RtcUdpIoBackend, RuntimeFeatureFlags, SessionBitrateLimits,
+        VideoAdaptationTuning, VideoAdaptationTuningError, VideoBitrateLimits,
+        VideoCodecPreference,
     },
     sfu::{
         MediaSession, NegotiationOffer, SessionError, SfuCore, SfuCoreError, UploadEncoding,

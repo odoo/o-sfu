@@ -48,28 +48,37 @@ fn assert_invalid_transport_cases(cases: &[InvalidTransportCase<'_>]) {
 }
 
 #[test]
-fn load_transport_config_accepts_public_ip_and_defaults() {
-    let config = load_transport_config(|key| match key {
+fn load_transport_config_accepts_public_ip_and_defaults() -> Result<()> {
+    let TransportConfig {
+        announced_ip,
+        max_bitrate_in,
+        max_bitrate_out,
+        video_bitrate_limits,
+        rtc_port_range,
+        rtc_tcp_config,
+        rtc_turn_config,
+        rtc_udp_io_backend,
+        rtc_media_worker_count,
+        room_worker_policy,
+        room_media_limits,
+        video_adaptation_tuning,
+    } = load_transport_config(|key| match key {
         "ANNOUNCED_IP" => Some("203.0.113.10".to_owned()),
         _ => None,
-    });
-    let worker_count = default_rtc_media_worker_count();
-    assert_eq!(
-        config.ok(),
-        Some(TransportConfig {
-            announced_ip: IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)),
-            max_bitrate_in: Bitrate::from_mbps(8),
-            max_bitrate_out: Bitrate::from_mbps(10),
-            video_bitrate_limits: VideoBitrateLimits::default(),
-            rtc_port_range: RtcPortRange::try_new(40_000, 49_999).expect("valid default range"),
-            rtc_udp_io_backend: RtcUdpIoBackend::Tokio,
-            rtc_media_worker_count: worker_count,
-            rtc_tcp_config: None,
-            room_worker_policy: RoomWorkerPolicy::strict_single_router(),
-            room_media_limits: RoomMediaLimits::default(),
-            video_adaptation_tuning: VideoAdaptationTuning::default(),
-        })
-    );
+    })?;
+    assert_eq!(announced_ip, IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)));
+    assert_eq!(max_bitrate_in, Bitrate::from_mbps(8));
+    assert_eq!(max_bitrate_out, Bitrate::from_mbps(10));
+    assert_eq!(video_bitrate_limits, VideoBitrateLimits::default());
+    assert_eq!(rtc_port_range, RtcPortRange::try_new(40_000, 49_999)?);
+    assert_eq!(rtc_tcp_config, None);
+    assert!(rtc_turn_config.is_none());
+    assert_eq!(rtc_udp_io_backend, RtcUdpIoBackend::Tokio);
+    assert_eq!(rtc_media_worker_count, default_rtc_media_worker_count());
+    assert_eq!(room_worker_policy, RoomWorkerPolicy::strict_single_router());
+    assert_eq!(room_media_limits, RoomMediaLimits::default());
+    assert_eq!(video_adaptation_tuning, VideoAdaptationTuning::default());
+    Ok(())
 }
 
 #[test]
@@ -518,7 +527,7 @@ fn load_transport_config_rejects_invalid_tcp_settings() {
         },
         InvalidTransportCase {
             overrides: &[("TCP_MAX_CONNECTIONS", "0")],
-            message: "TCP_MAX_CONNECTIONS requires TCP_BIND_ADDRESS",
+            message: "TCP_MAX_CONNECTIONS requires TCP_BIND_ADDRESS or TURN_BIND_ADDRESS",
         },
         InvalidTransportCase {
             overrides: &[

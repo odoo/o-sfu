@@ -84,6 +84,7 @@ impl RuntimeTestBuilder {
                     video_bitrate_limits: VideoBitrateLimits::default(),
                     rtc_media_worker_count: 1,
                     rtc_tcp_config: None,
+                    rtc_turn_config: None,
                     room_worker_policy: RoomWorkerPolicy::strict_single_router(),
                     room_media_limits: RoomMediaLimits::default(),
                     video_adaptation_tuning: VideoAdaptationTuning::default(),

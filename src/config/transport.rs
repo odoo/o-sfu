@@ -96,6 +96,9 @@ impl TransportConfig {
         let video_adaptation_tuning = video_adaptation_tuning_from_env(env)?;
         let room_worker_policy =
             RoomWorkerPolicy::new(room_max_local_routers, packet_loop_delay_threshold);
+        let tcp_bind_addr = bind_addr_from_env(env, "TCP_BIND_ADDRESS", rtc_udp_io_backend)?;
+        let turn_bind_addr = bind_addr_from_env(env, "TURN_BIND_ADDRESS", rtc_udp_io_backend)?;
+        let max_conn = max_connections_from_env(env, tcp_bind_addr, turn_bind_addr)?;
         Ok(Self {
             announced_ip,
             max_bitrate_in,
@@ -104,7 +107,8 @@ impl TransportConfig {
             rtc_port_range,
             rtc_udp_io_backend,
             rtc_media_worker_count,
-            rtc_tcp_config: rtc_tcp_config_from_env(env, announced_ip, rtc_udp_io_backend)?,
+            rtc_tcp_config: rtc_tcp_config_from_env(env, announced_ip, tcp_bind_addr, max_conn)?,
+            rtc_turn_config: None,
             room_worker_policy,
             room_media_limits,
             video_adaptation_tuning,
@@ -144,22 +148,22 @@ fn room_media_limits_from_env(env: &Env<'_>) -> Result<RoomMediaLimits> {
     )?)
 }
 
-fn requires_tcp_bind_addr<T>(
-    bind_addr: Option<SocketAddr>,
+fn requires_optional_config_var<T, U>(
+    option: Option<U>,
+    required_option_name: &'static str,
 ) -> impl Fn(&'static str, T) -> Result<T> {
     move |key, value| {
-        ensure!(bind_addr.is_some(), "{key} requires TCP_BIND_ADDRESS");
+        ensure!(option.is_some(), "{key} requires {required_option_name}");
         Ok(value)
     }
 }
 
-fn rtc_tcp_config_from_env(
+fn bind_addr_from_env(
     env: &Env<'_>,
-    announced_ip: IpAddr,
+    key: &'static str,
     io_backend: RtcUdpIoBackend,
-) -> Result<Option<RtcTcpConfig>> {
-    let rtc_tcp_bind_addr = env
-        .var::<SocketAddr>("TCP_BIND_ADDRESS")
+) -> Result<Option<SocketAddr>> {
+    env.var::<SocketAddr>(key)
         .check(|key, value| {
             ensure!(
                 io_backend != RtcUdpIoBackend::IoUring,
@@ -168,18 +172,20 @@ fn rtc_tcp_config_from_env(
             ensure!(value.port() > 0, "{key} must use a non-zero port");
             Ok(value)
         })
-        .optional()?;
-    let rtc_tcp_announced_addr = env
-        .var::<SocketAddr>("TCP_ANNOUNCED_ADDRESS")
-        .check(requires_tcp_bind_addr(rtc_tcp_bind_addr))
-        .check(|key, value| {
-            advertised_ip(key, value.ip())?;
-            Ok(value)
-        })
-        .optional()?;
-    let max_conn = env
+        .optional()
+}
+
+fn max_connections_from_env(
+    env: &Env<'_>,
+    tcp_bind_addr: Option<SocketAddr>,
+    turn_bind_addr: Option<SocketAddr>,
+) -> Result<usize> {
+    Ok(env
         .var::<usize>("TCP_MAX_CONNECTIONS")
-        .check(requires_tcp_bind_addr(rtc_tcp_bind_addr))
+        .check(requires_optional_config_var(
+            tcp_bind_addr.or(turn_bind_addr),
+            "TCP_BIND_ADDRESS or TURN_BIND_ADDRESS",
+        ))
         .check(|key, value| {
             ensure!(
                 (1..=Semaphore::MAX_PERMITS).contains(&value),
@@ -189,15 +195,27 @@ fn rtc_tcp_config_from_env(
             Ok(value)
         })
         .optional()?
-        .unwrap_or(1024);
-    Ok(rtc_tcp_bind_addr.map(|addr| {
-        let actual_announced_addr =
-            rtc_tcp_announced_addr.unwrap_or(SocketAddr::from((announced_ip, addr.port())));
-        RtcTcpConfig {
-            announced_addr: actual_announced_addr,
-            bind_addr: addr,
-            max_conn,
-        }
+        .unwrap_or(1024))
+}
+
+fn rtc_tcp_config_from_env(
+    env: &Env<'_>,
+    announced_ip: IpAddr,
+    bind_addr: Option<SocketAddr>,
+    max_conn: usize,
+) -> Result<Option<RtcTcpConfig>> {
+    let announced_addr = env
+        .var::<SocketAddr>("TCP_ANNOUNCED_ADDRESS")
+        .check(requires_optional_config_var(bind_addr, "TCP_BIND_ADDRESS"))
+        .check(|key, value| {
+            advertised_ip(key, value.ip())?;
+            Ok(value)
+        })
+        .optional()?;
+    Ok(bind_addr.map(|addr| RtcTcpConfig {
+        announced_addr: announced_addr.unwrap_or(SocketAddr::from((announced_ip, addr.port()))),
+        bind_addr: addr,
+        max_conn,
     }))
 }
 

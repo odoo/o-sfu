@@ -387,6 +387,7 @@ pub(crate) fn test_media_transport_config(
         rtc_port_range,
         rtc_udp_io_backend: RtcUdpIoBackend::Tokio,
         rtc_tcp_config: None,
+        rtc_turn_config: None,
         codec_flags: MediaCodecFlags::default(),
         codec_preferences: CodecPreferences::default(),
         media_quality_interval: None,

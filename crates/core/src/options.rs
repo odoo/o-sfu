@@ -7,7 +7,7 @@ pub use codecs::{AudioCodecPreference, CodecPreferences, MediaCodecFlags, VideoC
 pub use features::RuntimeFeatureFlags;
 pub use media::{
     RoomMediaLimits, RoomMediaLimitsError, RtcPortRange, RtcPortRangeError, RtcTcpConfig,
-    RtcUdpIoBackend, SessionBitrateLimits, VideoAdaptationTuning, VideoAdaptationTuningError,
-    VideoBitrateLimits,
+    RtcTurnConfig, RtcUdpIoBackend, SessionBitrateLimits, VideoAdaptationTuning,
+    VideoAdaptationTuningError, VideoBitrateLimits,
 };
 pub use routing::RoomWorkerPolicy;

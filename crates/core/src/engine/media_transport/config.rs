@@ -13,13 +13,14 @@ use crate::{
     CodecPreferences, MediaCodecFlags, RtcPortRange, RtcTcpConfig, RtcUdpIoBackend,
     SessionBitrateLimits, VideoBitrateLimits,
     engine::{metrics::RuntimeMetrics, packet_sink_registry::RoomPacketSinkRegistry},
+    options::RtcTurnConfig,
 };
 
 /// operator-facing RTC transport policy used to build each RTC worker
 ///
 /// values are immutable after construction with each worker receiving only its
 /// UDP sub-range while sharing bitrate, codec and announced IP policy
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct MediaTransportConfig {
     /// number of process-local RTC workers owned by this transport
     pub worker_count: usize,
@@ -38,6 +39,7 @@ pub struct MediaTransportConfig {
     /// the sub-range assigned to one media worker.
     pub rtc_port_range: RtcPortRange,
     pub rtc_tcp_config: Option<RtcTcpConfig>,
+    pub rtc_turn_config: Option<RtcTurnConfig>,
     /// UDP I/O implementation used by RTC packet-loop workers.
     pub rtc_udp_io_backend: RtcUdpIoBackend,
     /// Enabled codec set for offer generation and capability projection.

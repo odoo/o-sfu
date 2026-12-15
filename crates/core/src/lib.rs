@@ -67,6 +67,7 @@
 //!     rtc_port_range: RtcPortRange::try_new(40_000, 40_099)?,
 //!     rtc_udp_io_backend: RtcUdpIoBackend::Tokio,
 //!     rtc_tcp_config: None,
+//!     rtc_turn_config: None,
 //!     codec_flags: MediaCodecFlags::default(),
 //!     codec_preferences: CodecPreferences::default(),
 //!     media_quality_interval: None,

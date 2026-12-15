@@ -1,5 +1,7 @@
 use std::{fmt, net::SocketAddr, time::Duration};
 
+use secrecy::SecretString;
+
 use crate::Bitrate;
 
 /// RTC packet-loop UDP I/O backend.
@@ -72,17 +74,14 @@ pub struct RtcTcpConfig {
     pub max_conn: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct RtcTurnConfig {
     pub bind_addr: SocketAddr,
-    pub announced_host: SocketAddr,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RtcTurnConfig {
-    pub bind_addr: SocketAddr,
-    pub announced_url: Url,
     pub max_conn: usize,
+    /// Long term credential (RFC 8489 §9.2) that the client must send. The caller gives
+    /// the same values to the browser in its `iceServers`.
+    pub username: String,
+    pub password: SecretString,
 }
 
 /// Inclusive UDP port range assigned across RTC workers.
