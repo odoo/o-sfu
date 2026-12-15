@@ -113,8 +113,8 @@ use o_sfu_router::{
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 pub use options::{
     AudioCodecPreference, CodecPreferences, MediaCodecFlags, RtcPortRange, RtcPortRangeError,
-    RtcTcpConfig, RtcTcpDeadlines, RtcUdpIoBackend, SessionBitrateLimits, VideoBitrateLimits,
-    VideoCodecPreference,
+    RtcTcpConfig, RtcTcpDeadlines, RtcTurnConfig, RtcUdpIoBackend, SessionBitrateLimits,
+    VideoBitrateLimits, VideoCodecPreference,
 };
 pub use policy_invalidation::{SourcePolicySignal, SourcePolicyUpdateSubscription};
 pub(crate) use route_control::{

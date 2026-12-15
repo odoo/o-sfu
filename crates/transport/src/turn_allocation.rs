@@ -190,10 +190,7 @@ impl TurnAllocation {
     /// Returns the reply to the create permission request. Always true as long as the
     /// allocation has been accepted as the only peer talking to this client is the SFU
     /// itself.
-    fn handle_create_permission(
-        &self,
-        message: &StunMessage<'_>,
-    ) -> Result<TurnAction, TurnError> {
+    fn handle_create_permission(&self, message: &StunMessage<'_>) -> Result<TurnAction, TurnError> {
         let success = StunMessageBuilder::new()
             .create_permission()
             .success()

@@ -1,5 +1,7 @@
 use std::{fmt, net::SocketAddr, time::Duration};
 
+use secrecy::SecretString;
+
 use crate::Bitrate;
 
 /// RTC packet-loop UDP I/O backend.
@@ -88,6 +90,21 @@ impl Default for RtcTcpDeadlines {
             stall_peer: Duration::from_secs(35),
         }
     }
+}
+
+/// TURN listener shared by all workers, for clients that can only reach the SFU
+/// through TCP or TLS. The caller gives clients its URL and credential in
+/// their `iceServers`.
+#[derive(Debug, Clone)]
+pub struct RtcTurnConfig {
+    /// Listener bind address.
+    pub bind_addr: SocketAddr,
+    /// Maximum concurrent TURN connections. Listener closes excess connections
+    /// on accept.
+    pub max_conn: usize,
+    /// Long term credential (RFC 8489 section 9.2) clients must prove they know.
+    pub username: String,
+    pub password: SecretString,
 }
 
 /// Inclusive UDP port range assigned across RTC workers.

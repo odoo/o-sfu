@@ -26,6 +26,7 @@ o-sfu-model.workspace = true
 o-sfu-rfc.workspace = true
 o-sfu-router.workspace = true
 o-sfu-telemetry.workspace = true
+secrecy.workspace = true
 serde_json = { workspace = true, optional = true }
 str0m.workspace = true
 thiserror.workspace = true
