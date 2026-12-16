@@ -2,7 +2,7 @@
 
 # Hello?? Can you see my screen?
 
-It's going to be long, but it's a synthesis of everything that think is important to learn
+It's going to be long, but it's a synthesis of everything that we think is important to learn
 if you really want to dive deep into the SFU (if you exclude the boring stuff like testing
 and telemetry).
 
@@ -123,7 +123,7 @@ Alice: audio + camera ──> SFU
                            └──> Carol: Alice's camera at lower quality
 ```
 
-Alice can also upload several video qualities, so you can receive a
+Alice can also upload several video qualities (**simulcast**), so you can receive a
 version that fits your connection.
 
 You maybe have heard of an MCU (multipoint control unit), which decodes
@@ -134,8 +134,8 @@ This avoids the CPU cost of transcoding on the server.
 Inside the SFU, follow control and media separately:
 
 ```text
-Control: join the room, turn on a camera, choose what to recieve
-              ─> the server decides who should recieve what
+Control: join the room, turn on a camera, choose what to receive
+              ─> the server decides who should receive what
 
 Media:   participants send their audio and video
               ─> the server forwards the selected streams
