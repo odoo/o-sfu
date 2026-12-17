@@ -114,7 +114,7 @@ impl RtpProfile {
         self.router_capabilities.clone()
     }
 
-    pub(crate) fn codec_names(&self, kind: MediaKind) -> &[String] {
+    pub(super) fn codec_names(&self, kind: MediaKind) -> &[String] {
         if kind.is_video() {
             &self.video_names
         } else {

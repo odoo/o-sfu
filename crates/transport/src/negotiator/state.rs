@@ -43,12 +43,13 @@ use tracing::warn;
 use super::{
     super::commands::RtcSessionOffer,
     RtpProfile, media,
-    retransmission::RepairSummary,
+    retransmission::{self, RepairSummary},
     send_streams::{Placement, SendStreams, SyncGroup},
     simulcast, to_protocol_media_kind,
 };
 use crate::{
-    SessionUploadSlot, TransportAdapterError, TransportMediaId, TransportResult, VideoBitrateLimits,
+    Bitrate, SessionUploadSlot, SourceSyncPolicy, TransportAdapterError, TransportMediaId,
+    TransportResult, TransportSessionKey, VideoBitrateLimits,
 };
 
 #[cfg(test)]
@@ -58,7 +59,7 @@ mod tests;
 const INITIAL_NEGOTIATION_DIRECTION: Direction = Direction::RecvOnly;
 const INITIAL_NEGOTIATION_MEDIA_KINDS: [MediaKind; 2] = [MediaKind::Audio, MediaKind::Video];
 
-pub(crate) enum QueuedChange {
+enum QueuedChange {
     AddRecv {
         media: TransportMediaId,
         kind: MediaKind,
@@ -121,7 +122,7 @@ pub(super) struct TakenOffer {
 
 #[derive(Default)]
 pub(crate) struct SessionSdpNegotiationState {
-    pub(crate) queue: Vec<QueuedChange>,
+    queue: Vec<QueuedChange>,
     send_streams: SendStreams,
     /// Whether a removed consumer leaves its MID to a later one. The initial
     /// offer sets it, before the session has a consumer.
@@ -130,7 +131,7 @@ pub(crate) struct SessionSdpNegotiationState {
     bootstrap_mids: Vec<Mid>,
     initial_offer_applied: bool,
     pub(super) pending_recv_streams: BTreeMap<Mid, Vec<PendingRecvStream>>,
-    pub(crate) negotiated_producer_parameters: BTreeMap<Mid, RouterRtpParameters>,
+    pub(super) negotiated_producer_parameters: BTreeMap<Mid, RouterRtpParameters>,
 }
 
 impl SessionSdpNegotiationState {
@@ -170,22 +171,138 @@ impl SessionSdpNegotiationState {
         self.pending.as_ref().map(|pending| &pending.repair)
     }
 
-    pub(crate) fn initial_offer_applied(&self) -> bool {
-        self.initial_offer_applied
-    }
-
-    pub(crate) fn pending_recv_streams(&self, mid: Mid) -> Option<&[PendingRecvStream]> {
-        self.pending_recv_streams.get(&mid).map(Vec::as_slice)
-    }
-
     pub(super) fn upload_slots(&self) -> &[SessionUploadSlot] {
         self.pending
             .as_ref()
             .map_or(&[], |pending| pending.upload_slots.as_slice())
     }
 
+    /// Stages SDP changes for a newly registered producer media.
+    ///
+    /// Before the initial answer, this declares the receive media directly on
+    /// `rtc` and returns its MID. After the initial answer, the addition queues
+    /// for the next renegotiation offer and returns `None`.
+    pub(crate) fn stage_recv_media(
+        &mut self,
+        rtc: &mut Rtc,
+        media: TransportMediaId,
+        kind: MediaKind,
+        rtp_parameters: RouterRtpParameters,
+        max_bitrate_in: Bitrate,
+    ) -> Option<Mid> {
+        // A negotiated description must change through an offer. Before the
+        // first answer there is no remote description to keep in sync.
+        if self.initial_offer_applied {
+            self.queue.push(QueuedChange::AddRecv {
+                media,
+                kind,
+                rtp_parameters,
+            });
+            return None;
+        }
+        Some(media::declare_direct_recv_media(
+            rtc,
+            kind,
+            &rtp_parameters,
+            max_bitrate_in,
+        ))
+    }
+
+    /// Stages SDP changes for a newly registered consumer media.
+    ///
+    /// Before the initial answer, this declares the send media directly on
+    /// `rtc` and returns its MID. After the initial answer, the addition queues
+    /// for the next renegotiation offer and returns `None`.
+    pub(crate) fn stage_send_media(
+        &mut self,
+        rtc: &mut Rtc,
+        media: TransportMediaId,
+        kind: MediaKind,
+        source_session: &TransportSessionKey,
+        sync: SourceSyncPolicy,
+        consumer_rtp_parameters: &RouterRtpParameters,
+    ) -> Option<Mid> {
+        if self.initial_offer_applied {
+            self.queue.push(QueuedChange::AddSend {
+                media,
+                kind,
+                sync_group: SyncGroup::of(source_session, sync),
+            });
+            return None;
+        }
+        Some(media::declare_direct_send_media(
+            rtc,
+            kind,
+            consumer_rtp_parameters,
+        ))
+    }
+
+    /// Stages SDP removal and clears negotiated producer parameters for media.
+    ///
+    /// Cancels queued additions for unbound media and skips shared MIDs while
+    /// sibling handles remain. For an unshared MID, clears negotiated producer
+    /// parameters and queues removal after initial offer application or deletes
+    /// direct pre-answer media from `rtc`.
+    pub(crate) fn stage_media_removal(
+        &mut self,
+        rtc: &mut Rtc,
+        media: TransportMediaId,
+        mid: Option<Mid>,
+        mid_is_shared: bool,
+    ) {
+        match mid {
+            // Media no offer has bound only leaves the queue.
+            None => self.cancel_addition(media),
+            // Several handles may share one m-section. Disabling it while a sibling
+            // remains would invalidate that sibling's negotiated media.
+            Some(_) if mid_is_shared => {}
+            Some(mid) => {
+                self.negotiated_producer_parameters.remove(&mid);
+                if self.initial_offer_applied {
+                    self.queue.push(QueuedChange::Remove(mid));
+                } else {
+                    rtc.direct_api().remove_media(mid);
+                }
+            }
+        }
+    }
+
+    /// Reports whether negotiated producer `mid` allows NACK and RTX repair.
+    pub(crate) fn producer_repair_enabled(&self, mid: Mid) -> bool {
+        self.negotiated_producer_parameters
+            .get(&mid)
+            .is_some_and(retransmission::repair_enabled)
+    }
+
+    /// Returns unique negotiated or pending receive RIDs known for producer `mid`.
+    pub(crate) fn producer_rids(&self, mid: Mid) -> Vec<Rid> {
+        let mut rids = Vec::new();
+        for rid in self
+            .negotiated_producer_parameters
+            .get(&mid)
+            .into_iter()
+            .flat_map(|parameters| {
+                parameters
+                    .bindings()
+                    .filter_map(|binding| binding.rid().map(Rid::from))
+            })
+            .chain(
+                self.pending_recv_streams
+                    .get(&mid)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|stream| stream.rid),
+            )
+        {
+            if !rids.contains(&rid) {
+                rids.push(rid);
+            }
+        }
+        rids
+    }
+
     /// Drops the addition of `media` unless an offer already bound it.
-    pub(crate) fn cancel_addition(&mut self, media: TransportMediaId) {
+    fn cancel_addition(&mut self, media: TransportMediaId) {
         self.queue.retain(|change| match change {
             QueuedChange::AddRecv { media: queued, .. }
             | QueuedChange::AddSend { media: queued, .. } => *queued != media,
@@ -376,10 +493,10 @@ impl SessionSdpNegotiationState {
 
 /// Receive identity to restore if answer application recreates str0m bindings.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingRecvStream {
-    pub(crate) ssrc: Ssrc,
-    pub(crate) repair_ssrc: Option<Ssrc>,
-    pub(crate) rid: Option<Rid>,
+pub(super) struct PendingRecvStream {
+    pub(super) ssrc: Ssrc,
+    pub(super) repair_ssrc: Option<Ssrc>,
+    pub(super) rid: Option<Rid>,
 }
 
 fn ensure_initial_negotiation_media(

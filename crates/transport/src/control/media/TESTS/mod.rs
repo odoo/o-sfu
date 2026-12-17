@@ -430,8 +430,7 @@ fn producer_removal_preserves_shared_mid_repair_identity() {
     }
     session_state
         .sdp_negotiation
-        .negotiated_producer_parameters
-        .insert(source_mid, parameters);
+        .seed_negotiated_producer_parameters(source_mid, parameters);
 
     assert!(
         worker_remove_media(&mut state, &Arc::default(), &source_session, source_media,).is_ok()
@@ -451,8 +450,7 @@ fn producer_removal_preserves_shared_mid_repair_identity() {
     assert!(
         session_state
             .sdp_negotiation
-            .negotiated_producer_parameters
-            .contains_key(&source_mid)
+            .has_negotiated_producer_parameters(source_mid)
     );
     assert_eq!(
         state.src_media_for_mid(&source_session, source_mid),
@@ -461,6 +459,18 @@ fn producer_removal_preserves_shared_mid_repair_identity() {
     assert_eq!(
         state.src_media_for_ssrc(&source_session, sibling_primary_ssrc),
         Some(sibling_media)
+    );
+
+    assert!(
+        worker_remove_media(&mut state, &Arc::default(), &source_session, sibling_media).is_ok()
+    );
+    let Some(session_state) = state.users.get(&source_session) else {
+        panic!("source session should remain after removing final sibling");
+    };
+    assert!(
+        !session_state
+            .sdp_negotiation
+            .has_negotiated_producer_parameters(source_mid)
     );
 }
 
@@ -945,8 +955,7 @@ fn open_consumer_keyframe_request_refreshes_simulcast_video_source() {
     };
     source_session_state
         .sdp_negotiation
-        .negotiated_producer_parameters
-        .insert(
+        .seed_negotiated_producer_parameters(
             source_mid,
             RouterRtpParameters::new(
                 vec![],
@@ -1901,18 +1910,15 @@ fn add_open_gate_rid_stream(route: &mut LocalVideoRoute, ssrc: u32) {
     let Some(session) = route.state.users.get_mut(&route.source_session) else {
         panic!("source session should exist after route setup");
     };
-    session
-        .sdp_negotiation
-        .negotiated_producer_parameters
-        .insert(
-            source_mid,
-            RouterRtpParameters::new(
-                vec![],
-                vec![],
-                vec![StreamBinding::new().with_ssrc(ssrc).with_rid("lo")],
-            )
-            .with_mid(source_mid.to_string()),
-        );
+    session.sdp_negotiation.seed_negotiated_producer_parameters(
+        source_mid,
+        RouterRtpParameters::new(
+            vec![],
+            vec![],
+            vec![StreamBinding::new().with_ssrc(ssrc).with_rid("lo")],
+        )
+        .with_mid(source_mid.to_string()),
+    );
     assert!(
         route
             .state

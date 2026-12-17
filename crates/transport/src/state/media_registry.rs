@@ -478,8 +478,9 @@ impl PacketLoopState {
         }
     }
 
-    /// Gives queued media the MID its offer created. A consumer also gets the
-    /// stream that rewrites onto that MID.
+    /// Assigns the MID created by direct declaration or offer to media.
+    ///
+    /// For consumer handles, also creates the transmit stream for that MID.
     pub(in super::super) fn bind_mid(&mut self, transport_media_id: TransportMediaId, mid: Mid) {
         let Some(registered) = self.mid_registry.get_mut(&transport_media_id) else {
             return;
@@ -1067,11 +1068,7 @@ impl PacketLoopState {
         let Some(session_state) = self.users.get_mut(session_key) else {
             return;
         };
-        let repair_enabled = session_state
-            .sdp_negotiation
-            .negotiated_producer_parameters
-            .get(&mid)
-            .is_some_and(negotiator::repair_enabled);
+        let repair_enabled = session_state.sdp_negotiation.producer_repair_enabled(mid);
         let mut api = session_state.rtc.direct_api();
         // Primary and repair bindings share one receive stream per negotiated RID.
         for encoding in &registered.producer_encodings {

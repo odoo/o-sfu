@@ -5,7 +5,7 @@
 //! into router-native RTP parameters and rebinds producer encodings to those
 //! negotiated bindings.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use o_sfu_router::{
     MediaKind as RouterMediaKind,
@@ -83,15 +83,16 @@ pub(super) fn refresh_negotiated_producer_parameters(
     max_bitrate_in: Bitrate,
 ) -> Result<Vec<(Mid, RouterRtpParameters)>, TransportAdapterError> {
     let mut refreshed_parameters = Vec::with_capacity(producer_mids.len());
-    let producer_mid_set = producer_mids.iter().copied().collect::<BTreeSet<_>>();
     {
         let Some(session_state) = state.users.get_mut(session_key) else {
             return Ok(refreshed_parameters);
         };
-        session_state
-            .sdp_negotiation
-            .negotiated_producer_parameters
-            .retain(|mid, _parameters| !producer_mid_set.contains(mid));
+        for mid in producer_mids {
+            session_state
+                .sdp_negotiation
+                .negotiated_producer_parameters
+                .remove(mid);
+        }
         for media_line in answer_projection {
             // Only answer directions where the remote sends can establish a producer.
             // https://www.rfc-editor.org/rfc/rfc3264.html#section-6.1

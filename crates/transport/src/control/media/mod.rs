@@ -1,10 +1,10 @@
 //! Media declaration and controls for producer and consumer routes.
 //!
-//! [`lifecycle`] combines str0m media changes with complete registration or
-//! removal in
+//! [`lifecycle`] pairs [`negotiator`](super::super::negotiator) SDP staging
+//! with media and route registration or removal in
 //! [`PacketLoopState`](crate::state::PacketLoopState).
-//! Media changes queue for the next renegotiation offer.
-//! [`negotiator`](super::super::negotiator) builds that offer and applies answers.
+//! [`negotiator`](super::super::negotiator) owns offer creation and answer
+//! application.
 //!
 //! [`responses`] handles media batches and relay commands.
 //! Receiver bandwidth targets use [`super::bwe`]. Keyframe feedback uses shared

@@ -1,7 +1,6 @@
 //! Consumer routes coupled to session media identity and receiver repair state.
 
 use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
-use str0m::media::Mid;
 use tracing::debug;
 
 use super::{
@@ -16,33 +15,18 @@ use crate::{
     TransportSessionKey, TransportSourceKey, codec, negotiator,
 };
 
-/// Consumer stream and negotiated RTP identity committed as one local route.
-#[derive(Clone, Copy)]
-pub struct ConsumerRouteRegistration<'a> {
-    pub consumer_key: &'a TransportSessionKey,
-    /// The default handle while `consumer_mid` is `None`.
-    pub consumer_stream: ConsumerStreamHandle,
-    /// `None` for media queued for the next offer, which binds both.
-    pub consumer_mid: Option<Mid>,
-    pub src_media: TransportMediaId,
-    pub consumer_rtp: &'a RouterRtpParameters,
-    pub active: bool,
-}
-
 impl PacketLoopState {
-    /// Registers a consumer identity, destination stream and its MID route index together.
+    /// Registers a consumer identity and its source route destination together.
+    ///
+    /// MID and stream handles stay unbound until [`Self::bind_mid`] attaches
+    /// the section created by direct declaration or an offer.
     pub fn register_consumer_route(
         &mut self,
-        registration: ConsumerRouteRegistration<'_>,
+        consumer_key: &TransportSessionKey,
+        src_media: TransportMediaId,
+        consumer_rtp: &RouterRtpParameters,
+        active: bool,
     ) -> TransportMediaId {
-        let ConsumerRouteRegistration {
-            consumer_key,
-            consumer_stream,
-            consumer_mid,
-            src_media,
-            consumer_rtp,
-            active,
-        } = registration;
         let dest_payload_type = negotiator::primary_payload_type(consumer_rtp);
         let repair_enabled = negotiator::repair_enabled(consumer_rtp);
         let requires_decoder_refresh =
@@ -59,8 +43,8 @@ impl PacketLoopState {
         self.register_consumer_destination(src_media, |consumer_media| MediaRouteDestination {
             dest_session: consumer_key.clone(),
             dest_transport_media_id: consumer_media,
-            dest_stream: consumer_stream,
-            dest_mid: consumer_mid,
+            dest_stream: ConsumerStreamHandle::default(),
+            dest_mid: None,
             dest_payload_type,
             repair_enabled,
             active,

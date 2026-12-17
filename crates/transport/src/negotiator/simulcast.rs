@@ -110,10 +110,7 @@ pub(super) fn bootstrap_upload_encodings(
         .map_or_else(Vec::new, |profile| profile.upload_encodings(None))
 }
 
-pub(super) fn publish_recv_simulcast(
-    media_kind: MediaKind,
-    parameters: &MediaStream,
-) -> Option<Simulcast> {
+fn publish_recv_simulcast(media_kind: MediaKind, parameters: &MediaStream) -> Option<Simulcast> {
     SimulcastProfile::publish(media_kind, parameters, VideoBitrateLimits::default())
         .and_then(|profile| profile.recv_simulcast(Some(parameters)))
 }

@@ -153,7 +153,7 @@ pub fn handle_worker_command(
                 context.config.bitrate_limits.max_bitrate_in(),
                 &session_key,
                 media_kind,
-                &rtp_parameters,
+                rtp_parameters,
             ),
         ),
         RtcWorkerCommand::AddSendMedia {

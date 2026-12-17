@@ -88,7 +88,7 @@ use crate::TransportAdapterError;
 pub(crate) struct RepairSummary(Vec<Vec<(u8, u8)>>);
 
 impl RepairSummary {
-    pub(crate) fn from_offer(offer: &SdpOffer) -> Self {
+    pub(super) fn from_offer(offer: &SdpOffer) -> Self {
         Self(
             offer
                 .media_lines
@@ -106,7 +106,7 @@ impl RepairSummary {
         )
     }
 
-    pub(crate) fn accepts(&self, answer: &Self) -> bool {
+    pub(super) fn accepts(&self, answer: &Self) -> bool {
         // An answer can only retain repair mappings from the offer. The primary and RTX
         // payload types form one mapping.
         // https://www.rfc-editor.org/rfc/rfc3264.html#section-6.1

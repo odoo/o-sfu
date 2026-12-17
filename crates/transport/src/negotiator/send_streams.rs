@@ -33,7 +33,7 @@ use crate::{
 
 /// Publisher connection whose microphone and camera a receiver plays in sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SyncGroup {
+pub(super) struct SyncGroup {
     room_instance: RoomInstanceId,
     connection: ConnectionId,
 }
@@ -41,7 +41,7 @@ pub(crate) struct SyncGroup {
 impl SyncGroup {
     /// Returns the group of a consumer of `source`. `None` syncs it with no
     /// other consumer.
-    pub(crate) const fn of(source: &TransportSessionKey, sync: SourceSyncPolicy) -> Option<Self> {
+    pub(super) const fn of(source: &TransportSessionKey, sync: SourceSyncPolicy) -> Option<Self> {
         // Browsers synchronize only one audio/video pair per SDP stream. Sources
         // outside that pair need a stream of their own so they cannot displace
         // its video.

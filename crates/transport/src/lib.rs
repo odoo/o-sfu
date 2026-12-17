@@ -27,11 +27,13 @@
 //! # RTC workers
 //!
 //! Each `RtcWorker` drives its sessions through one shared UDP socket and
-//! bounded mailboxes. `control` and `packet_loop` share `recovery`:
+//! bounded mailboxes. `control` dispatches SDP offer and answer commands to
+//! `negotiator` and calls it for media SDP staging. `control` and
+//! `packet_loop` share `recovery`:
 //!
 //! ```text
 //! worker
-//!   +-- commands ------> control ------+
+//!   +-- commands ------> control ------+--> negotiator (SDP offers, answers, codecs)
 //!   |                                  +--> recovery
 //!   `-- media packets -> packet_loop --+
 //!                            |
@@ -43,13 +45,15 @@
 //! dependent indexes and stream retirement together. `state::RtcSnapshotState`
 //! exposes observations without granting access to that mutable state.
 //!
-//! `worker::loop_driver` governs turn ordering. `consumer_egress` provides
-//! receiver RTP writes. `egress` dispatches encoded transmits to network adapters
-//! after the worker releases mutable RTC state. Packet processing and recovery
-//! do not call command handlers.
+//! `negotiator` owns each session's SDP offers, answers, media staging and
+//! codec capabilities. `codec` keeps RTP packet inspection, descriptor
+//! projection and rewrite. `worker::loop_driver` governs turn ordering.
+//! `consumer_egress` provides receiver RTP writes. `egress` dispatches encoded
+//! transmits to network adapters after the worker releases mutable RTC state.
+//! Packet processing and recovery do not call command handlers.
 //!
-//! `commands` defines shared mailbox contracts, `codec` provides codec rules
-//! and `bootstrap` initializes sockets and sessions.
+//! `commands` defines shared mailbox contracts and `bootstrap` initializes
+//! sockets and sessions.
 
 #![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
 

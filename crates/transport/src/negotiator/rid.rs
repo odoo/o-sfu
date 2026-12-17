@@ -65,7 +65,7 @@ impl ParsedAnswerRids {
     ///
     /// Returns [`SimulcastAnswerError`] when the answer section is malformed
     /// or accepts a RID that `offered_encodings` lacks.
-    pub(crate) fn negotiate(
+    pub(super) fn negotiate(
         &self,
         mid: Mid,
         offered_encodings: &[SessionUploadEncoding],

@@ -40,20 +40,10 @@ impl PacketLoopState {
         };
         match handle {
             RegisteredMediaHandle::Producer {
-                session_key: owner,
-                mid,
+                session_key: owner, ..
             } => {
                 if let Ok(mut bitrate) = bitrate_registry.lock() {
                     bitrate.remove_incoming_media(&owner, transport_media_id);
-                }
-                if !keep_mid
-                    && let Some(mid) = mid
-                    && let Some(session_state) = self.users.get_mut(&owner)
-                {
-                    session_state
-                        .sdp_negotiation
-                        .negotiated_producer_parameters
-                        .remove(&mid);
                 }
                 self.remove_source_route(transport_media_id);
             }

@@ -8,7 +8,7 @@ use str0m::media::MediaKind;
 #[cfg(feature = "internal-benchmarks")]
 pub(crate) use self::turn::BenchmarkTurnInput;
 #[cfg(test)]
-use super::super::{commands::ParsedSessionAnswer, negotiator::QueuedChange};
+use super::super::commands::ParsedSessionAnswer;
 use super::{
     super::commands::{RtcSessionOffer, RtcWorkerCommand},
     RtcWorker,
@@ -121,15 +121,7 @@ impl RtcWorker {
                     .users
                     .get(&queued_session)
                     .map_or_else(Vec::new, |session| {
-                        session
-                            .sdp_negotiation
-                            .queue
-                            .iter()
-                            .filter_map(|change| match change {
-                                QueuedChange::AddSend { media, .. } => Some(*media),
-                                QueuedChange::AddRecv { .. } | QueuedChange::Remove(_) => None,
-                            })
-                            .collect()
+                        session.sdp_negotiation.queued_consumers()
                     })
             })
             .await
