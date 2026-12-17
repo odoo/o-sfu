@@ -110,6 +110,7 @@ use super::super::{
     bootstrap, codec,
     commands::{RelayTarget, RtcWorkerCommand, WorkerMediaControlBatch},
     control::media::apply_media_control_batch,
+    negotiator,
     packet_loop::{
         event_observation::{RtcEventContext, observe_rtc_event},
         forwarded_packet::ForwardedPacket,
@@ -1562,7 +1563,9 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             MediaKind::Video => Some(vp8_parameters()),
             MediaKind::Audio => None,
         };
-        let dest_payload_type = consumer_rtp.as_ref().and_then(codec::primary_payload_type);
+        let dest_payload_type = consumer_rtp
+            .as_ref()
+            .and_then(negotiator::primary_payload_type);
         let requires_decoder_refresh = consumer_rtp.as_ref().is_some_and(|parameters| {
             codec::requires_decoder_refresh(parameters, dest_payload_type)
         });

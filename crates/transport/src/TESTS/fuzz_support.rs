@@ -5,12 +5,12 @@ use std::{
 };
 
 use o_sfu_model::UserId;
-use o_sfu_router::rtp::MediaCapabilities;
 use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
-use str0m::{change::SdpAnswer, net::Protocol};
+use str0m::net::Protocol;
 
+pub use super::negotiator::fuzz_support::client_rtp_capabilities_from_answer;
 use super::{
-    bootstrap, codec,
+    bootstrap,
     packet_loop::{
         IngressPacket, ingress_routing::route_pkt_to_session_at, routing_miss::DemuxRecoveryState,
     },
@@ -20,13 +20,6 @@ use crate::{Bitrate, ConnectionId, MediaWorkerId, RoomInstanceId, TransportSessi
 
 const MAX_PACKET_LEN: usize = 1500;
 const MAX_REPEATS: u8 = 8;
-
-#[must_use]
-pub fn client_rtp_capabilities_from_answer(answer_sdp: &str) -> Option<MediaCapabilities> {
-    codec::validate_answer_sdp(answer_sdp).ok()?;
-    let answer = SdpAnswer::from_sdp_string(answer_sdp).ok()?;
-    codec::client_rtp_capabilities_from_sdp_answer(&answer).unwrap_or_default()
-}
 
 pub fn route_packet_loop_ingress_demux(
     mode: u8,

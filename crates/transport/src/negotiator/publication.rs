@@ -17,19 +17,18 @@ use o_sfu_router::{
 use str0m::{
     change::SdpAnswer,
     format::PayloadParams,
-    media::{Direction, MediaKind as Str0mMediaKind, Mid, Rid},
+    media::{Direction, Mid, Rid},
 };
 
 use super::{
-    super::{
-        codec,
-        state::{PacketLoopState, RtcSessionState},
-    },
-    recv_stream::{RecvStreamRepair, StaleSsrcPolicy, apply_recv_stream},
+    super::state::{PacketLoopState, RtcSessionState},
+    capabilities,
+    recv_stream::{self, RecvStreamRepair, StaleSsrcPolicy},
+    retransmission, to_router_media_kind,
 };
 use crate::{Bitrate, SessionUploadEncoding, TransportAdapterError, TransportSessionKey};
 
-pub(crate) struct AnswerProducerProjection {
+pub(super) struct AnswerProducerProjection {
     mid: Mid,
     direction: Direction,
     payload_params: Vec<PayloadParams>,
@@ -37,7 +36,7 @@ pub(crate) struct AnswerProducerProjection {
     signaled_ssrcs: Vec<(u32, Option<u32>)>,
 }
 
-pub(crate) fn answer_producer_projection(
+pub(super) fn answer_producer_projection(
     answer: &SdpAnswer,
     producer_mids: &[Mid],
 ) -> Result<Vec<AnswerProducerProjection>, TransportAdapterError> {
@@ -63,11 +62,11 @@ pub(crate) fn answer_producer_projection(
             Ok(AnswerProducerProjection {
                 mid: media_line.mid(),
                 direction: media_line.direction(),
-                payload_params: codec::answer_payload_params(media_line.rtp_params()),
+                payload_params: capabilities::answer_payload_params(media_line.rtp_params()),
                 header_extensions: media_line
                     .extmaps()
                     .into_iter()
-                    .map(codec::header_extension)
+                    .map(capabilities::header_extension)
                     .collect::<Result<Vec<_>, _>>()?,
                 signaled_ssrcs,
             })
@@ -75,7 +74,7 @@ pub(crate) fn answer_producer_projection(
         .collect()
 }
 
-pub(crate) fn refresh_negotiated_producer_parameters(
+pub(super) fn refresh_negotiated_producer_parameters(
     state: &mut PacketLoopState,
     session_key: &TransportSessionKey,
     producer_mids: &[Mid],
@@ -113,7 +112,7 @@ pub(crate) fn refresh_negotiated_producer_parameters(
             let Some(primary_payload) = media_line.payload_params.first() else {
                 continue;
             };
-            let primary_payload_type = codec::router_payload_type(*primary_payload.pt())?;
+            let primary_payload_type = capabilities::router_payload_type(*primary_payload.pt())?;
             let formats = project_media_formats(media_kind, &media_line.payload_params)?;
             let encodings = encodings_by_mid
                 .get(&mid)
@@ -150,14 +149,14 @@ fn apply_projected_recv_streams(
     parameters: &RouterRtpParameters,
     max_bitrate_in: Bitrate,
 ) {
-    let nack_enabled = codec::repair_enabled(parameters);
+    let nack_enabled = retransmission::repair_enabled(parameters);
     {
         let mut api = session_state.rtc.direct_api();
         for binding in parameters.bindings() {
             let Some(ssrc) = binding.ssrc() else {
                 continue;
             };
-            apply_recv_stream(
+            recv_stream::apply_recv_stream(
                 &mut api,
                 mid,
                 binding.rid().map(Rid::from),
@@ -179,8 +178,8 @@ fn project_media_formats(
 ) -> Result<Vec<RouterMediaFormat>, TransportAdapterError> {
     let mut formats = Vec::with_capacity(payload_params.len() * 2);
     for payload in payload_params {
-        formats.push(codec::media_format(media_kind, payload)?);
-        if let Some(rtx) = codec::rtx_format(media_kind, payload)? {
+        formats.push(capabilities::media_format(media_kind, payload)?);
+        if let Some(rtx) = capabilities::rtx_format(media_kind, payload)? {
             formats.push(rtx);
         }
     }
@@ -246,11 +245,4 @@ fn stream_rx_ssrcs(
     let mut api = session_state.rtc.direct_api();
     let stream_rx = api.stream_rx_by_mid(mid, rid)?;
     Some((*stream_rx.ssrc(), stream_rx.rtx().map(|ssrc| *ssrc)))
-}
-
-fn to_router_media_kind(media_kind: Str0mMediaKind) -> RouterMediaKind {
-    match media_kind {
-        Str0mMediaKind::Audio => RouterMediaKind::Audio,
-        Str0mMediaKind::Video => RouterMediaKind::Video,
-    }
 }

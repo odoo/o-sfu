@@ -17,7 +17,7 @@ use super::{
     super::{
         RtcWorkerConfig,
         commands::RtcWorkerCommand,
-        negotiation::{self, OfferBootstrapConfig},
+        negotiator::{self, OfferBootstrapConfig},
         state::{PacketLoopState, RtcSnapshotState, bitrate::BitrateRegistry},
     },
     media, session,
@@ -69,7 +69,7 @@ pub fn handle_worker_command(
             response,
         } => respond(
             response,
-            negotiation::worker_create_initial_session_offer(
+            negotiator::worker_create_initial_session_offer(
                 state,
                 context.bitrate_registry,
                 context.offer_bootstrap_config(),
@@ -92,7 +92,7 @@ pub fn handle_worker_command(
             response,
         } => respond(
             response,
-            negotiation::worker_create_session_renegotiation_offer(
+            negotiator::worker_create_session_renegotiation_offer(
                 state,
                 context.config.profile.as_ref(),
                 context.config.video_bitrate_limits,
@@ -106,7 +106,7 @@ pub fn handle_worker_command(
             response,
         } => respond(
             response,
-            negotiation::worker_apply_session_answer(
+            negotiator::worker_apply_session_answer(
                 state,
                 context.config.bitrate_limits.max_bitrate_in(),
                 &session_key,

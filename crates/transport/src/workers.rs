@@ -8,7 +8,6 @@
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all, stream};
-use str0m::media::MediaKind as Str0mMediaKind;
 
 use super::RtcWorker;
 use crate::{
@@ -317,12 +316,5 @@ impl MediaTransport {
 
     pub(super) fn worker_for_index(&self, worker_index: usize) -> Option<&RtcWorker> {
         self.workers.get(worker_index)
-    }
-}
-
-pub(super) fn signaling_to_str0m_media_kind(kind: o_sfu_router::MediaKind) -> Str0mMediaKind {
-    match kind {
-        o_sfu_router::MediaKind::Audio => Str0mMediaKind::Audio,
-        o_sfu_router::MediaKind::Video => Str0mMediaKind::Video,
     }
 }

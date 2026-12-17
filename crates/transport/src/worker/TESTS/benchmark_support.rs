@@ -8,7 +8,7 @@ use str0m::media::MediaKind;
 #[cfg(feature = "internal-benchmarks")]
 pub(crate) use self::turn::BenchmarkTurnInput;
 #[cfg(test)]
-use super::super::{commands::ParsedSessionAnswer, negotiation::QueuedChange};
+use super::super::{commands::ParsedSessionAnswer, negotiator::QueuedChange};
 use super::{
     super::commands::{RtcSessionOffer, RtcWorkerCommand},
     RtcWorker,

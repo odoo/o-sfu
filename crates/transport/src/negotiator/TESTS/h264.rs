@@ -4,7 +4,7 @@ use o_sfu_router::{
     rtp::{CodecSetting, MediaFormat, MediaStream, PayloadType, StreamBinding},
 };
 
-use super::super::{SimulcastProfile, rid};
+use super::{super::rid, SimulcastProfile};
 use crate::{Bitrate, SessionUploadEncoding, VideoBitrateLimits};
 
 #[test]

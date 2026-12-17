@@ -6,10 +6,7 @@ use str0m::{
     rtp::Ssrc,
 };
 
-use super::{
-    super::{RtpProfile, codec},
-    PendingRecvStream, upload_kind,
-};
+use super::{PendingRecvStream, RtpProfile, simulcast, to_protocol_media_kind};
 use crate::{SessionUploadSlot, VideoBitrateLimits};
 
 /// Declares the RID-less transmit stream of the send section `mid`, with an
@@ -65,9 +62,9 @@ pub(super) fn upload_slot(
 ) -> SessionUploadSlot {
     SessionUploadSlot {
         mid: mid.to_string(),
-        kind: upload_kind(media_kind),
+        kind: to_protocol_media_kind(media_kind),
         codecs: upload_codecs(media_kind, rtp_parameters, profile),
-        simulcast_encodings: codec::publish_upload_encodings_or_default(
+        simulcast_encodings: simulcast::publish_upload_encodings_or_default(
             media_kind,
             rtp_parameters,
             profile,

@@ -53,7 +53,7 @@ use crate::{
         WorkerMediaControlBatch, WorkerMediaControlBatchOutcome,
     },
     consumer_egress::test_support::{SourceRtpIdentity, project_identity, queue_repairable_write},
-    negotiation,
+    negotiator,
     recovery::{
         drain_due_publisher_kf, request_consumer_feedback_kf, retry_source_kf,
         test_support::{observe_src_rid_ready, request_recovery_kf},
@@ -3122,7 +3122,7 @@ fn consumer_sdp_groups_only_selected_publisher_tracks() {
     }
     let profile = RtpProfile::compile(MediaCodecFlags::default(), CodecPreferences::default())
         .expect("default profile must compile");
-    let offer = negotiation::worker_create_session_renegotiation_offer(
+    let offer = negotiator::worker_create_session_renegotiation_offer(
         &mut state,
         &profile,
         VideoBitrateLimits::default(),

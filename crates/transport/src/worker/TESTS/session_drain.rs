@@ -48,10 +48,10 @@ use crate::{
     Bitrate, CodecPreferences, MediaCodecFlags, ReceiverBweTargetUpdate, RtcWorkerConfig,
     SourcePolicySignal, TransportAdapterError, TransportMediaId, TransportResult,
     bootstrap::test_support::ensure_session_rtc_state,
-    codec::RtpProfile,
     commands::{RtcWorkerCommand, WorkerMediaControlBatch},
     consumer_egress::test_support::RTX_CACHE_LIFETIME,
     control::{WorkerCommandContext, handle_worker_command},
+    negotiator::RtpProfile,
     packet_loop::{
         IngressPacket,
         forwarded_packet::ForwardedPacket,

@@ -19,7 +19,7 @@ use crate::{
     Bitrate, CodecPreferences, MediaCodecFlags, SourcePolicySignal, TransportMediaId,
     TransportSessionKey,
     bootstrap::test_support::ensure_session_rtc_state,
-    codec::RtpProfile,
+    negotiator::RtpProfile,
     packet_loop::{ForwardingEffects, PacketForwarder, forwarded_packet::ForwardedPacket},
     packet_sink_registry::{PacketSinkKind, RoomPacketSinkRegistry},
     state::{
