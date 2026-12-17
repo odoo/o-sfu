@@ -15,6 +15,20 @@ const FIREFOX = {
         }
     }
 };
+const FIREFOX_TCP = {
+    ...FIREFOX,
+    launchOptions: {
+        ...FIREFOX.launchOptions,
+        firefoxUserPrefs: {
+            ...FIREFOX.launchOptions.firefoxUserPrefs,
+            // Firefox before 163 uses random ports in 49152-65535 for active ICE-TCP
+            // sockets and fails if such a port is in use (Mozilla bug 2099343). With
+            // trickle_grace_period at 0, TCP-only connections fail immediately on that
+            // bug instead of after 5000 ms, so client recovery retries with new ports.
+            "media.peerconnection.ice.trickle_grace_period": 0
+        }
+    }
+};
 const clientPort = process.env.O_SFU_CLIENT_TEST_PORT ?? "4173";
 
 export default defineConfig({
@@ -40,7 +54,7 @@ export default defineConfig({
         {
             name: "firefox-tcp",
             testIgnore: "bundle.spec.js",
-            use: { ...FIREFOX, transport: "tcp" }
+            use: { ...FIREFOX_TCP, transport: "tcp" }
         }
     ],
     webServer: [

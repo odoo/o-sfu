@@ -28,6 +28,10 @@ test("transport observation survives immediate peer closure", async ({ context, 
         channelUuid,
         jwt: createConnectToken(channelUuid, 77)
     });
-    await expect.poll(() => peer.evaluate(() => globalThis.__closedConnectedPeer)).toBe(true);
+    // NOTE: Firefox TCP connections can fail if their local port is in use
+    // (see playwright.config.mjs), so this poll covers client recovery retries.
+    await expect
+        .poll(() => peer.evaluate(() => globalThis.__closedConnectedPeer), { timeout: 15_000 })
+        .toBe(true);
     expect(await peer.evaluate(() => globalThis.__selectedCandidateProtocols)).toEqual([transport]);
 });
