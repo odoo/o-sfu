@@ -41,14 +41,11 @@ use str0m::{
 use tracing::warn;
 
 use super::{
-    super::{
-        RtpProfile,
-        codec::{self, RepairSummary},
-        commands::RtcSessionOffer,
-    },
-    media,
+    super::commands::RtcSessionOffer,
+    RtpProfile, media,
+    retransmission::RepairSummary,
     send_streams::{Placement, SendStreams, SyncGroup},
-    upload_kind,
+    simulcast, to_protocol_media_kind,
 };
 use crate::{
     SessionUploadSlot, TransportAdapterError, TransportMediaId, TransportResult, VideoBitrateLimits,
@@ -306,7 +303,7 @@ impl SessionSdpNegotiationState {
                         Direction::RecvOnly,
                         None,
                         None,
-                        codec::publish_recv_simulcast_or_default(
+                        simulcast::publish_recv_simulcast_or_default(
                             kind,
                             &rtp_parameters,
                             profile,
@@ -402,7 +399,7 @@ fn ensure_initial_negotiation_media(
                 INITIAL_NEGOTIATION_DIRECTION,
                 None,
                 None,
-                codec::bootstrap_recv_simulcast(media_kind, profile, video_bitrate_limits),
+                simulcast::bootstrap_recv_simulcast(media_kind, profile, video_bitrate_limits),
             )
         })
         .collect();
@@ -418,9 +415,9 @@ fn initial_upload_slots(
         .zip(bootstrap_mids.iter())
         .map(|(media_kind, mid)| SessionUploadSlot {
             mid: mid.to_string(),
-            kind: upload_kind(*media_kind),
+            kind: to_protocol_media_kind(*media_kind),
             codecs: profile.codec_names(*media_kind).to_vec(),
-            simulcast_encodings: codec::bootstrap_upload_encodings(
+            simulcast_encodings: simulcast::bootstrap_upload_encodings(
                 *media_kind,
                 profile,
                 video_bitrate_limits,

@@ -5,9 +5,9 @@
 //! [`PacketLoopState`](super::state::PacketLoopState) operations that keep
 //! session, media and route indexes consistent.
 //!
-//! [`negotiation`](super::negotiation) owns offer/answer exchange and uses [`publication`] to
-//! reconcile producer bindings. [`media`] handles media declaration, removal
-//! and controls for existing routes.
+//! [`negotiator`](super::negotiator) owns offer/answer exchange and answer
+//! projection. [`media`] handles media declaration, removal and controls for
+//! existing routes.
 //!
 //! Decoder recovery is shared with [`packet_loop`](super::packet_loop) through
 //! [`recovery`](super::recovery).
@@ -15,8 +15,6 @@
 mod bwe;
 mod dispatcher;
 pub(super) mod media;
-pub(super) mod publication;
-pub(super) mod recv_stream;
 mod session;
 
 pub use self::dispatcher::{WorkerCommandContext, handle_worker_command};

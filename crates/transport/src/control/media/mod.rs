@@ -4,7 +4,7 @@
 //! removal in
 //! [`PacketLoopState`](crate::state::PacketLoopState).
 //! Media changes queue for the next renegotiation offer.
-//! [`negotiation`](super::super::negotiation) builds that offer and applies answers.
+//! [`negotiator`](super::super::negotiator) builds that offer and applies answers.
 //!
 //! [`responses`] handles media batches and relay commands.
 //! Receiver bandwidth targets use [`super::bwe`]. Keyframe feedback uses shared

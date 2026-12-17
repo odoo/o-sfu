@@ -11,7 +11,7 @@ use str0m::{
 use tokio::sync::mpsc;
 
 use super::{
-    super::{consumer_egress::ConsumerStreamStore, negotiation::SessionSdpNegotiationState},
+    super::{consumer_egress::ConsumerStreamStore, negotiator::SessionSdpNegotiationState},
     bitrate::MediaBitrateCounter,
 };
 use crate::Bitrate;

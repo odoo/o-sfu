@@ -2,7 +2,7 @@
 //!
 //! Publication parameters promote RID simulcast only for packetization mode 1
 //! with `profile-level-id=42e01f`. Encoded H.264 payloads remain opaque to
-//! [`super::packet`].
+//! [`crate::codec`].
 
 use o_sfu_rfc::rtp::{self as rfc_rtp, h264::PacketizationMode};
 use o_sfu_router::rtp::{CodecSetting, MediaFormat};
@@ -28,7 +28,3 @@ pub(super) fn is_promoted_format(format: &MediaFormat) -> bool {
             value.eq_ignore_ascii_case(CHROMIUM_CONSTRAINED_BASELINE_PROFILE_LEVEL_ID)
         })
 }
-
-#[cfg(test)]
-#[path = "TESTS/h264.rs"]
-mod tests;

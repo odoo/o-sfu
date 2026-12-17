@@ -7,7 +7,7 @@ use o_sfu_router::{
 };
 use str0m::media::MediaKind;
 
-use super::*;
+use super::{super::rid, *};
 
 #[test]
 fn publication_profile_follows_first_primary_codec() {

@@ -4,6 +4,7 @@ use o_sfu_router::rtp::MediaStream;
 use str0m::media::Pt;
 
 use super::vp8;
+use crate::negotiator;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PacketInspector {
@@ -13,12 +14,12 @@ pub(crate) struct PacketInspector {
 impl PacketInspector {
     pub(crate) fn from_parameters(parameters: &MediaStream) -> Self {
         Self {
-            vp8_payload_types: vp8::payload_type_mask(parameters),
+            vp8_payload_types: negotiator::vp8_payload_type_mask(parameters),
         }
     }
 
     pub(crate) fn inspect(&self, payload_type: Pt, payload: &[u8], has_rid: bool) -> Packet {
-        if !vp8::payload_type_matches(self.vp8_payload_types, payload_type) {
+        if !negotiator::vp8_payload_type_matches(self.vp8_payload_types, payload_type) {
             return Packet::default();
         }
         Packet {
@@ -47,7 +48,7 @@ impl PacketInspector {
 /// [RFC 7741 section 4.3](https://www.rfc-editor.org/rfc/rfc7741.html#section-4.3).
 pub(crate) fn requires_decoder_refresh(parameters: &MediaStream, payload_type: Option<Pt>) -> bool {
     payload_type.is_some_and(|payload_type| {
-        vp8::payload_types(parameters).any(|candidate| candidate == payload_type)
+        negotiator::vp8_payload_types(parameters).any(|candidate| candidate == payload_type)
     })
 }
 

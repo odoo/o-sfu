@@ -1,39 +1,7 @@
-//! VP8 simulcast policy, packet inspection and receiver identity projection.
+//! VP8 RTP packet inspection and receiver identity projection.
 
-use o_sfu_rfc::rtp::{CodecName, vp8, vp8::LONG_PICTURE_ID_MODULUS};
-use o_sfu_router::rtp::MediaStream;
-use str0m::{
-    media::Pt,
-    rtp::{RtpWrite, Vp8Descriptor, Vp8Patch, Vp8PatchError},
-};
-
-pub(super) fn payload_types(parameters: &MediaStream) -> impl Iterator<Item = Pt> + '_ {
-    parameters
-        .formats()
-        .filter(|format| *format.codec() == CodecName::Vp8)
-        .map(|format| Pt::from(format.payload_type()))
-}
-
-pub(super) fn payload_type_mask(parameters: &MediaStream) -> (u64, u64) {
-    let mut lower = 0;
-    let mut upper = 0;
-    for payload_type in payload_types(parameters) {
-        let payload_type = usize::from(*payload_type);
-        let half = if payload_type < 64 {
-            &mut lower
-        } else {
-            &mut upper
-        };
-        *half |= 1 << (payload_type % 64);
-    }
-    (lower, upper)
-}
-
-pub(super) fn payload_type_matches((lower, upper): (u64, u64), payload_type: Pt) -> bool {
-    let payload_type = usize::from(*payload_type);
-    let half = if payload_type < 64 { lower } else { upper };
-    half & (1 << (payload_type % 64)) != 0
-}
+use o_sfu_rfc::rtp::{vp8, vp8::LONG_PICTURE_ID_MODULUS};
+use str0m::rtp::{RtpWrite, Vp8Descriptor, Vp8Patch, Vp8PatchError};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Packet {

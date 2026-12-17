@@ -8,7 +8,7 @@ use super::{
     super::{
         codec,
         consumer_egress::{LocalForwardedRtp, LocalPacketDestination, rotate_rtx_cache},
-        negotiation,
+        negotiator,
     },
     RtcSessionState, muxed_rtp_ssrc,
     slots::ConsumerStreamHandle,
@@ -62,7 +62,7 @@ impl RtcSessionState {
     /// Retires the destination `StreamTx` and host RTX state for one consumer MID.
     pub fn remove_consumer_stream_tx(&mut self, mid: Mid) {
         self.consumer_streams.reset_rtx_streams(mid);
-        negotiation::remove_send_streams(&mut self.rtc.direct_api(), mid);
+        negotiator::remove_send_streams(&mut self.rtc.direct_api(), mid);
         self.purge_removed_rtx_streams();
     }
 }

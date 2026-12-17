@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     TransportAdapterError, TransportConsumerRoute, TransportMediaId, TransportResult,
-    TransportSessionKey, TransportSourceKey, codec,
+    TransportSessionKey, TransportSourceKey, codec, negotiator,
 };
 
 /// Consumer stream and negotiated RTP identity committed as one local route.
@@ -43,11 +43,11 @@ impl PacketLoopState {
             consumer_rtp,
             active,
         } = registration;
-        let dest_payload_type = codec::primary_payload_type(consumer_rtp);
-        let repair_enabled = codec::repair_enabled(consumer_rtp);
+        let dest_payload_type = negotiator::primary_payload_type(consumer_rtp);
+        let repair_enabled = negotiator::repair_enabled(consumer_rtp);
         let requires_decoder_refresh =
             codec::requires_decoder_refresh(consumer_rtp, dest_payload_type);
-        let initial_gate = codec::initial_consumer_packet_gate(consumer_rtp);
+        let initial_gate = negotiator::initial_consumer_packet_gate(consumer_rtp);
         let delivery = DecoderDelivery::new(requires_decoder_refresh, initial_gate);
         if requires_decoder_refresh {
             debug!(

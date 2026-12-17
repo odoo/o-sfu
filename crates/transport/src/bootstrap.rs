@@ -26,7 +26,7 @@ use super::{
     RtpProfile,
     consumer_egress::{ConsumerStreamStore, RTX_CACHE_MAX_PACKETS},
     egress::RtcEgress,
-    negotiation::SessionSdpNegotiationState,
+    negotiator::SessionSdpNegotiationState,
     packet_loop::{IngressPacket, RtcIngress, RtcUdpSocket, UdpReceiveTask},
     state::{RtcSessionState, SharedRtcSocket, bitrate::MediaBitrateCounter, slots::SessionStore},
 };

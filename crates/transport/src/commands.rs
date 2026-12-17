@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 #[cfg(any(test, feature = "test-support"))]
 use super::test_support::DebugProbeRequest;
 use super::{
-    codec::{ParsedAnswerRids, RepairSummary, validate_answer_sdp},
+    negotiator::{self, ParsedAnswerRids, RepairSummary},
     state::{
         relay_registry::{RelayPacketMailbox, RelayTargetId},
         route_control::PacketLayerGate,
@@ -217,7 +217,7 @@ impl ParsedSessionAnswer {
     /// Returns [`TransportAdapterError::InvalidInput`] for malformed repair
     /// topology, a restricted send RID or SDP that str0m cannot parse.
     pub(crate) fn parse(answer_sdp: &str) -> TransportResult<Self> {
-        let repair = validate_answer_sdp(answer_sdp)?;
+        let repair = negotiator::validate_answer_sdp(answer_sdp)?;
         let answer = SdpAnswer::from_sdp_string(answer_sdp)
             .map_err(|_error| TransportAdapterError::InvalidInput)?;
         let rids = ParsedAnswerRids::parse(answer_sdp, &answer)

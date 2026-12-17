@@ -4,7 +4,7 @@ use str0m::{Input, media::Mid, rtp::StreamTxQueueInfo};
 
 use super::{LOCAL_SEND_PACKETS, LocalSendBenchFixture};
 use crate::{
-    CodecPreferences, MediaCodecFlags, codec::RtpProfile,
+    CodecPreferences, MediaCodecFlags, negotiator::RtpProfile,
     worker::session_drain_peer::connect_rtc_pair,
 };
 

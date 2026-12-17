@@ -67,7 +67,7 @@ mod egress;
 #[cfg(any(test, fuzzing))]
 #[path = "TESTS/fuzz_support.rs"]
 pub mod fuzz_support;
-mod negotiation;
+mod negotiator;
 pub mod obligation;
 mod options;
 mod packet_loop;
@@ -89,12 +89,12 @@ mod workers;
 use std::{ptr, sync::Arc, time::Duration};
 
 pub use build::MediaTransportBuildError;
-pub(crate) use codec::RtpProfile;
 pub(crate) use commands::{
     ParsedSessionAnswer, RtcSessionOffer, RtcWorkerCommand, RtcWorkerResponse,
     WorkerMediaControlBatch, WorkerMediaControlBatchOutcome,
 };
 pub use config::{MediaTransportConfig, MediaTransportDeps};
+pub(crate) use negotiator::RtpProfile;
 pub(crate) use o_sfu_model::Bitrate;
 pub(crate) use o_sfu_router::{ConnectionId, MediaWorkerId};
 use o_sfu_router::{
@@ -127,9 +127,9 @@ pub use types::{
 };
 pub(crate) use worker::{RtcWorker, WorkerAssignment};
 
+use self::packet_sink_registry::RoomPacketSinkRegistry;
 pub(crate) use self::state::{route_control::PacketLayerGate, ufrag_worker_map::UfragWorkerMap};
 pub use self::workers::WorkerPlacementState;
-use self::{packet_sink_registry::RoomPacketSinkRegistry, workers::signaling_to_str0m_media_kind};
 
 /// Session settings one RTC worker applies, derived from
 /// [`MediaTransportConfig`] and worker assignment.
@@ -398,7 +398,7 @@ impl MediaTransport {
             session_key,
             |response| RtcWorkerCommand::AddRecvMedia {
                 session_key: session_key.clone(),
-                media_kind: signaling_to_str0m_media_kind(media_kind),
+                media_kind: negotiator::to_str0m_media_kind(media_kind),
                 rtp_parameters: rtp_parameters.clone(),
                 response,
             },
@@ -446,7 +446,7 @@ impl MediaTransport {
             consumer_worker
                 .request_worker(|response| RtcWorkerCommand::AddSendMedia {
                     consumer_key: consumer_session_key.clone(),
-                    media_kind: signaling_to_str0m_media_kind(media_kind),
+                    media_kind: negotiator::to_str0m_media_kind(media_kind),
                     source: source.clone(),
                     sync,
                     remote_source_control,

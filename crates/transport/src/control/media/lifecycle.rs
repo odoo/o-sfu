@@ -4,7 +4,7 @@
 //! it they queue an SDP change for the next offer. Media registers when it is
 //! declared in both cases, because route controls address it before that offer
 //! exists. The offer then binds its MID. Offer and answer transitions remain in
-//! [`negotiation`].
+//! [`negotiator`].
 //!
 //! Worker commands are serialized through one mutable `PacketLoopState`.
 
@@ -22,9 +22,8 @@ use tracing::{debug, warn};
 
 use super::AddSendMediaRequest;
 use crate::{
-    Bitrate, TransportAdapterError, TransportMediaId, TransportResult, TransportSessionKey, codec,
-    negotiation,
-    negotiation::QueuedChange,
+    Bitrate, TransportAdapterError, TransportMediaId, TransportResult, TransportSessionKey,
+    negotiator::{self, QueuedChange},
     state::{
         ConsumerRouteRegistration, PacketLoopState, RtcSessionState, bitrate::BitrateRegistry,
         media_registry::RegisteredMediaHandle, slots::ConsumerStreamHandle,
@@ -103,7 +102,7 @@ pub fn worker_add_recv_media(
     } else {
         let mid = transport_mid(rtp_parameters).unwrap_or_default();
         let has_media = session_state.rtc.media(mid).is_some();
-        let recv_streams = negotiation::recv_encoding_identities(rtp_parameters);
+        let recv_streams = negotiator::recv_encoding_identities(rtp_parameters);
         {
             let mut api = session_state.rtc.direct_api();
             if !has_media {
@@ -222,7 +221,7 @@ pub fn worker_add_send_media(
             .push(QueuedChange::AddSend {
                 media: transport_media_id,
                 kind: media_kind,
-                sync_group: negotiation::SyncGroup::of(src_key, sync),
+                sync_group: negotiator::SyncGroup::of(src_key, sync),
             });
     }
     debug!(
@@ -234,7 +233,7 @@ pub fn worker_add_send_media(
         source_route_kind = route_source.label(),
         ?transport_media_id,
         ?media_kind,
-        consumer_payload_type = ?codec::primary_payload_type(consumer_rtp_parameters),
+        consumer_payload_type = ?negotiator::primary_payload_type(consumer_rtp_parameters),
         active,
         downstream_rid_policy = "single_ridless_stream",
         "declared send-only media and registered media route for consumer"
@@ -257,10 +256,10 @@ fn declare_direct_send_media(
     if !has_media {
         api.declare_media(mid, media_kind);
     }
-    let (ssrc, repair_ssrc) = negotiation::declare_send_stream(
+    let (ssrc, repair_ssrc) = negotiator::declare_send_stream(
         &mut api,
         mid,
-        codec::repair_enabled(consumer_rtp_parameters),
+        negotiator::repair_enabled(consumer_rtp_parameters),
     );
     debug!(
         ?mid,

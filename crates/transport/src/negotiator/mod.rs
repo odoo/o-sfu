@@ -15,6 +15,7 @@ use std::{
 };
 
 use o_sfu_rfc::webrtc::MediaKind as ProtocolMediaKind;
+use o_sfu_router::MediaKind as RouterMediaKind;
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use str0m::{
     change::SdpAnswer,
@@ -23,12 +24,8 @@ use str0m::{
 use tracing::debug;
 
 use super::{
-    RtpProfile, bootstrap, codec,
+    bootstrap,
     commands::{ParsedSessionAnswer, RtcSessionOffer},
-    control::{
-        publication::{answer_producer_projection, refresh_negotiated_producer_parameters},
-        recv_stream::{RecvStreamRepair, StaleSsrcPolicy, apply_recv_stream},
-    },
     state::{PacketLoopState, bitrate::BitrateRegistry},
 };
 use crate::{
@@ -37,10 +34,31 @@ use crate::{
     state::demux::RemoteTransportAddr,
 };
 
+mod capabilities;
+#[cfg(any(test, fuzzing))]
+#[path = "TESTS/fuzz_support.rs"]
+pub(super) mod fuzz_support;
+mod h264;
 mod media;
+mod profile;
+mod publication;
+mod recv_stream;
+mod retransmission;
+mod rid;
 mod send_streams;
+mod simulcast;
 mod state;
+
+pub(super) use capabilities::{vp8_payload_type_mask, vp8_payload_type_matches, vp8_payload_types};
 pub(super) use media::{declare_send_stream, recv_encoding_identities, remove_send_streams};
+pub(crate) use profile::RtpProfile;
+use recv_stream::{RecvStreamRepair, StaleSsrcPolicy};
+pub(super) use retransmission::{
+    RepairSummary, primary_payload_type, repair_enabled, validate_answer_sdp,
+};
+pub(super) use rid::{
+    MAX_SEND_STREAMS, ParsedAnswerRids, initial_packet_gate as initial_consumer_packet_gate,
+};
 pub(super) use send_streams::SyncGroup;
 use state::{PendingRecvStream, TakenOffer};
 pub(super) use state::{QueuedChange, SessionSdpNegotiationState};
@@ -171,8 +189,9 @@ pub(super) fn worker_apply_session_answer(
     // https://github.com/algesten/str0m/blob/0.21.0/src/change/sdp.rs#L158-L208
     // https://github.com/algesten/str0m/blob/0.21.0/src/change/sdp.rs#L961-L981
     let remote_candidate_addrs = answer_remote_candidate_addrs(&answer);
-    let client_capabilities = codec::client_rtp_capabilities_from_sdp_answer(&answer)?;
-    let producer_answer_projection = answer_producer_projection(&answer, &producer_mids)?;
+    let client_capabilities = capabilities::client_rtp_capabilities_from_sdp_answer(&answer)?;
+    let producer_answer_projection =
+        publication::answer_producer_projection(&answer, &producer_mids)?;
     let offer_encodings = offer_encodings_by_mid(state, session_key, &producer_mids)?;
     let mut encodings_by_mid = producer_mids
         .iter()
@@ -199,7 +218,7 @@ pub(super) fn worker_apply_session_answer(
     }
     let declined_consumers =
         remove_declined_consumer_media(state, session_key, consumer_media_snapshot);
-    let mut refreshed_by_mid = refresh_negotiated_producer_parameters(
+    let mut refreshed_by_mid = publication::refresh_negotiated_producer_parameters(
         state,
         session_key,
         &producer_mids,
@@ -300,7 +319,7 @@ fn offer_encodings_by_mid(
         let Some(media_kind) = session_state.rtc.media(*mid).map(Media::kind) else {
             continue;
         };
-        let simulcast_encodings = codec::publish_upload_encodings(media_kind, rtp_parameters);
+        let simulcast_encodings = simulcast::publish_upload_encodings(media_kind, rtp_parameters);
         if simulcast_encodings.is_empty() {
             continue;
         }
@@ -345,7 +364,7 @@ fn apply_pending_recv_streams(
                     .map_or((stream.ssrc, stream.repair_ssrc), |accepted| {
                         (accepted.ssrc(), accepted.rtx())
                     });
-                apply_recv_stream(
+                recv_stream::apply_recv_stream(
                     &mut api,
                     mid,
                     stream.rid,
@@ -362,11 +381,24 @@ fn apply_pending_recv_streams(
     }
 }
 
-fn upload_kind(media_kind: MediaKind) -> ProtocolMediaKind {
-    if media_kind.is_video() {
-        ProtocolMediaKind::Video
-    } else {
-        ProtocolMediaKind::Audio
+pub(super) fn to_str0m_media_kind(kind: RouterMediaKind) -> MediaKind {
+    match kind {
+        RouterMediaKind::Audio => MediaKind::Audio,
+        RouterMediaKind::Video => MediaKind::Video,
+    }
+}
+
+fn to_router_media_kind(kind: MediaKind) -> RouterMediaKind {
+    match kind {
+        MediaKind::Audio => RouterMediaKind::Audio,
+        MediaKind::Video => RouterMediaKind::Video,
+    }
+}
+
+fn to_protocol_media_kind(kind: MediaKind) -> ProtocolMediaKind {
+    match kind {
+        MediaKind::Audio => ProtocolMediaKind::Audio,
+        MediaKind::Video => ProtocolMediaKind::Video,
     }
 }
 

@@ -9,9 +9,38 @@ use o_sfu_router::{
         RtcpFeedback, RtcpFeedbackKind,
     },
 };
-use str0m::{change::SdpAnswer, format::PayloadParams, rtp::Extension};
+use str0m::{change::SdpAnswer, format::PayloadParams, media::Pt, rtp::Extension};
 
 use crate::TransportAdapterError;
+
+pub(crate) fn vp8_payload_types(parameters: &MediaStream) -> impl Iterator<Item = Pt> + '_ {
+    parameters
+        .formats()
+        .filter(|format| *format.codec() == rfc_rtp::CodecName::Vp8)
+        .map(|format| Pt::from(format.payload_type()))
+}
+
+pub(crate) fn vp8_payload_type_mask(parameters: &MediaStream) -> (u64, u64) {
+    let mut lower = 0;
+    let mut upper = 0;
+    for payload_type in vp8_payload_types(parameters) {
+        let payload_type = usize::from(*payload_type);
+        let half = if payload_type < 64 {
+            &mut lower
+        } else {
+            &mut upper
+        };
+        *half |= 1 << (payload_type % 64);
+    }
+    (lower, upper)
+}
+
+#[inline]
+pub(crate) fn vp8_payload_type_matches((lower, upper): (u64, u64), payload_type: Pt) -> bool {
+    let payload_type = usize::from(*payload_type);
+    let half = if payload_type < 64 { lower } else { upper };
+    half & (1 << (payload_type % 64)) != 0
+}
 
 pub(super) fn primary_codec(parameters: &MediaStream) -> Option<&MediaCodec> {
     parameters

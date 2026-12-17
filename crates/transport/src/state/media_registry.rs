@@ -18,7 +18,7 @@ use str0m::{
 };
 
 use super::{
-    super::{codec, packet_loop::forwarded_packet::ForwardedPacketSource},
+    super::{negotiator, packet_loop::forwarded_packet::ForwardedPacketSource},
     PacketLoopState,
     slots::{RouteDestinationHandle, SessionHandle},
     source_route::{DestinationKeyframeTarget, MediaRouteDestination},
@@ -992,7 +992,7 @@ impl PacketLoopState {
         self.routes
             .refresh_packet_inspector(transport_media_id, parameters);
         let mut encodings = Vec::new();
-        for binding in parameters.bindings().take(codec::MAX_SEND_STREAMS) {
+        for binding in parameters.bindings().take(negotiator::MAX_SEND_STREAMS) {
             let rid = binding.rid().map(Rid::from);
             if encodings
                 .iter()
@@ -1011,7 +1011,7 @@ impl PacketLoopState {
         if let Some(registered) = self.mid_registry.get_mut(&transport_media_id) {
             registered.producer_encodings = encodings;
         }
-        for binding in parameters.bindings().take(codec::MAX_SEND_STREAMS) {
+        for binding in parameters.bindings().take(negotiator::MAX_SEND_STREAMS) {
             let Some(primary) = binding.ssrc() else {
                 continue;
             };
@@ -1071,7 +1071,7 @@ impl PacketLoopState {
             .sdp_negotiation
             .negotiated_producer_parameters
             .get(&mid)
-            .is_some_and(codec::repair_enabled);
+            .is_some_and(negotiator::repair_enabled);
         let mut api = session_state.rtc.direct_api();
         // Primary and repair bindings share one receive stream per negotiated RID.
         for encoding in &registered.producer_encodings {
