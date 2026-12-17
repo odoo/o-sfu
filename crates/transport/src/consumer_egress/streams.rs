@@ -12,8 +12,6 @@
 //! same source packet without copying payload bytes
 
 use core::hint::cold_path;
-#[cfg(test)]
-use std::sync::Arc;
 use std::{
     collections::HashMap,
     mem,
@@ -66,9 +64,6 @@ pub struct ConsumerStreamStore {
     repair_streams_by_primary: HashMap<Ssrc, ConsumerStreamHandle>,
     retired_repair_streams: HashMap<Ssrc, RetiredRepairStream>,
     next_rtx_deadline: Option<Instant>,
-    #[cfg(test)]
-    /// Accepted projected sequence and payload at the `StreamTx::write_rtp` queue boundary.
-    pub last_local_write: Option<(SeqNo, Arc<[u8]>)>,
 }
 
 struct RetiredRepairStream {
@@ -698,7 +693,3 @@ mod proofs;
 #[cfg(test)]
 #[path = "TESTS/streams.rs"]
 mod tests;
-
-#[cfg(feature = "internal-benchmarks")]
-#[path = "streams/TESTS/benchmark_support.rs"]
-pub(super) mod benchmark_support;

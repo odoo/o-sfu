@@ -55,9 +55,9 @@ use crate::{
     consumer_egress::test_support::{SourceRtpIdentity, project_identity, queue_repairable_write},
     negotiation,
     recovery::{
-        drain_due_publisher_kf, observe_src_rid_ready, request_consumer_feedback_kf,
-        request_recovery_kf, retry_source_kf, worker_request_remote_kf,
-        worker_request_resumed_video_kf,
+        drain_due_publisher_kf, request_consumer_feedback_kf, retry_source_kf,
+        test_support::{observe_src_rid_ready, request_recovery_kf},
+        worker_request_remote_kf, worker_request_resumed_video_kf,
     },
     state::{
         PacketLoopState,

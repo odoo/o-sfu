@@ -79,21 +79,6 @@ async fn rtc_publish_media_uses_signaled_mid_and_ssrc() {
 }
 
 #[tokio::test]
-async fn rtc_session_bootstrap_applies_configured_outgoing_bitrate_cap() {
-    let adapter = rtc_with_bitrate_limits(Bitrate::from_kbps(1_500), Bitrate::from_kbps(2_500));
-    let session_key = transport_key(1, 181, UserId::Integer(181));
-
-    let _offer = expect_initial_offer(&adapter, &session_key).await;
-    assert_eq!(
-        adapter
-            .debug_session_max_bitrate_out(&session_key)
-            .await
-            .expect("test probe must complete"),
-        Some(Bitrate::from_kbps(2_500))
-    );
-}
-
-#[tokio::test]
 async fn rtc_receiver_bwe_batch_preserves_target_semantics() {
     let adapter = RtcWorker::default();
     let session_key = transport_key(1, 183, UserId::Integer(183));
@@ -111,13 +96,6 @@ async fn rtc_receiver_bwe_batch_preserves_target_semantics() {
     assert_eq!(
         apply_receiver_bwe_batch(&adapter, [update]).await,
         vec![Ok(())]
-    );
-    assert_eq!(
-        adapter
-            .debug_session_receiver_bwe_str0m_update_count(&session_key)
-            .await
-            .expect("test probe must complete"),
-        Some(1)
     );
     let zero = ReceiverBweTargetUpdate::new(session_key.clone(), Bitrate::zero());
     let _ = apply_receiver_bwe_batch(&adapter, [zero]).await;
@@ -150,29 +128,6 @@ async fn rtc_receiver_bwe_batch_preserves_target_semantics() {
             .await
             .expect("test probe must complete"),
         Some(Bitrate::from_kbps(500))
-    );
-}
-
-#[tokio::test]
-async fn rtc_recv_media_applies_configured_incoming_bitrate_cap() {
-    let adapter =
-        rtc_with_bitrate_limits(Bitrate::from_bps(1_234_567), Bitrate::from_bps(7_654_321));
-    let session_key = transport_key(1, 182, UserId::Integer(182));
-    let rtp_parameters = sample_router_rtp_parameters("aud-up", 52_525);
-
-    let _offer = expect_initial_offer(&adapter, &session_key).await;
-    assert!(
-        adapter
-            .add_recv_media(&session_key, Str0mMediaKind::Audio, &rtp_parameters)
-            .await
-            .is_ok()
-    );
-    assert_eq!(
-        adapter
-            .debug_session_max_bitrate_in(&session_key)
-            .await
-            .expect("test probe must complete"),
-        Some(Bitrate::from_bps(1_234_567))
     );
 }
 

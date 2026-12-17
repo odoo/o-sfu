@@ -100,18 +100,6 @@ impl PacketLoopState {
         }
     }
 
-    #[cfg(test)]
-    pub(in super::super) fn update_session_timeout(
-        &mut self,
-        session_key: &TransportSessionKey,
-        next_timeout: Option<Instant>,
-    ) {
-        let Some(session_handle) = self.users.handle_for_key(session_key) else {
-            return;
-        };
-        self.update_session_timeout_by_handle(session_handle, next_timeout);
-    }
-
     /// return the earliest live `str0m` timeout deadline
     ///
     /// stale heap entries are removed while searching

@@ -9,8 +9,6 @@
 //! stay with this owner. Room policy must already be projected into route gates.
 
 use core::hint::cold_path;
-#[cfg(feature = "internal-benchmarks")]
-use std::mem::take;
 use std::time::Instant;
 
 use o_sfu_telemetry::metrics::{
@@ -39,10 +37,6 @@ use crate::{
     packet_sink_registry::{PacketSinkRouteCache, RoomPacketSinkRegistry},
 };
 
-#[cfg(any(test, feature = "internal-benchmarks"))]
-#[path = "forward_flush/TESTS/test_support.rs"]
-pub(super) mod test_support;
-
 /// Effects produced while forwarding a batch on one RTC worker.
 pub(in super::super) struct ForwardingEffects<'a> {
     pub packet_sinks: &'a RoomPacketSinkRegistry,
@@ -61,8 +55,6 @@ pub(in super::super) struct PacketForwarder {
     pending_first_video_keyframes: Vec<PendingFirstVideoKeyframe>,
     rid_readiness_changed_sources: Vec<TransportMediaId>,
     dirty_source_policy_channel_ids: Vec<RoomInstanceId>,
-    #[cfg(feature = "internal-benchmarks")]
-    planned_forwards: usize,
 }
 
 struct PendingFirstVideoKeyframe {
@@ -80,8 +72,6 @@ impl Default for PacketForwarder {
             pending_first_video_keyframes: Vec::with_capacity(8),
             rid_readiness_changed_sources: Vec::with_capacity(8),
             dirty_source_policy_channel_ids: Vec::with_capacity(8),
-            #[cfg(feature = "internal-benchmarks")]
-            planned_forwards: 0,
         }
     }
 }
@@ -122,19 +112,10 @@ impl PacketForwarder {
                 effects.metrics.route_control[outcome].increment();
             }
             flush_packet_forwards(state, effects.metrics, packet, &self.forwards);
-            #[cfg(feature = "internal-benchmarks")]
-            {
-                self.planned_forwards = self.planned_forwards.saturating_add(self.forwards.len());
-            }
             self.forwards.clear();
         }
         finish_incoming_stats(state, effects.source_policy_signal, effects.metrics, self);
         self.observed_rids.clear();
-    }
-
-    #[cfg(feature = "internal-benchmarks")]
-    pub(in super::super) fn take_planned_forwards_for_benchmark(&mut self) -> usize {
-        take(&mut self.planned_forwards)
     }
 
     fn observe_rid_once(&mut self, src_media: TransportMediaId, rid: Rid) -> bool {

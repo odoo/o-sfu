@@ -14,7 +14,7 @@
 //! [`DemuxRecoveryState::clear_on_topology_change`]. Otherwise a previously
 //! rejected packet could remain hidden after it becomes valid.
 
-mod fingerprint;
+pub(crate) mod fingerprint;
 
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
@@ -81,12 +81,6 @@ impl PacketLoopRoutingMissKey {
             packet_fingerprint: packet_fingerprint(packet),
         }
     }
-}
-
-#[cfg(feature = "internal-benchmarks")]
-#[must_use]
-pub fn packet_fingerprint_for_benchmark(packet: &[u8]) -> u64 {
-    packet_fingerprint(packet)
 }
 
 /// exact packet bytes for one cached negative route decision

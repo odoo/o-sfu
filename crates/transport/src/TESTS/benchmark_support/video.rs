@@ -164,7 +164,11 @@ impl KeyframeCoalescingBenchFixture {
             };
             buffers.pending_keyframe_requests.push((
                 consumer_session,
-                PendingKeyframeRequest::benchmark_request(mid, None, kind),
+                PendingKeyframeRequest {
+                    consumer_mid: mid,
+                    consumer_rid: None,
+                    kind,
+                },
             ));
         }
 

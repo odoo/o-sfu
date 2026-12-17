@@ -206,13 +206,7 @@ pub(super) fn ensure_session_rtc_state(
             egress_bitrate: Arc::new(MediaBitrateCounter::new(started_at)),
             local_ice_ufrag,
             tcp_outbox_tx_by_peer: HashMap::new(),
-            #[cfg(test)]
-            max_bitrate_in: None,
-            #[cfg(test)]
-            max_bitrate_out: Some(max_bitrate_out),
             receiver_bwe_target: None,
-            #[cfg(test)]
-            receiver_bwe_str0m_update_count: 0,
             dtls_started: false,
             packet_loop_dirty: false,
             next_timeout: None,

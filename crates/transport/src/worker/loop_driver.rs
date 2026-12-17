@@ -103,7 +103,7 @@ pub(crate) enum PacketLoopTurnInput {
 /// after the turn has released mutable worker-state borrows
 pub(crate) struct PacketLoopTurn<C> {
     pub(super) buffers: PacketLoopBuffers,
-    pub(super) forwarder: PacketForwarder,
+    forwarder: PacketForwarder,
     delay_publisher: PacketLoopDelayPublisher,
     input_yield_budget: usize,
     ready_now_budget: usize,

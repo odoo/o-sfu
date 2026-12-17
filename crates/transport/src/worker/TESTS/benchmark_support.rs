@@ -85,16 +85,6 @@ mod turn {
         pub fn take_packets_for_benchmark(&mut self) -> Vec<ForwardedPacket> {
             take(&mut self.buffers.pending_packets)
         }
-
-        /// Reports and clears the forwarding destinations planned since the last
-        /// read.
-        ///
-        /// Scenario benchmarks use the count against dead-code elimination. A
-        /// turn plans and flushes one packet at a time and clears the plan in
-        /// between, so the forwarder accumulates the count during the turn.
-        pub fn take_planned_forwards_for_benchmark(&mut self) -> usize {
-            self.forwarder.take_planned_forwards_for_benchmark()
-        }
     }
 }
 

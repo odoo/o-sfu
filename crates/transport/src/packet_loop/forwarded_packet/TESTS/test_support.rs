@@ -1,5 +1,7 @@
 use std::{sync::Arc, time::Instant};
 
+#[cfg(test)]
+use str0m::rtp::SeqNo;
 use str0m::{
     media::{ExtensionValues, Frequency, Mid, Pt, Rid},
     rtp::{RtpHeader, Ssrc},
@@ -10,6 +12,22 @@ use crate::{
     TransportMediaId, TransportSessionKey,
     state::{PacketLoopState, slots::SessionHandle},
 };
+
+impl ForwardedPacket {
+    #[must_use]
+    pub(crate) const fn sampled_at(&self) -> Option<Instant> {
+        self.sampled_at
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn repair_identity(&self) -> Option<(Pt, Ssrc, SeqNo)> {
+        self.was_repair.then(|| {
+            let header = &self.header;
+            (header.payload_type, header.ssrc, self.sequence_number)
+        })
+    }
+}
 
 #[must_use]
 pub fn sample_forwarded_packet(

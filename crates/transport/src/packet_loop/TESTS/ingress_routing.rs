@@ -7,10 +7,7 @@ use str0m::ice::{StunMessage, TransId};
 
 use super::{PacketIndexProbe, packet_index_probe};
 use crate::{
-    state::{
-        RTCP_INGRESS_BUDGET_CAPACITY_BYTES, RTCP_INGRESS_BUDGET_REFILL_BYTES_PER_SECOND,
-        RtcpIngressBudget,
-    },
+    state::{RtcpIngressBudget, session},
     test_support::serialize_stun_message,
 };
 
@@ -61,8 +58,8 @@ fn rtcp_ingress_budget_rejects_without_spending_credit() {
     let now = Instant::now();
     let mut budget = RtcpIngressBudget::new(now);
 
-    assert!(!budget.try_charge(RTCP_INGRESS_BUDGET_CAPACITY_BYTES + 1, now));
-    assert!(budget.try_charge(RTCP_INGRESS_BUDGET_CAPACITY_BYTES, now));
+    assert!(!budget.try_charge(session::RTCP_INGRESS_BUDGET_CAPACITY_BYTES + 1, now));
+    assert!(budget.try_charge(session::RTCP_INGRESS_BUDGET_CAPACITY_BYTES, now));
     assert!(!budget.try_charge(1, now));
 }
 
@@ -71,10 +68,10 @@ fn rtcp_ingress_budget_refills_at_the_configured_rate() {
     let now = Instant::now();
     let mut budget = RtcpIngressBudget::new(now);
 
-    assert!(budget.try_charge(RTCP_INGRESS_BUDGET_CAPACITY_BYTES, now));
+    assert!(budget.try_charge(session::RTCP_INGRESS_BUDGET_CAPACITY_BYTES, now));
     assert!(!budget.try_charge(1, now));
     assert!(budget.try_charge(
-        RTCP_INGRESS_BUDGET_REFILL_BYTES_PER_SECOND,
+        session::RTCP_INGRESS_BUDGET_REFILL_BYTES_PER_SECOND,
         now + Duration::from_secs(1),
     ));
     assert!(!budget.try_charge(1, now + Duration::from_secs(1)));
@@ -85,12 +82,12 @@ fn rtcp_ingress_budget_retains_only_fractional_refill_below_capacity() {
     let now = Instant::now();
     let mut budget = RtcpIngressBudget::new(now);
 
-    assert!(budget.try_charge(RTCP_INGRESS_BUDGET_CAPACITY_BYTES, now));
+    assert!(budget.try_charge(session::RTCP_INGRESS_BUDGET_CAPACITY_BYTES, now));
     assert!(!budget.try_charge(1, now + Duration::from_micros(125)));
     assert!(budget.try_charge(1, now + Duration::from_micros(250)));
 
     let saturated_at = now + Duration::from_secs(3) + Duration::from_micros(375);
-    assert!(budget.try_charge(RTCP_INGRESS_BUDGET_CAPACITY_BYTES, saturated_at));
+    assert!(budget.try_charge(session::RTCP_INGRESS_BUDGET_CAPACITY_BYTES, saturated_at));
     assert!(!budget.try_charge(1, saturated_at + Duration::from_micros(125)));
     assert!(budget.try_charge(1, saturated_at + Duration::from_micros(250)));
 }

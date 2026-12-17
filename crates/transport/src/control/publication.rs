@@ -171,10 +171,6 @@ fn apply_projected_recv_streams(
             );
         }
     }
-    #[cfg(test)]
-    {
-        session_state.max_bitrate_in = Some(max_bitrate_in);
-    }
 }
 
 fn project_media_formats(

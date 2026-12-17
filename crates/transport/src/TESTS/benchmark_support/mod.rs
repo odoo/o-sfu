@@ -44,6 +44,6 @@ pub use video::{KeyframeCoalescingBenchFixture, RidReadinessBenchFixture};
 pub use worker::WorkerLoopBenchFixture;
 
 pub use super::{
-    consumer_egress::LocalRewriteBenchFixture,
-    packet_loop::routing_miss::packet_fingerprint_for_benchmark as routing_miss_packet_fingerprint,
+    consumer_egress::benchmark_support::LocalRewriteBenchFixture,
+    packet_loop::routing_miss::fingerprint::packet_fingerprint as routing_miss_packet_fingerprint,
 };

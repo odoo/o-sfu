@@ -17,7 +17,7 @@ use str0m::{
 
 use super::super::{
     codec,
-    packet_loop::{PacketForwarder, record_incoming_stats_for_benchmark},
+    packet_loop::{PacketForwarder, test_support::record_incoming_stats},
     state::{PacketLoopState, bitrate::BitrateRegistry},
     test_support::{
         BenchmarkPacketStaging, BenchmarkStreamIdentity, prepare_source_session_with_rid,
@@ -182,7 +182,7 @@ impl IncomingObservationBenchFixture {
             for packet in &mut self.buffers.pending_packets {
                 reset_packet_resolution(packet);
             }
-            record_incoming_stats_for_benchmark(
+            record_incoming_stats(
                 &mut self.state,
                 &self.source_policy_signal,
                 &self.worker_metrics,

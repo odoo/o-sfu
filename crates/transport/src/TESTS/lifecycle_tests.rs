@@ -6,7 +6,7 @@ use super::fixtures::*;
 use crate::{
     TransportSessionHealth,
     commands::{RtcWorkerCommand, WorkerMediaControlBatch},
-    packet_loop::{transport_health_from_event, transport_ice_state},
+    packet_loop::event_observation::{transport_health_from_event, transport_ice_state},
     worker::test_support::TestRtcWorker,
 };
 

@@ -10,7 +10,7 @@ use super::super::{
             KeyframeRequestTracker,
         },
         relay_registry::{RelayPacketMailbox, RelayTargetId},
-        route_control::{AUDIO_LEVEL_PROMOTION_OBSERVATIONS, PacketLayerGate},
+        route_control::{PacketLayerGate, active_speaker},
         route_table::{RidReadinessScratch, RouteTable},
         slots::{ConsumerStreamHandle, RouteDestinationHandle},
         source_route::{DecoderDelivery, MediaRouteDestination},
@@ -589,7 +589,7 @@ fn route_control_silence_inside_hold_window_does_not_dirty_room_policy() {
             .collect::<Vec<_>>(),
         [(
             ActiveSpeakerActivityState::Active,
-            AUDIO_LEVEL_PROMOTION_OBSERVATIONS
+            active_speaker::AUDIO_LEVEL_PROMOTION_OBSERVATIONS
         )]
     );
 }

@@ -33,22 +33,11 @@ pub(super) mod ingress;
 pub(super) mod ingress_routing;
 pub(super) mod io_failures;
 pub(super) mod routing_miss;
+#[cfg(any(test, feature = "internal-benchmarks"))]
+#[path = "TESTS/test_support.rs"]
+pub(super) mod test_support;
 pub(super) mod udp;
 
-#[cfg(test)]
-pub use event_observation::{transport_health_from_event, transport_ice_state};
-#[cfg(feature = "internal-benchmarks")]
-pub(super) use forward_flush::test_support::record_incoming_stats as record_incoming_stats_for_benchmark;
 pub(super) use forward_flush::{ForwardingEffects, PacketForwarder, drain_relay_packets};
-#[cfg(test)]
-pub(super) use forward_flush::{
-    finish_incoming_stats, record_incoming_packet, test_support::record_incoming_stats,
-};
 pub(super) use ingress::{IngressPacket, RtcIngress};
 pub use udp::{RtcUdpSocket, UdpReceiveTask};
-#[cfg(any(test, feature = "internal-benchmarks"))]
-pub(super) use {
-    forward_flush::flush_packet_forwards,
-    forwarding_destination::{ForwardingDestination, LocalRtcPacketDestination},
-    forwarding_planner::{PacketGateDecision, plan_forwards},
-};

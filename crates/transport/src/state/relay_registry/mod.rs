@@ -200,12 +200,6 @@ impl RelaySourceRegistration {
             .is_some_and(|registration| registration.active)
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub(in super::super) fn active_target_count(&self) -> usize {
-        self.active_targets.len()
-    }
-
     fn rebuild_mailboxes(&mut self) {
         self.active_targets = self
             .targets

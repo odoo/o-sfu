@@ -5,6 +5,7 @@ use str0m::media::Rid;
 use tracing::debug;
 
 use super::apply_src_decoder_ready;
+pub use super::keyframe::request_recovery_kf;
 use crate::{TransportMediaId, TransportSessionKey, state::PacketLoopState};
 
 /// updates packet-path readiness for one incoming producer rid

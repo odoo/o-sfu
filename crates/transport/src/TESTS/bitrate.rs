@@ -133,7 +133,7 @@ fn egress_bitrate_snapshot_reports_recent_session_bits() {
     counter.record(now + Duration::from_secs(1), 1);
 
     assert_eq!(
-        state.egress_bitrate_snapshot_at(&[session_key], now + Duration::from_secs(1)),
+        state.total_egress_bitrate_snapshot_at(now + Duration::from_secs(1)),
         Bitrate::from_bps(2_000)
     );
 }

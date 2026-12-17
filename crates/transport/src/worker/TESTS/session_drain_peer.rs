@@ -14,7 +14,7 @@ use str0m::{
     rtp::{RawPacket, RtpHeader, Ssrc, rtcp::Rtcp},
 };
 
-pub(super) struct TestDatagram {
+pub(crate) struct TestDatagram {
     pub(super) source: SocketAddr,
     pub(super) destination: SocketAddr,
     pub(super) contents: Vec<u8>,
@@ -31,7 +31,7 @@ impl TestDatagram {
         }
     }
 
-    pub(super) fn deliver(&self, rtc: &mut Rtc, now: Instant) -> Result<(), &'static str> {
+    pub(crate) fn deliver(&self, rtc: &mut Rtc, now: Instant) -> Result<(), &'static str> {
         let receive = Receive::new(self.proto, self.source, self.destination, &self.contents)
             .map_err(|_error| "test datagram should parse")?;
         rtc.handle_input(Input::Receive(now, receive))
@@ -84,8 +84,33 @@ fn poll_to_timeout(
     }
 }
 
-pub(super) fn drain_mutation(rtc: &mut Rtc) -> Result<(), &'static str> {
+pub(crate) fn drain_mutation(rtc: &mut Rtc) -> Result<(), &'static str> {
     poll_to_timeout(rtc, &mut VecDeque::new()).map(|_deadline| ())
+}
+
+/// Delivers `datagrams` to `rtc`, draining output after delivery per str0m
+/// mutation rules. Collects `select` results from events.
+pub(crate) fn deliver_collecting<T>(
+    rtc: &mut Rtc,
+    datagrams: &[TestDatagram],
+    now: Instant,
+    mut select: impl FnMut(Event) -> Option<T>,
+) -> Result<Vec<T>, &'static str> {
+    let mut selected = Vec::new();
+    for datagram in datagrams {
+        datagram.deliver(rtc, now)?;
+        loop {
+            match rtc
+                .poll_output()
+                .map_err(|_error| "receiver output should poll")?
+            {
+                Output::Event(event) => selected.extend(select(event)),
+                Output::Transmit(_) => {}
+                Output::Timeout(_) => break,
+            }
+        }
+    }
+    Ok(selected)
 }
 
 pub(super) fn take_written_rtp(
@@ -178,7 +203,7 @@ pub(super) fn deliver_rtp(
     }
 }
 
-pub(super) fn take_rtcp(rtc: &mut Rtc, now: Instant) -> Result<Vec<TestDatagram>, &'static str> {
+pub(crate) fn take_rtcp(rtc: &mut Rtc, now: Instant) -> Result<Vec<TestDatagram>, &'static str> {
     let mut outgoing = VecDeque::new();
     loop {
         let deadline = poll_to_timeout(rtc, &mut outgoing)?;
@@ -196,7 +221,7 @@ pub(crate) fn connect_rtc_pair(
     peer: &mut Rtc,
     server_addr: SocketAddr,
     peer_addr: SocketAddr,
-    mut now: Instant,
+    now: Instant,
 ) -> Result<Instant, &'static str> {
     let server_candidate = Candidate::host(server_addr, transport::UDP)
         .map_err(|_error| "server candidate should build")?;
@@ -227,13 +252,24 @@ pub(crate) fn connect_rtc_pair(
         .direct_api()
         .start_dtls(false)
         .map_err(|_error| "server DTLS should start")?;
+    exchange_until_connected(server, peer, now)
+}
 
+/// Starts `server` and `peer` timers with initial timeout input at `now`, then
+/// relays datagrams and due timeouts until connection. ICE and DTLS parameters
+/// must be set beforehand. Returns connection time.
+pub(crate) fn exchange_until_connected(
+    server: &mut Rtc,
+    peer: &mut Rtc,
+    mut now: Instant,
+) -> Result<Instant, &'static str> {
+    // str0m begins connectivity checks only after initial timeout input. Without
+    // that input, `Rtc` reports no near timeout for relay scheduling below.
     server
         .handle_input(Input::Timeout(now))
         .map_err(|_error| "server clock should start")?;
     peer.handle_input(Input::Timeout(now))
         .map_err(|_error| "peer clock should start")?;
-
     let mut to_server = VecDeque::new();
     let mut to_peer = VecDeque::new();
     let mut server_deadline = poll_to_timeout(server, &mut to_peer)?;

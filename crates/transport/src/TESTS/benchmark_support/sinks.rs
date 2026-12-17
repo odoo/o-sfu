@@ -11,7 +11,7 @@ use o_sfu_telemetry::metrics::{RtcRouteControlOutcome, RuntimeMetrics, WorkerMet
 use str0m::media::Mid;
 
 use super::super::{
-    packet_loop::{
+    packet_loop::test_support::{
         ForwardingDestination, PacketGateDecision, flush_packet_forwards, plan_forwards,
     },
     state::{PacketLoopState, media_registry::RegisteredMediaHandle},

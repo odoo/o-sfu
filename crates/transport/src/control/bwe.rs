@@ -23,23 +23,24 @@ pub(super) fn apply_receiver_bwe_target(
     let Some(session_state) = sessions.get_mut(update.session_key()) else {
         return Err(TransportAdapterError::InvalidInput);
     };
-    if session_state.receiver_bwe_target == Some(target) {
-        return Ok(());
+    let previous = session_state.receiver_bwe_target.replace(target);
+    if writes_bwe_target(previous, target) {
+        session_state
+            .rtc
+            .bwe()
+            .set_bitrate(SUSTAINED_SEND_MINIMUM, Str0mBitrate::bps(target.as_bps()));
     }
-    let previous = session_state.receiver_bwe_target;
-    session_state.receiver_bwe_target = Some(target);
-    // a first-ever zero target carries no send demand, so record it without
-    // seeding the str0m BWE with a zero desired bitrate
-    if target == Bitrate::zero() && previous.is_none() {
-        return Ok(());
-    }
-    #[cfg(test)]
-    {
-        session_state.receiver_bwe_str0m_update_count += 1;
-    }
-    session_state
-        .rtc
-        .bwe()
-        .set_bitrate(SUSTAINED_SEND_MINIMUM, Str0mBitrate::bps(target.as_bps()));
     Ok(())
 }
+
+/// Checks whether `target` requires str0m BWE update after `previous` target.
+///
+/// Missing `previous` counts as zero target. Initial zero target carries no
+/// send demand, keeping configured str0m BWE seed instead of zero desired rate.
+fn writes_bwe_target(previous: Option<Bitrate>, target: Bitrate) -> bool {
+    previous.unwrap_or(Bitrate::zero()) != target
+}
+
+#[cfg(test)]
+#[path = "TESTS/bwe.rs"]
+mod tests;

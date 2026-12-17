@@ -11,7 +11,7 @@ const U64_BYTES: usize = 8;
 /// usually differ before the exact byte comparison
 /// empty and short packets are still handled deterministically
 #[must_use]
-pub(super) fn packet_fingerprint(packet: &[u8]) -> u64 {
+pub fn packet_fingerprint(packet: &[u8]) -> u64 {
     let len = u64::try_from(packet.len()).unwrap_or(u64::MAX);
     let (prefix, suffix) = packet.first_chunk::<U64_BYTES>().map_or_else(
         || {

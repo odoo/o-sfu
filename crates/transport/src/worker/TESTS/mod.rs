@@ -56,29 +56,31 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     super::{
-        RtcWorker, RtcWorkerConfig, RtpProfile, bootstrap, codec,
+        RtcWorker, bootstrap, codec,
         commands::{RouteControlRequest, RtcWorkerCommand},
         consumer_egress::test_support::{SourceRtpIdentity, project_identity},
         egress::RtcEgress,
         packet_loop::{
-            ForwardingDestination, IngressPacket, PacketForwarder, PacketGateDecision, RtcIngress,
-            drain_relay_packets,
+            IngressPacket, PacketForwarder, RtcIngress, drain_relay_packets,
             event_observation::{RtcEventContext, observe_rtc_event},
-            finish_incoming_stats, flush_packet_forwards,
             ingress_routing::route_pkt_to_session_at,
-            plan_forwards, record_incoming_packet, record_incoming_stats,
             routing_miss::PacketLoopRoutingMissKey,
+            test_support::{
+                ForwardingDestination, PacketGateDecision, finish_incoming_stats,
+                flush_packet_forwards, plan_forwards, record_incoming_packet,
+                record_incoming_stats,
+            },
             udp::{RtcUdpSocket, UdpReceiveTask},
         },
         recovery::{PendingKeyframeRequest, drain_due_kf_retries, flush_pending_kf_reqs_at},
         state::{
-            PacketLoopState, RTCP_INGRESS_BUDGET_CAPACITY_BYTES, RtcNackTotals, RtcSnapshotState,
-            SharedRtcSocket,
+            PacketLoopState, RtcNackTotals, RtcSnapshotState, SharedRtcSocket,
             bitrate::BitrateRegistry,
             keyframe_tracker::KEYFRAME_REQUEST_RETRY_DELAY,
             media_registry::RegisteredMediaHandle,
             relay_registry::{ActiveRelayTarget, RelayPacketMailbox, RelayTargetId},
-            route_control::{AUDIO_LEVEL_PROMOTION_OBSERVATIONS, PacketLayerGate},
+            route_control::{PacketLayerGate, active_speaker},
+            session,
             slots::ConsumerStreamHandle,
             source_route::{DecoderDelivery, MediaRouteDestination},
         },
@@ -100,11 +102,13 @@ use super::{
         WaitPhaseSnapshot, next_timeout_deadline_at,
     },
     session_drain::{DirectStr0m, Str0mCalls},
+    session_drain_peer::{connect_rtc_pair, deliver_collecting, drain_mutation, take_written_rtp},
+    test_support,
 };
 use crate::{
-    ActiveSpeakerActivityState, Bitrate, CodecPreferences, MediaCodecFlags, ProducerActivity,
-    RtcUdpIoBackend, SourceActivityRevision, SourceActivityUpdate, SourcePolicySignal,
-    TransportMediaId, TransportSessionKey, TransportSourceKey, VideoBitrateLimits,
+    ActiveSpeakerActivityState, Bitrate, ProducerActivity, RtcUdpIoBackend, SourceActivityRevision,
+    SourceActivityUpdate, SourcePolicySignal, TransportMediaId, TransportSessionKey,
+    TransportSourceKey,
     packet_sink_registry::{
         PacketSink as MediaPacketSink, PacketSinkKind, PacketSinkRouteCache, RegisteredPacketSink,
         RoomPacketSinkRegistry,
@@ -288,7 +292,7 @@ fn exhaust_rtcp_ingress_budget(
     };
     if !session_state
         .rtcp_ingress_budget
-        .try_charge(RTCP_INGRESS_BUDGET_CAPACITY_BYTES, now)
+        .try_charge(session::RTCP_INGRESS_BUDGET_CAPACITY_BYTES, now)
     {
         return Err("fresh RTCP ingress budget should admit its full capacity");
     }
@@ -855,20 +859,7 @@ fn packet_loop_config_for_test() -> PacketLoopConfig {
     let metrics = Arc::new(RuntimeMetrics::default());
     let worker_metrics = metrics.register_worker(0);
     PacketLoopConfig {
-        worker: RtcWorkerConfig {
-            bitrate_limits: crate::SessionBitrateLimits::new(
-                Bitrate::from_mbps(8),
-                Bitrate::from_mbps(10),
-            ),
-            video_bitrate_limits: VideoBitrateLimits::default(),
-            profile: Arc::new(
-                RtpProfile::compile(MediaCodecFlags::default(), CodecPreferences::default())
-                    .unwrap_or_else(|_error| panic!("test RTP profile should compile")),
-            ),
-            media_quality_interval: None,
-            media_id_base: 0,
-            rtc_tcp_config: None,
-        },
+        worker: test_support::rtc_worker_config(Bitrate::from_mbps(8)),
         packet_sink_registry: Arc::new(RoomPacketSinkRegistry::default()),
         source_policy_signal: SourcePolicySignal::default(),
         metrics,
@@ -1588,6 +1579,10 @@ fn flush_packet_forwards_records_closed_relays_and_keeps_later_destinations() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "repaired packet checks cover wire output, sink delivery and relay forwarding"
+)]
 fn flush_packet_forwards_queues_normalized_repair_across_destinations() -> Result<(), &'static str>
 {
     let primary_ssrc = Ssrc::from(4_321);
@@ -1616,6 +1611,28 @@ fn flush_packet_forwards_queues_normalized_repair_across_destinations() -> Resul
         .users
         .get_mut(&consumer_session)
         .ok_or("consumer session missing after setup")?;
+    let started_at = Instant::now();
+    let mut peer = Rtc::builder().set_rtp_mode(true).build(started_at);
+    let now = connect_rtc_pair(
+        &mut consumer.rtc,
+        &mut peer,
+        SocketAddr::from(([127, 0, 0, 1], 45_053)),
+        SocketAddr::from(([127, 0, 0, 1], 45_054)),
+        started_at,
+    )?;
+    {
+        let mut api = peer.direct_api();
+        api.declare_media(consumer_mid, MediaKind::Video);
+        api.expect_stream_rx(Ssrc::from(227_001), None, consumer_mid, None);
+    }
+    drain_mutation(&mut peer)?;
+    consumer
+        .rtc
+        .direct_api()
+        .stream_tx_by_mid(consumer_mid, None)
+        .ok_or("consumer transmit stream should exist")?
+        .set_unpaced(true);
+    drain_mutation(&mut consumer.rtc)?;
     let consumer_stream = consumer.consumer_streams.allocate(consumer_mid);
     // A repair is admissible only after primary RTP exposes its gap.
     let arrived_at = Instant::now();
@@ -1662,17 +1679,29 @@ fn flush_packet_forwards_queues_normalized_repair_across_destinations() -> Resul
         &harness.buffers,
         &harness.forwards,
     );
-    let local_write = harness
-        .state
-        .users
-        .get(&consumer_session)
-        .and_then(|session| session.consumer_streams.last_local_write.as_ref())
-        .ok_or("local repair should be written")?;
-    assert!(local_write.0.is_next(after_gap.seq_no));
-    assert_eq!(local_write.1.as_ref(), normalized_payload);
     assert_eq!(
         drain_ready_sessions(&mut harness.state),
-        vec![consumer_session]
+        vec![consumer_session.clone()]
+    );
+    // Consumer output places repair packet in sequence gap before newer primary packet.
+    let repaired = take_written_rtp(
+        &mut harness
+            .state
+            .users
+            .get_mut(&consumer_session)
+            .ok_or("consumer session should remain after flush")?
+            .rtc,
+        now,
+        Ssrc::from(227_001),
+        after_gap.seq_no.as_u16().wrapping_sub(1),
+    )?;
+    let received = deliver_collecting(&mut peer, &[repaired], now, |event| match event {
+        Event::RtpPacket(packet) => Some(packet.payload),
+        _ => None,
+    })?;
+    assert_eq!(
+        received.iter().map(AsRef::as_ref).collect::<Vec<&[u8]>>(),
+        [normalized_payload.as_slice()]
     );
     assert_eq!(
         sink.last_packet(),
@@ -1985,7 +2014,7 @@ fn due_relay_observation_expires_in_same_pump() -> Result<(), &'static str> {
             .ok_or("test instant should support a short subtraction")?;
         // stop one observation short of promotion, so the relay packet promotes
         // the source inside the pump with a hold that has already expired
-        for _ in 1..AUDIO_LEVEL_PROMOTION_OBSERVATIONS {
+        for _ in 1..active_speaker::AUDIO_LEVEL_PROMOTION_OBSERVATIONS {
             state
                 .routes
                 .observe_audio_activity(source_id, Some(-32), observed_at);
@@ -2460,7 +2489,7 @@ fn repeated_active_audio_packets_do_not_republish_source_policy_dirty_room() {
     let mut forwarder = PacketForwarder::default();
 
     // promote the source first so the later packet only refreshes it
-    for _ in 0..AUDIO_LEVEL_PROMOTION_OBSERVATIONS {
+    for _ in 0..active_speaker::AUDIO_LEVEL_PROMOTION_OBSERVATIONS {
         buffers
             .pending_packets
             .push(sample_forwarded_packet_with_audio_level(

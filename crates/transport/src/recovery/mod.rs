@@ -27,16 +27,12 @@ mod feedback;
 mod keyframe;
 #[cfg(test)]
 #[path = "TESTS/support.rs"]
-mod test_support;
+pub(super) mod test_support;
 
 pub use decoder_readiness::apply_src_decoder_ready;
 pub use feedback::{PendingKeyframeRequest, drain_due_kf_retries, flush_pending_kf_reqs_at};
-#[cfg(test)]
-pub use keyframe::request_recovery_kf;
 pub use keyframe::{
     drain_due_publisher_kf, request_consumer_feedback_kf, request_source_recovery_kf,
     retry_source_kf, worker_request_consumer_kf, worker_request_remote_kf,
     worker_request_resumed_video_kf,
 };
-#[cfg(test)]
-pub use test_support::observe_src_rid_ready;
