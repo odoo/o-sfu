@@ -1,10 +1,27 @@
-//! Offer/answer ownership for worker-local RTC users.
+//! SDP offers and answers and the codec capabilities of each session.
 //!
-//! This module keeps the one-outstanding-offer rule local to the worker that
-//! owns the user's `str0m::Rtc`. It creates the initial server-authored offer,
-//! builds each follow-up offer from the session's queue of media changes,
-//! accepts remote answers and refreshes the worker-local state that answer
-//! application invalidates. [`state`] documents the queue contract.
+//! Negotiator owns each session's SDP transaction state, answer validation and
+//! projection into negotiated producer parameters, receive stream
+//! reconciliation, send stream grouping with MID reuse and SDP staging for
+//! added and removed media.
+//!
+//! Inputs: initial offer, renegotiation offer and answer commands, media add and
+//! remove staging calls from media lifecycle handlers, configured codec flags
+//! and preferences and bitrate limits.
+//!
+//! Outputs: server-authored SDP offers with upload slots and consumer MIDs,
+//! applied answers with negotiated producer parameters and client RTP
+//! capabilities, the compiled RTP profile and the VP8 payload-type mask used by
+//! packet inspection.
+//!
+//! Negotiator never registers media handles or forwarding routes, never forwards
+//! or inspects RTP packets, never touches sockets and never decides room policy.
+//! Media add and remove handlers call it for SDP staging while keeping media and
+//! route registration in worker state.
+//!
+//! Each session's SDP state is embedded in
+//! [`RtcSessionState`](super::state::RtcSessionState) and mutated only through
+//! Negotiator functions. [`state`] documents the queue contract.
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -50,7 +67,7 @@ mod simulcast;
 mod state;
 
 pub(super) use capabilities::{vp8_payload_type_mask, vp8_payload_type_matches, vp8_payload_types};
-pub(super) use media::{declare_send_stream, recv_encoding_identities, remove_send_streams};
+pub(super) use media::remove_send_streams;
 pub(crate) use profile::RtpProfile;
 use recv_stream::{RecvStreamRepair, StaleSsrcPolicy};
 pub(super) use retransmission::{
@@ -59,9 +76,8 @@ pub(super) use retransmission::{
 pub(super) use rid::{
     MAX_SEND_STREAMS, ParsedAnswerRids, initial_packet_gate as initial_consumer_packet_gate,
 };
-pub(super) use send_streams::SyncGroup;
+pub(super) use state::SessionSdpNegotiationState;
 use state::{PendingRecvStream, TakenOffer};
-pub(super) use state::{QueuedChange, SessionSdpNegotiationState};
 
 #[derive(Clone, Copy)]
 pub(super) struct OfferBootstrapConfig<'a> {
@@ -74,8 +90,8 @@ pub(super) struct OfferBootstrapConfig<'a> {
     pub(super) rtc_tcp_config: Option<RtcTcpConfig>,
 }
 
-/// Create the first local offer for a user after ensuring the worker has
-/// packet-loop state and the user still has no negotiated media.
+/// Create the first local offer for a session after ensuring the worker has
+/// packet-loop state and the session still has no negotiated media.
 ///
 /// The initial offer is reserved for the transport bootstrap and capability
 /// probe flow. Once media has been registered or an earlier initial offer is in
@@ -142,7 +158,7 @@ pub(super) fn worker_create_session_renegotiation_offer(
     let consumer_mids = state
         .consumer_media_snapshot(session_key)
         .into_iter()
-        .map(|(consumer_media, mid, _src_media)| (consumer_media, mid.to_string()))
+        .map(|(consumer_media, mid, _source_media)| (consumer_media, mid.to_string()))
         .collect();
     Ok(RtcSessionOffer::new(offer, upload_slots, consumer_mids))
 }
@@ -263,7 +279,7 @@ fn remove_declined_consumer_media(
     consumers: Vec<(TransportMediaId, Mid, TransportMediaId)>,
 ) -> Vec<TransportMediaId> {
     let mut declined = Vec::new();
-    for (consumer_media, mid, src_media) in consumers {
+    for (consumer_media, mid, source_media) in consumers {
         // A recvonly answer preserves the offerer's sendonly direction. If the
         // applied local direction is not sending, the answer declined the stream.
         // https://www.rfc-editor.org/rfc/rfc3264.html#section-6.1
@@ -276,7 +292,7 @@ fn remove_declined_consumer_media(
             continue;
         }
         declined.push(consumer_media);
-        state.remove_consumer_route(session_key, consumer_media, src_media);
+        state.remove_consumer_route(session_key, consumer_media, source_media);
         let Some(session_state) = state.users.get_mut(session_key) else {
             continue;
         };
@@ -346,7 +362,7 @@ fn apply_pending_recv_streams(
     max_bitrate_in: Bitrate,
 ) {
     // Answer-time recv refresh can recreate `StreamRx` bindings, so REMB must
-    // be re-set here to keep the inbound user cap alive across renegotiation.
+    // be re-set here to keep the inbound session cap alive across renegotiation.
     if session_state
         .sdp_negotiation
         .pending_recv_streams

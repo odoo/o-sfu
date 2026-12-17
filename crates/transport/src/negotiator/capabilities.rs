@@ -49,7 +49,7 @@ pub(super) fn primary_codec(parameters: &MediaStream) -> Option<&MediaCodec> {
         .map(RouterMediaFormat::codec)
 }
 
-pub(crate) fn router_payload_type(value: u8) -> Result<PayloadType, TransportAdapterError> {
+pub(super) fn router_payload_type(value: u8) -> Result<PayloadType, TransportAdapterError> {
     PayloadType::try_new(value).ok_or(TransportAdapterError::InvalidInput)
 }
 
@@ -61,7 +61,7 @@ pub(super) fn media_kind(payload: &PayloadParams) -> RouterMediaKind {
     }
 }
 
-pub(crate) fn header_extension(
+pub(super) fn header_extension(
     (id, extension): (u8, &Extension),
 ) -> Result<RouterHeaderExtension, TransportAdapterError> {
     let id = rfc_rtp::HeaderExtensionId::try_new(id).ok_or(TransportAdapterError::InvalidInput)?;
@@ -110,7 +110,7 @@ pub(super) fn rtx_capability(
     ))
 }
 
-pub(crate) fn media_format(
+pub(super) fn media_format(
     kind: RouterMediaKind,
     payload: &PayloadParams,
 ) -> Result<RouterMediaFormat, TransportAdapterError> {
@@ -125,7 +125,7 @@ pub(crate) fn media_format(
     ))
 }
 
-pub(crate) fn rtx_format(
+pub(super) fn rtx_format(
     kind: RouterMediaKind,
     payload: &PayloadParams,
 ) -> Result<Option<RouterMediaFormat>, TransportAdapterError> {
@@ -190,7 +190,7 @@ fn rtcp_feedback(payload: &PayloadParams) -> impl Iterator<Item = RtcpFeedback> 
     .map(|kind| RtcpFeedback::new(kind, None))
 }
 
-pub(crate) fn client_rtp_capabilities_from_sdp_answer(
+pub(super) fn client_rtp_capabilities_from_sdp_answer(
     answer: &SdpAnswer,
 ) -> Result<Option<MediaCapabilities>, TransportAdapterError> {
     let mut codecs = Vec::new();
@@ -228,7 +228,7 @@ pub(crate) fn client_rtp_capabilities_from_sdp_answer(
     Ok(Some(MediaCapabilities::new(codecs, header_extensions)))
 }
 
-pub(crate) fn answer_payload_params(mut payloads: Vec<PayloadParams>) -> Vec<PayloadParams> {
+pub(super) fn answer_payload_params(mut payloads: Vec<PayloadParams>) -> Vec<PayloadParams> {
     // O-SFU accepts Generic NACK only with a usable RTX mapping. RFC 4585 permits
     // Generic NACK without RTX, so this all-or-nothing projection is O-SFU policy.
     // https://www.rfc-editor.org/rfc/rfc4585.html#section-4.2

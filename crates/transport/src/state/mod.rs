@@ -49,7 +49,6 @@ pub(super) mod source_route;
 pub(super) mod ufrag_registry;
 pub(super) mod ufrag_worker_map;
 
-pub(super) use consumer_routes::ConsumerRouteRegistration;
 pub(super) use session::{RtcNackTotals, RtcSessionState, RtcpIngressBudget, muxed_rtp_ssrc};
 pub use snapshot::RtcSnapshotState;
 

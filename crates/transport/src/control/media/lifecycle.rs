@@ -1,10 +1,9 @@
 //! Worker-local media lifecycle for one RTC worker.
 //!
-//! Before a session's first answer, declarations change str0m directly. After
-//! it they queue an SDP change for the next offer. Media registers when it is
-//! declared in both cases, because route controls address it before that offer
-//! exists. The offer then binds its MID. Offer and answer transitions remain in
-//! [`negotiator`].
+//! Media registers when declared so route controls can address it before its
+//! offer exists. Direct pre-answer declarations bind their MIDs immediately,
+//! while [`negotiator`] queues post-answer additions and removals and binds
+//! queued MIDs when offers run.
 //!
 //! Worker commands are serialized through one mutable `PacketLoopState`.
 
@@ -14,27 +13,21 @@ use std::{
 };
 
 use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
-use str0m::{
-    bwe::Bitrate as Str0mBitrate,
-    media::{MediaKind, Mid},
-};
+use str0m::media::MediaKind;
 use tracing::{debug, warn};
 
 use super::AddSendMediaRequest;
 use crate::{
     Bitrate, TransportAdapterError, TransportMediaId, TransportResult, TransportSessionKey,
-    negotiator::{self, QueuedChange},
-    state::{
-        ConsumerRouteRegistration, PacketLoopState, RtcSessionState, bitrate::BitrateRegistry,
-        media_registry::RegisteredMediaHandle, slots::ConsumerStreamHandle,
-    },
+    negotiator,
+    state::{PacketLoopState, bitrate::BitrateRegistry, media_registry::RegisteredMediaHandle},
 };
 
 /// Removes one transport media and its dependent routes.
 ///
-/// Media no offer has bound leaves the negotiation queue. A negotiated MID
-/// queues its removal for the next offer, which frees a consumer's MID for
-/// another consumer. Missing media is already removed and succeeds.
+/// [`negotiator`] stages the SDP change (canceling a queued addition, queuing
+/// a negotiated removal or removing pre-answer media directly). Missing media
+/// is already removed and succeeds.
 ///
 /// # Errors
 ///
@@ -59,22 +52,12 @@ pub fn worker_remove_media(
         .users
         .get_mut(session_key)
         .ok_or(TransportAdapterError::InvalidInput)?;
-    match handle.mid() {
-        // Media no offer has bound only leaves the queue.
-        None => session_state
-            .sdp_negotiation
-            .cancel_addition(transport_media_id),
-        // Several handles may share one m-section. Disabling it while a sibling
-        // remains would invalidate that sibling's negotiated media.
-        Some(_) if mid_is_shared => {}
-        Some(mid) if session_state.sdp_negotiation.initial_offer_applied() => {
-            session_state
-                .sdp_negotiation
-                .queue
-                .push(QueuedChange::Remove(mid));
-        }
-        Some(mid) => session_state.rtc.direct_api().remove_media(mid),
-    }
+    session_state.sdp_negotiation.stage_media_removal(
+        &mut session_state.rtc,
+        transport_media_id,
+        handle.mid(),
+        mid_is_shared,
+    );
     state.unregister_media_handle(bitrate_registry, transport_media_id)
 }
 
@@ -90,54 +73,31 @@ pub fn worker_add_recv_media(
     max_bitrate_in: Bitrate,
     session_key: &TransportSessionKey,
     media_kind: MediaKind,
-    rtp_parameters: &RouterRtpParameters,
+    rtp_parameters: RouterRtpParameters,
 ) -> TransportResult<TransportMediaId> {
-    let Some(session_state) = state.users.get_mut(session_key) else {
+    if !state.users.contains_key(session_key) {
         return Err(TransportAdapterError::TransportUnavailable);
-    };
-    // A negotiated description must change through an offer. Before the
-    // first answer there is no remote description to keep in sync.
-    let mid = if session_state.sdp_negotiation.initial_offer_applied() {
-        None
-    } else {
-        let mid = transport_mid(rtp_parameters).unwrap_or_default();
-        let has_media = session_state.rtc.media(mid).is_some();
-        let recv_streams = negotiator::recv_encoding_identities(rtp_parameters);
-        {
-            let mut api = session_state.rtc.direct_api();
-            if !has_media {
-                api.declare_media(mid, media_kind);
-            }
-            for stream in recv_streams {
-                let stream_rx =
-                    api.expect_stream_rx(stream.ssrc, stream.repair_ssrc, mid, stream.rid);
-                stream_rx.suppress_nack(stream.repair_ssrc.is_none());
-                stream_rx.request_remb(Str0mBitrate::bps(max_bitrate_in.as_bps()));
-            }
-        }
-        state.mark_session_dirty(session_key);
-        Some(mid)
-    };
+    }
     let transport_media_id = state.register_media_handle(RegisteredMediaHandle::Producer {
         session_key: session_key.clone(),
-        mid,
+        mid: None,
     });
     if let Ok(mut bitrate) = bitrate_registry.lock() {
         let counter =
             bitrate.register_incoming_media(session_key, transport_media_id, Instant::now());
         state.register_incoming_bitrate_counter(transport_media_id, counter);
     }
-    if mid.is_none()
-        && let Some(session_state) = state.users.get_mut(session_key)
+    if let Some(session_state) = state.users.get_mut(session_key)
+        && let Some(mid) = session_state.sdp_negotiation.stage_recv_media(
+            &mut session_state.rtc,
+            transport_media_id,
+            media_kind,
+            rtp_parameters,
+            max_bitrate_in,
+        )
     {
-        session_state
-            .sdp_negotiation
-            .queue
-            .push(QueuedChange::AddRecv {
-                media: transport_media_id,
-                kind: media_kind,
-                rtp_parameters: rtp_parameters.clone(),
-            });
+        state.bind_mid(transport_media_id, mid);
+        state.mark_session_dirty(session_key);
     }
     debug!(
         user_id = ?session_key.user_id(),
@@ -191,38 +151,26 @@ pub fn worker_add_send_media(
                 return Err(error);
             }
         };
-    let Some(session_state) = state.users.get_mut(consumer_key) else {
+    if !state.users.contains_key(consumer_key) {
         if let Some(transaction) = remote_transaction {
             state.routes.rollback_remote_source(transaction);
         }
         return Err(TransportAdapterError::TransportUnavailable);
-    };
-    let (consumer_stream, mid) = if session_state.sdp_negotiation.initial_offer_applied() {
-        (ConsumerStreamHandle::default(), None)
-    } else {
-        let mid = transport_mid(consumer_rtp_parameters).unwrap_or_default();
-        declare_direct_send_media(session_state, mid, media_kind, consumer_rtp_parameters);
-        (session_state.consumer_streams.allocate(mid), Some(mid))
-    };
-    let transport_media_id = state.register_consumer_route(ConsumerRouteRegistration {
-        consumer_key,
-        consumer_stream,
-        consumer_mid: mid,
-        src_media,
-        consumer_rtp: consumer_rtp_parameters,
-        active,
-    });
-    if mid.is_some() {
+    }
+    let transport_media_id =
+        state.register_consumer_route(consumer_key, src_media, consumer_rtp_parameters, active);
+    if let Some(session_state) = state.users.get_mut(consumer_key)
+        && let Some(mid) = session_state.sdp_negotiation.stage_send_media(
+            &mut session_state.rtc,
+            transport_media_id,
+            media_kind,
+            src_key,
+            sync,
+            consumer_rtp_parameters,
+        )
+    {
+        state.bind_mid(transport_media_id, mid);
         state.mark_session_dirty(consumer_key);
-    } else if let Some(session_state) = state.users.get_mut(consumer_key) {
-        session_state
-            .sdp_negotiation
-            .queue
-            .push(QueuedChange::AddSend {
-                media: transport_media_id,
-                kind: media_kind,
-                sync_group: negotiator::SyncGroup::of(src_key, sync),
-            });
     }
     debug!(
         consumer_user_id = ?consumer_key.user_id(),
@@ -239,38 +187,4 @@ pub fn worker_add_send_media(
         "declared send-only media and registered media route for consumer"
     );
     Ok(transport_media_id)
-}
-
-/// Declares one RID-less downstream stream for the consumer.
-///
-/// Simulcast selection remains in `packet_gate`. Every selected producer RID is
-/// rewritten onto this one browser-visible RTP identity.
-fn declare_direct_send_media(
-    session_state: &mut RtcSessionState,
-    mid: Mid,
-    media_kind: MediaKind,
-    consumer_rtp_parameters: &RouterRtpParameters,
-) {
-    let has_media = session_state.rtc.media(mid).is_some();
-    let mut api = session_state.rtc.direct_api();
-    if !has_media {
-        api.declare_media(mid, media_kind);
-    }
-    let (ssrc, repair_ssrc) = negotiator::declare_send_stream(
-        &mut api,
-        mid,
-        negotiator::repair_enabled(consumer_rtp_parameters),
-    );
-    debug!(
-        ?mid,
-        ?media_kind,
-        ?ssrc,
-        ?repair_ssrc,
-        downstream_rid_policy = "single_ridless_stream",
-        "declared browser consumer RTP stream"
-    );
-}
-
-fn transport_mid(rtp_parameters: &RouterRtpParameters) -> Option<Mid> {
-    rtp_parameters.mid().map(Into::into)
 }

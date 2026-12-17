@@ -5,9 +5,9 @@
 //! [`PacketLoopState`](super::state::PacketLoopState) operations that keep
 //! session, media and route indexes consistent.
 //!
-//! [`negotiator`](super::negotiator) owns offer/answer exchange and answer
-//! projection. [`media`] handles media declaration, removal and controls for
-//! existing routes.
+//! [`negotiator`](super::negotiator) owns SDP offers, answers, media SDP
+//! staging and codec capabilities. [`media`] handles media registration,
+//! removal and controls for existing routes.
 //!
 //! Decoder recovery is shared with [`packet_loop`](super::packet_loop) through
 //! [`recovery`](super::recovery).

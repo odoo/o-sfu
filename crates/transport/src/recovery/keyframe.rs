@@ -522,27 +522,6 @@ fn producer_kf_target_rids(
         );
         return Vec::new();
     };
-    let mut candidate_rids = Vec::new();
-    if rid.is_none() {
-        for candidate_rid in session_state
-            .sdp_negotiation
-            .negotiated_producer_parameters
-            .get(&mid)
-            .into_iter()
-            .flat_map(|parameters| {
-                parameters
-                    .bindings()
-                    .filter_map(|binding| binding.rid().map(Rid::from))
-            })
-        {
-            push_unique_rid(&mut candidate_rids, candidate_rid);
-        }
-        if let Some(pending_streams) = session_state.sdp_negotiation.pending_recv_streams(mid) {
-            for candidate_rid in pending_streams.iter().filter_map(|stream| stream.rid) {
-                push_unique_rid(&mut candidate_rids, candidate_rid);
-            }
-        }
-    }
     let mut direct_api = session_state.rtc.direct_api();
     let mut target_rids = Vec::new();
     if let Some(rid) = rid {
@@ -550,7 +529,7 @@ fn producer_kf_target_rids(
             target_rids.push(Some(rid));
         }
     } else {
-        for candidate_rid in candidate_rids {
+        for candidate_rid in session_state.sdp_negotiation.producer_rids(mid) {
             if direct_api
                 .stream_rx_by_mid(mid, Some(candidate_rid))
                 .is_some()
@@ -573,12 +552,6 @@ fn producer_kf_target_rids(
         );
     }
     target_rids
-}
-
-fn push_unique_rid(rids: &mut Vec<Rid>, rid: Rid) {
-    if !rids.contains(&rid) {
-        rids.push(rid);
-    }
 }
 
 #[derive(Clone, Copy)]

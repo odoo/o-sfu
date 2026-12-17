@@ -1,17 +1,79 @@
-//! SDP projections of the media a session queues for its next offer.
+//! SDP projections and direct str0m media declarations for one session.
+
 use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
 use str0m::{
+    Rtc,
+    bwe::Bitrate as Str0mBitrate,
     change::DirectApi,
     media::{MediaKind, Mid},
     rtp::Ssrc,
 };
+use tracing::debug;
 
-use super::{PendingRecvStream, RtpProfile, simulcast, to_protocol_media_kind};
-use crate::{SessionUploadSlot, VideoBitrateLimits};
+use super::{PendingRecvStream, RtpProfile, retransmission, simulcast, to_protocol_media_kind};
+use crate::{Bitrate, SessionUploadSlot, VideoBitrateLimits};
+
+/// Declares recv-only media and receive streams directly in str0m before the
+/// first answer has been applied.
+pub(super) fn declare_direct_recv_media(
+    rtc: &mut Rtc,
+    media_kind: MediaKind,
+    rtp_parameters: &RouterRtpParameters,
+    max_bitrate_in: Bitrate,
+) -> Mid {
+    let (mid, mut api) = declare_direct_media(rtc, media_kind, rtp_parameters);
+    for stream in recv_encoding_identities(rtp_parameters) {
+        let stream_rx = api.expect_stream_rx(stream.ssrc, stream.repair_ssrc, mid, stream.rid);
+        stream_rx.suppress_nack(stream.repair_ssrc.is_none());
+        stream_rx.request_remb(Str0mBitrate::bps(max_bitrate_in.as_bps()));
+    }
+    mid
+}
+
+/// Declares one RID-less downstream stream directly in str0m before the first
+/// answer has been applied.
+///
+/// Simulcast selection remains in `packet_gate`. Every selected producer RID is
+/// rewritten onto this one browser-visible RTP identity.
+pub(super) fn declare_direct_send_media(
+    rtc: &mut Rtc,
+    media_kind: MediaKind,
+    consumer_rtp_parameters: &RouterRtpParameters,
+) -> Mid {
+    let (mid, mut api) = declare_direct_media(rtc, media_kind, consumer_rtp_parameters);
+    let (ssrc, repair_ssrc) = declare_send_stream(
+        &mut api,
+        mid,
+        retransmission::repair_enabled(consumer_rtp_parameters),
+    );
+    debug!(
+        ?mid,
+        ?media_kind,
+        ?ssrc,
+        ?repair_ssrc,
+        downstream_rid_policy = "single_ridless_stream",
+        "declared browser consumer RTP stream"
+    );
+    mid
+}
+
+fn declare_direct_media<'a>(
+    rtc: &'a mut Rtc,
+    media_kind: MediaKind,
+    rtp_parameters: &RouterRtpParameters,
+) -> (Mid, DirectApi<'a>) {
+    let mid = rtp_parameters.mid().map(Into::into).unwrap_or_default();
+    let has_media = rtc.media(mid).is_some();
+    let mut api = rtc.direct_api();
+    if !has_media {
+        api.declare_media(mid, media_kind);
+    }
+    (mid, api)
+}
 
 /// Declares the RID-less transmit stream of the send section `mid`, with an
 /// RTX stream when `repair`.
-pub(crate) fn declare_send_stream(
+pub(super) fn declare_send_stream(
     api: &mut DirectApi<'_>,
     mid: Mid,
     repair: bool,
@@ -41,7 +103,7 @@ pub(crate) fn remove_send_streams(api: &mut DirectApi<'_>, mid: Mid) {
     }
 }
 
-pub(crate) fn recv_encoding_identities(
+pub(super) fn recv_encoding_identities(
     rtp_parameters: &RouterRtpParameters,
 ) -> impl Iterator<Item = PendingRecvStream> + '_ {
     rtp_parameters.bindings().filter_map(|encoding| {
