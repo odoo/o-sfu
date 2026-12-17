@@ -33,7 +33,6 @@ mod media_lifecycle;
 mod ownership;
 mod route_delivery;
 mod schedule;
-mod session;
 mod session_lifecycle;
 mod snapshot;
 
@@ -44,16 +43,13 @@ pub(super) mod media_registry;
 pub(super) mod relay_registry;
 pub(super) mod route_control;
 pub(super) mod route_table;
+pub(super) mod session;
 pub(super) mod slots;
 pub(super) mod source_route;
 pub(super) mod ufrag_registry;
 pub(super) mod ufrag_worker_map;
 
 pub(super) use consumer_routes::ConsumerRouteRegistration;
-#[cfg(test)]
-pub(super) use session::{
-    RTCP_INGRESS_BUDGET_CAPACITY_BYTES, RTCP_INGRESS_BUDGET_REFILL_BYTES_PER_SECOND,
-};
 pub(super) use session::{RtcNackTotals, RtcSessionState, RtcpIngressBudget, muxed_rtp_ssrc};
 pub use snapshot::RtcSnapshotState;
 

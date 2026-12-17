@@ -29,12 +29,13 @@ use str0m::{
 };
 use tracing::debug;
 
+#[cfg(feature = "internal-benchmarks")]
+#[path = "TESTS/benchmark_support.rs"]
+pub(super) mod benchmark_support;
 mod streams;
 #[cfg(test)]
 #[path = "TESTS/support.rs"]
 pub(super) mod test_support;
-#[cfg(feature = "internal-benchmarks")]
-pub use self::streams::benchmark_support::LocalRewriteBenchFixture;
 pub(super) use self::streams::{ConsumerStreamStore, RTX_CACHE_MAX_PACKETS, rotate_rtx_cache};
 use self::streams::{ProjectedIdentity, SourceRtpIdentity, SourceTransition};
 use super::{codec, state::slots::ConsumerStreamHandle};
@@ -161,10 +162,6 @@ impl LocalPacketDestination {
             );
             (identity, repairable_primary_ssrc)
         };
-        #[cfg(test)]
-        {
-            consumer_streams.last_local_write = Some((identity.seq_no, Arc::clone(rtp.payload)));
-        }
         let Some(primary_ssrc) = repairable_primary_ssrc else {
             return Some(rtp.payload.len());
         };

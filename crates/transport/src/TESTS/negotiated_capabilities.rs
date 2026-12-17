@@ -6,7 +6,7 @@ use o_sfu_router::{
     rtp::{CodecSetting, RtcpFeedbackKind},
 };
 
-use super::client_rtp_capabilities_from_answer;
+use crate::fuzz_support::client_rtp_capabilities_from_answer;
 
 const CHROMIUM_OPTIONAL_CODECS_ANSWER: &str =
     include_str!("testdata/chromium_optional_codecs_answer.sdp");

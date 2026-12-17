@@ -161,14 +161,6 @@ fn rtcp_feedback(payload: &PayloadParams) -> impl Iterator<Item = RtcpFeedback> 
     .map(|kind| RtcpFeedback::new(kind, None))
 }
 
-#[must_use]
-#[cfg(any(test, fuzzing))]
-pub fn client_rtp_capabilities_from_answer(answer_sdp: &str) -> Option<MediaCapabilities> {
-    super::retransmission::validate_answer_sdp(answer_sdp).ok()?;
-    let answer = SdpAnswer::from_sdp_string(answer_sdp).ok()?;
-    client_rtp_capabilities_from_sdp_answer(&answer).unwrap_or_default()
-}
-
 pub(crate) fn client_rtp_capabilities_from_sdp_answer(
     answer: &SdpAnswer,
 ) -> Result<Option<MediaCapabilities>, TransportAdapterError> {

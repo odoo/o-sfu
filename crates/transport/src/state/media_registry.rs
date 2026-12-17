@@ -26,6 +26,9 @@ use super::{
 use crate::{RoomInstanceId, TransportMediaId, TransportSessionKey};
 
 mod clock;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "media_registry/TESTS/test_support.rs"]
+mod test_support;
 
 use clock::{ClockAnchor, MAX_REPORT_AGE, PublisherClock, SenderClock};
 
@@ -862,18 +865,6 @@ impl PacketLoopState {
         }) {
             encoding.clock.sender = Some(SenderClock::new(cname, feedback, anchor));
         }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(in super::super) fn consumer_src_media_for_mid(
-        &self,
-        consumer_key: &TransportSessionKey,
-        consumer_mid: Mid,
-    ) -> Option<TransportMediaId> {
-        self.session_media
-            .get(consumer_key)
-            .and_then(|consumer_lookup| consumer_lookup.consumer_mids.get(&consumer_mid))
-            .map(|binding| binding.src_media)
     }
 
     /// resolve consumer RTCP feedback to the currently active producer target

@@ -14,6 +14,10 @@ use super::super::{
 };
 use crate::{TransportAdapterError, TransportMediaId, TransportSourceKey};
 
+#[cfg(any(test, feature = "internal-benchmarks"))]
+#[path = "remote/TESTS/test_support.rs"]
+mod test_support;
+
 #[derive(Debug, Default)]
 pub(super) struct RemoteSources {
     registrations: BTreeMap<TransportMediaId, RemoteSourceRegistration>,
@@ -202,19 +206,5 @@ impl RemoteSourceRegistration {
 
     pub fn cloned_control_path(&self) -> (TransportSourceKey, RemoteSourceControl) {
         (self.source.clone(), self.control.clone())
-    }
-
-    /// Returns the gate the source worker has not accepted yet.
-    #[cfg(test)]
-    pub const fn pending_gate(&self) -> Option<PacketLayerGate> {
-        match self.delivery {
-            Delivery::Add { .. } | Delivery::Gate => Some(self.gate),
-            Delivery::Done => None,
-        }
-    }
-
-    #[cfg(feature = "internal-benchmarks")]
-    pub const fn has_pending_gate(&self) -> bool {
-        !matches!(self.delivery, Delivery::Done)
     }
 }

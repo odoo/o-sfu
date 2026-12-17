@@ -21,7 +21,6 @@ use str0m::media::{Frequency, Mid};
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::{
-    RtcWorkerConfig, RtpProfile,
     commands::{
         RelayTarget, RouteControlRequest, RtcWorkerCommand, WorkerMediaControlBatch,
         WorkerMediaControlBatchOutcome,
@@ -41,14 +40,13 @@ use super::super::{
         test_transport_session_key,
     },
     worker::{
-        PacketLoopConfig, PacketLoopDelaySnapshot, benchmark_support::BenchmarkTurnInput,
+        self, PacketLoopConfig, PacketLoopDelaySnapshot, benchmark_support::BenchmarkTurnInput,
         loop_driver::PacketLoopTurn, session_drain::DirectStr0m,
     },
 };
 use crate::{
-    Bitrate, CodecPreferences, MediaCodecFlags, ProducerActivity, SessionBitrateLimits,
-    SourceActivityRevision, SourceActivityUpdate, SourcePolicySignal, TransportMediaId,
-    TransportResult, TransportSourceKey, VideoBitrateLimits, egress::TcpEgress,
+    Bitrate, ProducerActivity, SourceActivityRevision, SourceActivityUpdate, SourcePolicySignal,
+    TransportMediaId, TransportResult, TransportSourceKey, egress::TcpEgress,
     packet_sink_registry::RoomPacketSinkRegistry, route_control::ProducerRouteControl,
 };
 
@@ -137,20 +135,7 @@ impl InterleavedRelayActivityBenchFixture {
         let (inbound_relay_tx, inbound_relay_rx) = mpsc::channel(1);
         let metrics = Arc::new(RuntimeMetrics::default());
         let config = PacketLoopConfig {
-            worker: RtcWorkerConfig {
-                bitrate_limits: SessionBitrateLimits::new(
-                    Bitrate::from_mbps(8),
-                    Bitrate::from_mbps(10),
-                ),
-                video_bitrate_limits: VideoBitrateLimits::default(),
-                profile: Arc::new(
-                    RtpProfile::compile(MediaCodecFlags::default(), CodecPreferences::default())
-                        .expect("benchmark RTP profile should compile"),
-                ),
-                media_quality_interval: None,
-                media_id_base: 0,
-                rtc_tcp_config: None,
-            },
+            worker: worker::test_support::rtc_worker_config(Bitrate::from_mbps(8)),
             packet_sink_registry: Arc::new(RoomPacketSinkRegistry::default()),
             source_policy_signal: SourcePolicySignal::default(),
             metrics: Arc::clone(&metrics),

@@ -8,7 +8,8 @@ use tokio::sync::mpsc;
 use super::super::{
     commands::{RelayTarget, RtcWorkerCommand},
     packet_loop::{
-        ForwardingDestination, PacketGateDecision, forwarded_packet::ForwardedPacket, plan_forwards,
+        forwarded_packet::ForwardedPacket,
+        test_support::{ForwardingDestination, PacketGateDecision, plan_forwards},
     },
     state::{
         PacketLoopState,

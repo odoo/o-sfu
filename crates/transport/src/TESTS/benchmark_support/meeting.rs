@@ -107,19 +107,20 @@ use str0m::{
 use tokio::sync::mpsc;
 
 use super::super::{
-    RtcWorkerConfig, RtpProfile, bootstrap, codec,
+    bootstrap, codec,
     commands::{RelayTarget, RtcWorkerCommand, WorkerMediaControlBatch},
-    control::apply_media_control_batch,
+    control::media::apply_media_control_batch,
     packet_loop::{
-        event_observation::observe_rtc_event_for_benchmark, forwarded_packet::ForwardedPacket,
+        event_observation::{RtcEventContext, observe_rtc_event},
+        forwarded_packet::ForwardedPacket,
     },
     recovery::PendingKeyframeRequest,
     state::{
-        PacketLoopState, RtcSnapshotState,
+        PacketLoopState, RtcNackTotals, RtcSnapshotState,
         bitrate::BitrateRegistry,
         media_registry::RegisteredMediaHandle,
         relay_registry::{RelayPacketMailbox, RelayTargetId},
-        route_control::{ACTIVE_SPEAKER_AUDIO_LEVEL_SPEECH_THRESHOLD_DBOV, PacketLayerGate},
+        route_control::{PacketLayerGate, active_speaker},
         slots::{RouteDestinationHandle, SessionHandle},
         source_route::{DecoderDelivery, MediaRouteDestination},
     },
@@ -128,16 +129,15 @@ use super::super::{
         sample_local_forwarded_packet_for_benchmark, test_transport_session_key,
     },
     worker::{
-        PacketLoopConfig, PacketLoopDelaySnapshot, benchmark_support::BenchmarkTurnInput,
+        self, PacketLoopConfig, PacketLoopDelaySnapshot, benchmark_support::BenchmarkTurnInput,
         loop_driver::PacketLoopTurn, session_drain::DirectStr0m,
     },
 };
 use crate::{
-    ActiveSpeakerActivityReason, ActiveSpeakerSourceDiagnostic, Bitrate, CodecPreferences,
-    MediaCodecFlags, ProducerActivity, ReceiverBweTargetUpdate, SessionBitrateLimits,
-    SourceActivityRevision, SourceActivityUpdate, SourcePolicySignal,
+    ActiveSpeakerActivityReason, ActiveSpeakerSourceDiagnostic, Bitrate, ProducerActivity,
+    ReceiverBweTargetUpdate, SourceActivityRevision, SourceActivityUpdate, SourcePolicySignal,
     SourcePolicyUpdateSubscription, TransportConsumerRoute, TransportMediaId, TransportSessionKey,
-    TransportSourceKey, VideoBitrateLimits, packet_sink_registry::RoomPacketSinkRegistry,
+    TransportSourceKey, packet_sink_registry::RoomPacketSinkRegistry,
     route_control::ProducerRouteControl,
 };
 
@@ -284,7 +284,6 @@ const DEFAULT_RECEIVER_BANDWIDTH_BPS: u64 = 1_000_000;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MeetingWorkProfile {
     pub observed_packets: usize,
-    pub planned_forwards: usize,
     pub relay_packets_consumed: usize,
     pub egress_bitrate_samples: usize,
     /// most sources the audio policy ever held as active speakers at once
@@ -318,7 +317,6 @@ impl MeetingWorkProfile {
     pub fn total_work(self) -> usize {
         [
             self.observed_packets,
-            self.planned_forwards,
             self.relay_packets_consumed,
             self.egress_bitrate_samples,
             self.max_active_speakers,
@@ -491,6 +489,8 @@ pub struct MeetingFlowBenchFixture<const SAMPLED: bool = false> {
     ticks: usize,
     now: Instant,
     profile: MeetingWorkProfile,
+    /// worker forwarded-packet total recorded during `profile` reset
+    forwarded_before_profile: u64,
 }
 
 impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
@@ -513,6 +513,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
         let mut fixture = Self::build(seconds);
         fixture.run_ticks(ticks_for_seconds(1));
         fixture.profile = MeetingWorkProfile::default();
+        fixture.forwarded_before_profile = fixture.forwarded_packets();
         fixture
     }
 
@@ -542,6 +543,19 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
     /// still reaches the branches it was built for
     pub const fn work_profile(&self) -> MeetingWorkProfile {
         self.profile
+    }
+
+    /// sums worker forwarded-packet metrics recorded by production forward loop
+    ///
+    /// setup and teardown code calls this, keeping registry lock and counter
+    /// access outside measured benchmark runs
+    fn forwarded_packets(&self) -> u64 {
+        self.metrics
+            .worker_totals()
+            .forwarded_packets
+            .iter()
+            .map(|(_, packets)| *packets)
+            .fold(0, u64::saturating_add)
     }
 
     /// reports which active-speaker decisions the audio policy actually reached
@@ -616,10 +630,6 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             &mut self.relay_rx,
             turn_input,
         );
-        self.profile.planned_forwards = self
-            .profile
-            .planned_forwards
-            .saturating_add(self.turn.take_planned_forwards_for_benchmark());
         self.recycle_tick_packets();
         self.consume_relay_mailboxes();
         self.sample_egress_bitrate(tick);
@@ -718,7 +728,10 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
                     profile.extensionless_observations =
                         profile.extensionless_observations.saturating_add(1);
                 }
-                Some(level) if level >= ACTIVE_SPEAKER_AUDIO_LEVEL_SPEECH_THRESHOLD_DBOV => {
+                Some(level)
+                    if level
+                        >= active_speaker::ACTIVE_SPEAKER_AUDIO_LEVEL_SPEECH_THRESHOLD_DBOV =>
+                {
                     profile.speech_observations = profile.speech_observations.saturating_add(1);
                 }
                 Some(_) => {
@@ -918,11 +931,11 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
                 };
                 (
                     destination.route.consumer_session_key().clone(),
-                    PendingKeyframeRequest::benchmark_request(
-                        destination.mid,
-                        Some(Rid::from(rid)),
-                        KeyframeRequestKind::Pli,
-                    ),
+                    PendingKeyframeRequest {
+                        consumer_mid: destination.mid,
+                        consumer_rid: Some(Rid::from(rid)),
+                        kind: KeyframeRequestKind::Pli,
+                    },
                 )
             })
             .collect::<Vec<_>>();
@@ -1025,7 +1038,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             .bitrate_registry
             .lock()
             .expect("meeting benchmark bitrate registry should lock")
-            .egress_bitrate_snapshot_at(&self.session_keys, self.now)
+            .total_egress_bitrate_snapshot_at(self.now)
             > Bitrate::zero()
         {
             self.profile.egress_bitrate_samples =
@@ -1062,18 +1075,19 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
         }
         let sample = tick / BWE_TICKS;
         for (participant, entry) in self.participants.iter().enumerate() {
-            observe_rtc_event_for_benchmark(
-                &self.snapshot_state,
-                &self.metrics,
-                &self.worker_metrics,
-                &self.source_policy_signal,
-                ROOM_ID,
-                &entry.session_key,
-                &Event::EgressBitrateEstimate(BweKind::Twcc {
+            observe_rtc_event(RtcEventContext {
+                snapshot_state: &self.snapshot_state,
+                metrics: &self.metrics,
+                worker_metrics: &self.worker_metrics,
+                nack_totals: &mut RtcNackTotals::default(),
+                source_policy_signal: &self.source_policy_signal,
+                room_id: ROOM_ID,
+                session_key: &entry.session_key,
+                event: &Event::EgressBitrateEstimate(BweKind::Twcc {
                     estimate: Str0mBitrate::from(receiver_bandwidth_bps(sample, participant)),
                     can_probe: true,
                 }),
-            );
+            });
         }
         let updates = self
             .participants
@@ -1168,22 +1182,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
         let source_policy_signal = SourcePolicySignal::default();
         let source_policy_updates = source_policy_signal.subscribe();
         let packet_loop_config = PacketLoopConfig {
-            worker: RtcWorkerConfig {
-                bitrate_limits: SessionBitrateLimits::new(
-                    Bitrate::from_mbps(8),
-                    Bitrate::from_mbps(10),
-                ),
-                video_bitrate_limits: VideoBitrateLimits::default(),
-                profile: Arc::new(
-                    RtpProfile::compile(MediaCodecFlags::default(), CodecPreferences::default())
-                        .unwrap_or_else(|_error| {
-                            panic!("meeting benchmark RTP profile should compile")
-                        }),
-                ),
-                media_quality_interval: None,
-                media_id_base: 0,
-                rtc_tcp_config: None,
-            },
+            worker: worker::test_support::rtc_worker_config(Bitrate::from_mbps(8)),
             packet_sink_registry: Arc::new(RoomPacketSinkRegistry::default()),
             source_policy_signal: source_policy_signal.clone(),
             metrics: Arc::clone(&metrics),
@@ -1223,6 +1222,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             ticks: ticks_for_seconds(seconds),
             now: Instant::now(),
             profile: MeetingWorkProfile::default(),
+            forwarded_before_profile: 0,
         };
         fixture.install_sessions();
         fixture.session_keys = fixture
@@ -1900,10 +1900,12 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             "every tick must observe at least one packet, got {}",
             profile.observed_packets
         );
+        let forwarded_packets = self
+            .forwarded_packets()
+            .saturating_sub(self.forwarded_before_profile);
         assert!(
-            profile.planned_forwards > profile.observed_packets,
-            "fanout must plan more destinations than observed packets, got {} for {}",
-            profile.planned_forwards,
+            forwarded_packets > u64::try_from(profile.observed_packets).unwrap_or(u64::MAX),
+            "fanout must forward more packets than it observed, got {forwarded_packets} for {}",
             profile.observed_packets
         );
         assert!(

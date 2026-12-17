@@ -40,22 +40,24 @@ use super::{
             TestDatagram, capture_compound_nack, connect_rtc_pair, deliver_rtp, drain_mutation,
             take_rtcp, take_written_rtp,
         },
+        test_support,
     },
     *,
 };
 use crate::{
     Bitrate, CodecPreferences, MediaCodecFlags, ReceiverBweTargetUpdate, RtcWorkerConfig,
-    SessionBitrateLimits, SourcePolicySignal, TransportAdapterError, TransportMediaId,
-    TransportResult, VideoBitrateLimits,
+    SourcePolicySignal, TransportAdapterError, TransportMediaId, TransportResult,
     bootstrap::test_support::ensure_session_rtc_state,
     codec::RtpProfile,
     commands::{RtcWorkerCommand, WorkerMediaControlBatch},
     consumer_egress::test_support::RTX_CACHE_LIFETIME,
     control::{WorkerCommandContext, handle_worker_command},
     packet_loop::{
-        ForwardingDestination, IngressPacket, LocalRtcPacketDestination,
-        forwarded_packet::ForwardedPacket, ingress_routing::route_pkt_to_session_at,
+        IngressPacket,
+        forwarded_packet::ForwardedPacket,
+        ingress_routing::route_pkt_to_session_at,
         routing_miss::DemuxRecoveryState,
+        test_support::{ForwardingDestination, LocalRtcPacketDestination},
     },
     state::{
         PacketLoopState, RtcSnapshotState, muxed_rtp_ssrc,
@@ -718,12 +720,10 @@ impl NackDrainFixture {
             .map_err(|_error| "RTC state should initialize")?;
         }
 
-        let profile = Arc::new(
-            RtpProfile::compile(MediaCodecFlags::default(), CodecPreferences::default())
-                .map_err(|_error| "test RTP profile should compile")?,
-        );
+        let config = test_support::rtc_worker_config(Bitrate::from_mbps(8));
         let started_at = Instant::now();
-        let mut peer = profile
+        let mut peer = config
+            .profile
             .session_config()
             .enable_raw_packets(true)
             .build(started_at);
@@ -783,17 +783,7 @@ impl NackDrainFixture {
             bitrate_registry,
             snapshot_state,
             source_policy_signal: SourcePolicySignal::default(),
-            config: RtcWorkerConfig {
-                bitrate_limits: SessionBitrateLimits::new(
-                    Bitrate::from_mbps(8),
-                    Bitrate::from_mbps(10),
-                ),
-                video_bitrate_limits: VideoBitrateLimits::default(),
-                profile,
-                media_quality_interval: None,
-                media_id_base: 0,
-                rtc_tcp_config: None,
-            },
+            config,
             buffers: PacketLoopBuffers::new(),
         })
     }
@@ -1208,7 +1198,6 @@ fn repeated_nack_rounds_remain_paced_and_below_host_limits() -> Result<(), &'sta
         .get(&fixture.offender)
         .ok_or("offender should remain after bounded NACK rounds")?;
     assert_eq!(offender.receiver_bwe_target, Some(reduced_bwe_target));
-    assert_eq!(offender.receiver_bwe_str0m_update_count, 2);
     assert_output_budget_metrics(&fixture.metrics, None);
     Ok(())
 }

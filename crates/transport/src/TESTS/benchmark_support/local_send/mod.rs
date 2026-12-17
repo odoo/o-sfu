@@ -13,7 +13,8 @@ use str0m::{
 use super::super::{
     bootstrap,
     packet_loop::{
-        ForwardingDestination, LocalRtcPacketDestination, forwarded_packet::ForwardedPacket,
+        forwarded_packet::ForwardedPacket,
+        test_support::{ForwardingDestination, LocalRtcPacketDestination},
     },
     state::{
         PacketLoopState,
@@ -23,7 +24,7 @@ use super::super::{
     },
     test_support::{sample_forwarded_packet, test_transport_session_key},
 };
-use crate::{Bitrate, TransportMediaId, TransportSessionKey};
+use crate::{Bitrate, TransportMediaId};
 
 const LOCAL_SEND_PACKETS: usize = 512;
 const LOCAL_SEND_PAYLOAD: &[u8] = b"payload";
@@ -33,7 +34,6 @@ pub struct LocalSendBenchFixture {
     state: PacketLoopState,
     bitrate_registry: BitrateRegistry,
     egress_bitrate: Arc<MediaBitrateCounter>,
-    session_keys: [TransportSessionKey; 1],
     observed_at: Instant,
     packet: ForwardedPacket,
     destination: LocalRtcPacketDestination,
@@ -118,7 +118,6 @@ impl LocalSendBenchFixture {
             state,
             bitrate_registry,
             egress_bitrate: counter,
-            session_keys: [consumer],
             observed_at,
             packet,
             destination,
@@ -150,14 +149,14 @@ impl LocalSendBenchFixture {
         self.warmup_bytes == measured_bytes
             && self.sent_packets == LOCAL_SEND_PACKETS
             && self.sent_bytes == u64::try_from(measured_bytes).unwrap_or(u64::MAX)
-            && self.bitrate_registry.egress_bitrate_snapshot_at(
-                &self.session_keys,
-                self.observed_at + Duration::from_secs(1),
-            ) == Bitrate::from_bps(
-                u64::try_from(total_bytes)
-                    .unwrap_or(u64::MAX)
-                    .saturating_mul(8),
-            )
+            && self
+                .bitrate_registry
+                .total_egress_bitrate_snapshot_at(self.observed_at + Duration::from_secs(1))
+                == Bitrate::from_bps(
+                    u64::try_from(total_bytes)
+                        .unwrap_or(u64::MAX)
+                        .saturating_mul(8),
+                )
     }
 }
 

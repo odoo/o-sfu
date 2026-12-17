@@ -114,10 +114,6 @@ pub fn worker_add_recv_media(
                     api.expect_stream_rx(stream.ssrc, stream.repair_ssrc, mid, stream.rid);
                 stream_rx.suppress_nack(stream.repair_ssrc.is_none());
                 stream_rx.request_remb(Str0mBitrate::bps(max_bitrate_in.as_bps()));
-                #[cfg(test)]
-                {
-                    session_state.max_bitrate_in = Some(max_bitrate_in);
-                }
             }
         }
         state.mark_session_dirty(session_key);

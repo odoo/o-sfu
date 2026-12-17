@@ -94,6 +94,20 @@ pub(super) fn collect_ready_session_keys(
         .collect()
 }
 
+#[cfg(test)]
+impl super::state::PacketLoopState {
+    pub(crate) fn update_session_timeout(
+        &mut self,
+        session_key: &TransportSessionKey,
+        next_timeout: Option<Instant>,
+    ) {
+        let Some(session_handle) = self.users.handle_for_key(session_key) else {
+            return;
+        };
+        self.update_session_timeout_by_handle(session_handle, next_timeout);
+    }
+}
+
 #[cfg(any(test, feature = "internal-benchmarks"))]
 #[must_use]
 pub fn test_transport_session_key(

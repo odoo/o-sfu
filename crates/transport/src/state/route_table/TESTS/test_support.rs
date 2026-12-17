@@ -1,7 +1,11 @@
+#[cfg(test)]
 use o_sfu_model::UserId;
+#[cfg(test)]
 use tokio::sync::mpsc;
+#[cfg(test)]
 use tracing::debug;
 
+#[cfg(test)]
 use super::{
     super::{
         super::{
@@ -10,10 +14,38 @@ use super::{
         },
         relay_registry::RelayPacketMailbox,
     },
-    ActiveRelayTarget, Duration, Instant, PacketLayerGate, RelayTargetId, Rid, RouteSource,
-    RouteTable, TransportAdapterError, TransportMediaId, TransportSourceKey,
+    ActiveRelayTarget, Duration, Instant, RelayTargetId, Rid, TransportAdapterError,
+    TransportSourceKey,
 };
+use super::{PacketLayerGate, RouteSource, RouteTable, TransportMediaId};
 
+impl RouteTable {
+    pub(crate) fn relay_target_count(&self, source_id: TransportMediaId) -> usize {
+        self.sources
+            .get(&source_id)
+            .map_or(0, |source| source.relay_target_ids().count())
+    }
+
+    pub(crate) fn effective_packet_gate(
+        &self,
+        source_id: TransportMediaId,
+    ) -> Option<PacketLayerGate> {
+        self.sources
+            .get(&source_id)
+            .and_then(RouteSource::effective_packet_gate)
+    }
+
+    #[cfg(any(test, feature = "internal-benchmarks"))]
+    pub(crate) fn publish_remote_pkt_gate(
+        &mut self,
+        source_id: TransportMediaId,
+        packet_gate: PacketLayerGate,
+    ) {
+        self.remote.publish_gate(source_id, packet_gate);
+    }
+}
+
+#[cfg(test)]
 impl RouteTable {
     /// Registers an open relay target whose source activity arrives on the
     /// returned queue.
@@ -87,8 +119,7 @@ impl RouteTable {
     }
 
     pub(crate) fn active_relay_target_count(&self, source_id: TransportMediaId) -> usize {
-        self.sources
-            .get(&source_id)
-            .map_or(0, RouteSource::active_relay_target_count)
+        self.relay_targets_for_source(source_id)
+            .map_or(0, <[ActiveRelayTarget]>::len)
     }
 }

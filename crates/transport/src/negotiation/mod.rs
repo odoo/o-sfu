@@ -360,10 +360,6 @@ fn apply_pending_recv_streams(
             }
         }
     }
-    #[cfg(test)]
-    {
-        session_state.max_bitrate_in = Some(max_bitrate_in);
-    }
 }
 
 fn upload_kind(media_kind: MediaKind) -> ProtocolMediaKind {

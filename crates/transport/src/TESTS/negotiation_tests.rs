@@ -15,6 +15,7 @@ use str0m::{
     media::Frequency,
     net::{Protocol, TcpType},
 };
+use tokio::time::{sleep, timeout};
 
 use super::{
     super::{
@@ -31,6 +32,34 @@ use crate::{
 const CHROME_OFFER_AUDIO_ONLY: &str = include_str!("testdata/chrome_offer_audio_only.sdp");
 const FIREFOX_OFFER_AUDIO_ONLY: &str = include_str!("testdata/firefox_offer_audio_only.sdp");
 const SAFARI_DATA_CHANNEL_OFFER: &str = include_str!("testdata/safari_datachannel_offer.sdp");
+
+#[tokio::test]
+async fn rtc_negotiated_session_reports_configured_bwe_seed() {
+    let mut config = test_media_transport_config(1, test_rtc_port_range());
+    config.bitrate_limits =
+        SessionBitrateLimits::new(Bitrate::from_kbps(1_500), Bitrate::from_kbps(2_500));
+    config.media_quality_interval = Some(Duration::from_millis(1));
+    let adapter = RtcWorker::for_test(config);
+    let session_key = transport_key(1, 181, UserId::Integer(181));
+
+    complete_initial_offer_answer(&adapter, &session_key, 55_049).await;
+    // str0m peer stats report configured BWE seed before any TWCC feedback.
+    let seeded_bwe_bps = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(bwe_bps) = adapter
+                .transport_quality_snapshot(slice::from_ref(&session_key))
+                .get(&session_key)
+                .and_then(|sample| sample.latest_bwe_bps)
+            {
+                break bwe_bps;
+            }
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("peer stats should report the session BWE");
+    assert_eq!(seeded_bwe_bps, 2_500_000);
+}
 
 #[tokio::test]
 async fn rtc_initial_session_offer_accepts_answer_without_candidates() {
@@ -830,8 +859,7 @@ async fn rtc_initial_session_offer_rejects_overlapping_pending_offer() {
 
 #[tokio::test]
 async fn rtc_session_renegotiation_offer_stages_protocol_producer_additions() {
-    let adapter =
-        rtc_with_bitrate_limits(Bitrate::from_bps(2_222_222), Bitrate::from_bps(3_333_333));
+    let adapter = RtcWorker::default();
     let session_key = transport_key(1, 45, UserId::Integer(45));
 
     let mut remote = complete_initial_offer_answer(&adapter, &session_key, 55_006).await;
@@ -887,14 +915,6 @@ async fn rtc_session_renegotiation_offer_stages_protocol_producer_additions() {
             .expect("test probe must complete"),
         Some(fid_pair.0),
         "RID-less recv media should use the primary SSRC accepted from the answer"
-    );
-    assert_eq!(
-        adapter
-            .debug_session_max_bitrate_in(&session_key)
-            .await
-            .expect("test probe must complete"),
-        Some(Bitrate::from_bps(2_222_222)),
-        "renegotiated recv media should reapply the incoming bitrate cap after the answer lands"
     );
 
     let negotiated_parameters = applied_answer

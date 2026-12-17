@@ -14,7 +14,7 @@ use crate::{
     Bitrate, ConsumerRouteControl, ProducerActivity, SourceActivityRevision, SourceActivityUpdate,
     TransportConsumerRoute, TransportMediaId, TransportSessionKey, TransportSourceKey,
     commands::{RtcWorkerCommand, WorkerMediaControlBatch, WorkerMediaControlBatchOutcome},
-    recovery::observe_src_rid_ready,
+    recovery::test_support::observe_src_rid_ready,
     state::{PacketLoopState, relay_registry::RelayTargetId, route_control::PacketLayerGate},
     test_support::{
         add_source_rid_stream, assert_consumer_packet_gate, assert_relay_target_add_command,

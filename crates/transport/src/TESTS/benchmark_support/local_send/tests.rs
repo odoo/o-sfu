@@ -14,10 +14,17 @@ fn local_send_fixture_accounts_for_warmup_and_measured_packets() -> Result<(), B
     let profile = RtpProfile::compile(MediaCodecFlags::default(), CodecPreferences::default())?;
     let started_at = Instant::now();
     let mut peer = profile.session_config().build(started_at);
+    let consumer = fixture
+        .state
+        .users
+        .keys()
+        .next()
+        .cloned()
+        .ok_or("benchmark consumer session should exist")?;
     let session = fixture
         .state
         .users
-        .get_mut(&fixture.session_keys[0])
+        .get_mut(&consumer)
         .ok_or("benchmark consumer session should exist")?;
     // str0m only refreshes queue snapshots after DTLS supplies SRTP keys.
     let now = connect_rtc_pair(
@@ -31,7 +38,7 @@ fn local_send_fixture_accounts_for_warmup_and_measured_packets() -> Result<(), B
     let session = fixture
         .state
         .users
-        .get_mut(&fixture.session_keys[0])
+        .get_mut(&consumer)
         .ok_or("benchmark consumer session should exist")?;
     session.rtc.handle_input(Input::Timeout(now))?;
     assert_eq!(

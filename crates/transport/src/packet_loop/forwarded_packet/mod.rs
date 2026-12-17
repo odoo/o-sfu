@@ -12,8 +12,6 @@
 
 use std::{sync::Arc, time::Instant};
 
-#[cfg(test)]
-use str0m::media::Pt;
 use str0m::{
     media::{Frequency, Mid, Rid},
     rtp::{RtpHeader, RtpPacket, SeqNo, Ssrc},
@@ -170,24 +168,9 @@ impl ForwardedPacket {
         self.received_at
     }
 
-    #[cfg(any(test, feature = "internal-benchmarks"))]
-    #[must_use]
-    pub(in super::super) const fn sampled_at(&self) -> Option<Instant> {
-        self.sampled_at
-    }
-
     #[must_use]
     pub fn payload(&self) -> &[u8] {
         self.payload.as_ref()
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(in super::super) fn repair_identity(&self) -> Option<(Pt, Ssrc, SeqNo)> {
-        self.was_repair.then(|| {
-            let header = &self.header;
-            (header.payload_type, header.ssrc, self.sequence_number)
-        })
     }
 
     /// Caches one source view for local and relay fanout.

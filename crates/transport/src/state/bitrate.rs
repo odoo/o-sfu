@@ -223,20 +223,6 @@ impl BitrateRegistry {
         snapshot
     }
 
-    #[cfg(any(test, feature = "internal-benchmarks"))]
-    pub fn egress_bitrate_snapshot_at(
-        &self,
-        session_keys: &[TransportSessionKey],
-        now: Instant,
-    ) -> Bitrate {
-        session_keys
-            .iter()
-            .filter_map(|session_key| self.egress_bitrates_by_session.get(session_key))
-            .fold(Bitrate::zero(), |total, bitrate| {
-                total.saturating_add(bitrate.snapshot(now))
-            })
-    }
-
     pub fn total_egress_bitrate_snapshot_at(&self, now: Instant) -> Bitrate {
         self.egress_bitrates_by_session
             .values()

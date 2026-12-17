@@ -113,7 +113,8 @@ impl RemoteGateRetryBenchFixture {
                 self.state
                     .routes
                     .remote_source(**source_id)
-                    .is_some_and(RemoteSourceRegistration::has_pending_gate)
+                    .and_then(RemoteSourceRegistration::pending_gate)
+                    .is_some()
             })
             .count()
     }

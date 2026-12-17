@@ -1,5 +1,7 @@
+#[cfg(any(test, feature = "internal-benchmarks"))]
+use std::sync::Arc;
 #[cfg(test)]
-use std::{mem, net::SocketAddr, ops::Deref, sync::Arc, thread};
+use std::{mem, net::SocketAddr, ops::Deref, thread};
 use std::{
     sync::{Mutex, mpsc as std_mpsc},
     time::Instant,
@@ -12,11 +14,12 @@ use tokio::{
     task::JoinHandle,
 };
 
+#[cfg(any(test, feature = "internal-benchmarks"))]
+use super::super::{RtcWorkerConfig, RtpProfile};
 #[cfg(test)]
 use super::super::{
-    RtpProfile, WorkerAssignment, state::demux::RemoteTransportAddr,
-    test_support::FailSessionProbe, test_support::RememberRemoteAddrProbe,
-    test_support::SessionStreamRxSsrcProbe,
+    WorkerAssignment, state::demux::RemoteTransportAddr, test_support::FailSessionProbe,
+    test_support::RememberRemoteAddrProbe, test_support::SessionStreamRxSsrcProbe,
 };
 use super::{
     super::{
@@ -38,6 +41,8 @@ use crate::{
     Bitrate, TransportMediaId, TransportQualitySample, TransportSessionHealth, TransportSessionKey,
     sync::lock_unpoisoned, transport_health_state,
 };
+#[cfg(any(test, feature = "internal-benchmarks"))]
+use crate::{CodecPreferences, MediaCodecFlags, SessionBitrateLimits, VideoBitrateLimits};
 #[cfg(test)]
 use crate::{
     MediaTransportConfig, MediaWorkerId, SourcePolicySignal,
@@ -295,57 +300,12 @@ impl RtcWorker {
         .await
     }
 
-    #[cfg(test)]
-    pub async fn debug_session_max_bitrate_in(
-        &self,
-        session_key: &TransportSessionKey,
-    ) -> Result<Option<Bitrate>, DebugProbeUnavailable> {
-        let session_key = session_key.clone();
-        self.read_debug_worker(move |state, _context| {
-            state
-                .users
-                .get(&session_key)
-                .and_then(|session_state| session_state.max_bitrate_in)
-        })
-        .await
-    }
-
-    #[cfg(test)]
-    pub async fn debug_session_max_bitrate_out(
-        &self,
-        session_key: &TransportSessionKey,
-    ) -> Result<Option<Bitrate>, DebugProbeUnavailable> {
-        let session_key = session_key.clone();
-        self.read_debug_worker(move |state, _context| {
-            state
-                .users
-                .get(&session_key)
-                .and_then(|session_state| session_state.max_bitrate_out)
-        })
-        .await
-    }
-
     pub async fn debug_session_receiver_bwe_target(
         &self,
         session_key: &TransportSessionKey,
     ) -> Result<Option<Bitrate>, DebugProbeUnavailable> {
         self.probe_debug_worker(ReceiverBweTargetProbe {
             session_key: session_key.clone(),
-        })
-        .await
-    }
-
-    #[cfg(test)]
-    pub async fn debug_session_receiver_bwe_str0m_update_count(
-        &self,
-        session_key: &TransportSessionKey,
-    ) -> Result<Option<u64>, DebugProbeUnavailable> {
-        let session_key = session_key.clone();
-        self.read_debug_worker(move |state, _context| {
-            state
-                .users
-                .get(&session_key)
-                .map(|session_state| session_state.receiver_bwe_str0m_update_count)
         })
         .await
     }
@@ -450,6 +410,27 @@ impl RtcWorker {
             state.routes.active_relay_target_count(src_media)
         })
         .await
+    }
+}
+
+/// Worker settings shared by crate tests and benchmarks, with `max_bitrate_in` as inbound cap.
+#[cfg(any(test, feature = "internal-benchmarks"))]
+#[allow(
+    clippy::expect_used,
+    reason = "fixed default codec profile input, compile failure only from broken test or benchmark setup"
+)]
+#[must_use]
+pub(crate) fn rtc_worker_config(max_bitrate_in: Bitrate) -> RtcWorkerConfig {
+    RtcWorkerConfig {
+        bitrate_limits: SessionBitrateLimits::new(max_bitrate_in, Bitrate::from_mbps(10)),
+        video_bitrate_limits: VideoBitrateLimits::default(),
+        profile: Arc::new(
+            RtpProfile::compile(MediaCodecFlags::default(), CodecPreferences::default())
+                .expect("test RTP profile should compile"),
+        ),
+        media_quality_interval: None,
+        media_id_base: 0,
+        rtc_tcp_config: None,
     }
 }
 

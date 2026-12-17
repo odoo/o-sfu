@@ -322,29 +322,6 @@ fn observe_receiver_bandwidth(
     }
 }
 
-#[cfg(feature = "internal-benchmarks")]
-pub fn observe_rtc_event_for_benchmark(
-    snapshot_state: &Arc<Mutex<RtcSnapshotState>>,
-    metrics: &RuntimeMetrics,
-    worker_metrics: &WorkerMetrics,
-    source_policy_signal: &SourcePolicySignal,
-    room_id: &str,
-    session_key: &TransportSessionKey,
-    event: &Event,
-) {
-    let mut nack_totals = RtcNackTotals::default();
-    observe_rtc_event(RtcEventContext {
-        snapshot_state,
-        metrics,
-        worker_metrics,
-        nack_totals: &mut nack_totals,
-        source_policy_signal,
-        room_id,
-        session_key,
-        event,
-    });
-}
-
 /// Convert `str0m` ICE connection state into the metrics enum.
 pub fn transport_ice_state(state: IceConnectionState) -> TransportIceState {
     match state {

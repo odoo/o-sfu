@@ -14,12 +14,10 @@
 
 mod bwe;
 mod dispatcher;
-mod media;
+pub(super) mod media;
 pub(super) mod publication;
 pub(super) mod recv_stream;
 mod session;
 
 pub use self::dispatcher::{WorkerCommandContext, handle_worker_command};
-#[cfg(feature = "internal-benchmarks")]
-pub use self::media::apply_media_control_batch;
 pub(crate) use self::session::{SessionCloseDisposition, worker_close_session};

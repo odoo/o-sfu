@@ -35,7 +35,7 @@ use super::super::{
     control::WorkerCommandContext,
     state::{
         PacketLoopState,
-        route_control::{AUDIO_LEVEL_PROMOTION_OBSERVATIONS, PacketLayerGate},
+        route_control::{PacketLayerGate, active_speaker},
         route_table::RouteTable,
     },
 };
@@ -318,7 +318,7 @@ pub fn observe_speech(
     audio_level_dbov: i8,
     now: Instant,
 ) -> bool {
-    (0..AUDIO_LEVEL_PROMOTION_OBSERVATIONS).fold(false, |changed, _| {
+    (0..active_speaker::AUDIO_LEVEL_PROMOTION_OBSERVATIONS).fold(false, |changed, _| {
         routes.observe_audio_activity(transport_media_id, Some(audio_level_dbov), now) || changed
     })
 }

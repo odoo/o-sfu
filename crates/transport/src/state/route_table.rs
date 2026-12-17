@@ -21,6 +21,9 @@
 mod active_rank;
 mod remote;
 mod source;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "route_table/TESTS/test_support.rs"]
+mod test_support;
 
 use std::{
     cmp::Reverse,
@@ -166,13 +169,6 @@ pub(in super::super) struct RouteTable {
 }
 
 impl RouteTable {
-    #[cfg(any(test, feature = "test-support"))]
-    pub(in super::super) fn relay_target_count(&self, source_id: TransportMediaId) -> usize {
-        self.sources
-            .get(&source_id)
-            .map_or(0, |source| source.relay_target_ids().count())
-    }
-
     pub(in super::super) fn forward_view(
         &self,
         source_id: TransportMediaId,
@@ -520,15 +516,6 @@ impl RouteTable {
         self.remote.get(source_id)
     }
 
-    #[cfg(any(test, feature = "internal-benchmarks"))]
-    pub(in super::super) fn publish_remote_pkt_gate(
-        &mut self,
-        source_id: TransportMediaId,
-        packet_gate: PacketLayerGate,
-    ) {
-        self.remote.publish_gate(source_id, packet_gate);
-    }
-
     /// Retries cross-worker route control that found a full queue.
     ///
     /// Relay targets that report a closed queue are removed.
@@ -820,16 +807,6 @@ impl RouteTable {
         self.active.take_expired(now)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(in super::super) fn effective_packet_gate(
-        &self,
-        source_id: TransportMediaId,
-    ) -> Option<PacketLayerGate> {
-        self.sources
-            .get(&source_id)
-            .and_then(RouteSource::effective_packet_gate)
-    }
-
     /// Registers `target` for a local source and owes it the current activity.
     ///
     /// Every add answers a new consumer registration, which stays inactive
@@ -912,7 +889,3 @@ impl RouteTable {
         self.active.drop_src(source_id);
     }
 }
-
-#[cfg(test)]
-#[path = "TESTS/route_table.rs"]
-mod tests;

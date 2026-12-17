@@ -22,6 +22,10 @@ use super::{
 };
 use crate::{TransportMediaId, packet_sink_registry::RegisteredPacketSink};
 
+#[cfg(test)]
+#[path = "forwarding_destination/TESTS/test_support.rs"]
+mod test_support;
+
 /// concrete side effect performed for one planned packet
 ///
 /// local rtc destinations may rewrite and enqueue RTP into str0m
@@ -100,25 +104,6 @@ impl ForwardingDestination {
             transport_media_id,
             target,
         })
-    }
-
-    /// exposes the local rtc route handle for route-planner assertions
-    #[cfg(test)]
-    pub(in super::super) const fn local_route(&self) -> Option<(TransportMediaId, usize)> {
-        match self {
-            Self::LocalRtc(destination) => Some((destination.src_media, destination.dst_idx)),
-            Self::PacketSink(_) | Self::Relay(_) => None,
-        }
-    }
-
-    /// Exposes destination kinds for route-planner assertions.
-    #[cfg(test)]
-    pub(in super::super) const fn metrics_kind(&self) -> RtpForwardDestinationKind {
-        match self {
-            Self::LocalRtc(_) => RtpForwardDestinationKind::LocalRtc,
-            Self::PacketSink(destination) => destination.metrics_kind(),
-            Self::Relay(_) => RtpForwardDestinationKind::IntraNodeRelay,
-        }
     }
 }
 

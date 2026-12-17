@@ -6,7 +6,7 @@ use tokio::{task::yield_now, time::timeout};
 use super::*;
 use crate::{
     RtcUdpIoBackend, TransportAdapterError,
-    packet_loop::{ForwardingDestination, flush_packet_forwards},
+    packet_loop::test_support::{ForwardingDestination, flush_packet_forwards},
     packet_sink_registry::{PacketSink, PacketSinkKind, RegisteredPacketSink},
     test_support::{sample_already_relayed_packet, test_transport_session_key},
 };

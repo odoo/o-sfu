@@ -56,18 +56,9 @@ pub(in super::super) struct RtcSessionState {
     /// only keeps weak handles, so dropping the session drops the senders, which closes
     /// the channels and ends the streams.
     pub(in super::super) tcp_outbox_tx_by_peer: HashMap<SocketAddr, mpsc::Sender<TcpFrame>>,
-    #[cfg(test)]
-    /// last inbound bitrate cap applied by tests that inspect negotiation refreshes
-    pub(in super::super) max_bitrate_in: Option<Bitrate>,
-    #[cfg(test)]
-    /// outbound bitrate cap used to build the session in deterministic tests
-    pub(in super::super) max_bitrate_out: Option<Bitrate>,
     /// last desired receiver-side send bitrate for str0m BWE, retained to skip
     /// duplicate updates
     pub(in super::super) receiver_bwe_target: Option<Bitrate>,
-    #[cfg(test)]
-    /// number of non-deduped desired-bitrate writes issued to str0m BWE
-    pub(in super::super) receiver_bwe_str0m_update_count: u64,
     pub(in super::super) dtls_started: bool,
     /// scheduler bit that prevents duplicate dirty-session wakeups
     pub(in super::super) packet_loop_dirty: bool,

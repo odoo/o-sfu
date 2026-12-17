@@ -1,13 +1,15 @@
 use std::{slice, sync::Arc, time::Instant};
 
 use o_sfu_model::UserId;
-use o_sfu_telemetry::metrics::{RtcRouteControlOutcome, RtpForwardDestinationKind, RuntimeMetrics};
+use o_sfu_telemetry::metrics::{RtcRouteControlOutcome, RuntimeMetrics};
 use str0m::media::Mid;
 
 use super::super::{
     packet_loop::{
-        ForwardingDestination, PacketGateDecision, forwarded_packet::ForwardedPacket,
-        plan_forwards as plan_pkt_forwards,
+        forwarded_packet::ForwardedPacket,
+        test_support::{
+            ForwardingDestination, PacketGateDecision, plan_forwards as plan_pkt_forwards,
+        },
     },
     state::{
         PacketLoopState,
@@ -85,8 +87,9 @@ fn local_destination_session<'a>(
 
 enum ExpectedForward<'a> {
     Local(&'a TransportSessionKey),
+    AnyLocal,
     PacketSink,
-    Kind(RtpForwardDestinationKind),
+    Relay,
 }
 
 fn plan_forwards(
@@ -118,11 +121,14 @@ fn assert_forward_plan(
                 forward,
                 destination if local_destination_session(state, destination) == Some(*session)
             )),
+            ExpectedForward::AnyLocal => {
+                assert!(matches!(forward, ForwardingDestination::LocalRtc(_)));
+            }
             ExpectedForward::PacketSink => {
                 assert!(matches!(forward, ForwardingDestination::PacketSink(_)));
             }
-            ExpectedForward::Kind(kind) => {
-                assert_eq!(forward.metrics_kind(), *kind);
+            ExpectedForward::Relay => {
+                assert!(matches!(forward, ForwardingDestination::Relay(_)));
             }
         }
     }
@@ -158,10 +164,7 @@ fn plan_forwards_keeps_recording_and_local_rtc_destinations_together() {
     assert_forward_plan(
         &state,
         &forwards,
-        &[
-            ExpectedForward::PacketSink,
-            ExpectedForward::Kind(RtpForwardDestinationKind::LocalRtc),
-        ],
+        &[ExpectedForward::PacketSink, ExpectedForward::AnyLocal],
     );
     assert!(
         state
@@ -304,9 +307,9 @@ fn plan_forwards_plans_relay_destinations_without_displacing_local_rtc_flush_ord
         &forwards,
         &[
             ExpectedForward::PacketSink,
-            ExpectedForward::Kind(RtpForwardDestinationKind::IntraNodeRelay),
-            ExpectedForward::Kind(RtpForwardDestinationKind::IntraNodeRelay),
-            ExpectedForward::Kind(RtpForwardDestinationKind::LocalRtc),
+            ExpectedForward::Relay,
+            ExpectedForward::Relay,
+            ExpectedForward::AnyLocal,
         ],
     );
 }
@@ -352,13 +355,7 @@ fn plan_forwards_gates_relay_only_sources_without_removing_targets() {
             b"payload",
         )],
     );
-    assert_forward_plan(
-        &state,
-        &forwards,
-        &[ExpectedForward::Kind(
-            RtpForwardDestinationKind::IntraNodeRelay,
-        )],
-    );
+    assert_forward_plan(&state, &forwards, &[ExpectedForward::Relay]);
 }
 
 #[test]
@@ -394,11 +391,7 @@ fn plan_forwards_keeps_relay_packets_out_of_recording_and_second_hop_relay_sinks
         )],
     );
 
-    assert_forward_plan(
-        &state,
-        &forwards,
-        &[ExpectedForward::Kind(RtpForwardDestinationKind::LocalRtc)],
-    );
+    assert_forward_plan(&state, &forwards, &[ExpectedForward::AnyLocal]);
 }
 
 #[test]
@@ -440,10 +433,7 @@ fn plan_forwards_only_relays_the_registered_source_media() {
     assert_forward_plan(
         &state,
         &forwards,
-        &[
-            ExpectedForward::Kind(RtpForwardDestinationKind::IntraNodeRelay),
-            ExpectedForward::Kind(RtpForwardDestinationKind::LocalRtc),
-        ],
+        &[ExpectedForward::Relay, ExpectedForward::AnyLocal],
     );
     assert_eq!(
         pending_packets
@@ -559,10 +549,7 @@ fn plan_forwards_enforces_per_relay_target_gates_after_aggregate_admits() {
     assert_forward_plan(
         &state,
         &forwards,
-        &[
-            ExpectedForward::Kind(RtpForwardDestinationKind::IntraNodeRelay),
-            ExpectedForward::Kind(RtpForwardDestinationKind::IntraNodeRelay),
-        ],
+        &[ExpectedForward::Relay, ExpectedForward::Relay],
     );
     let snapshot = metrics.worker_totals();
     assert_eq!(

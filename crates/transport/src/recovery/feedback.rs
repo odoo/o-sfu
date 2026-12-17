@@ -35,15 +35,6 @@ impl PendingKeyframeRequest {
             kind: request.kind,
         }
     }
-
-    #[cfg(feature = "internal-benchmarks")]
-    pub const fn benchmark_request(mid: Mid, rid: Option<Rid>, kind: KeyframeRequestKind) -> Self {
-        Self {
-            consumer_mid: mid,
-            consumer_rid: rid,
-            kind,
-        }
-    }
 }
 
 /// drains turn-local feedback into producer-scoped keyframe requests

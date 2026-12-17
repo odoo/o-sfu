@@ -16,8 +16,6 @@ mod retransmission;
 mod rid;
 mod vp8;
 
-#[cfg(any(test, fuzzing))]
-pub use capabilities::client_rtp_capabilities_from_answer;
 pub(super) use capabilities::{
     answer_payload_params, client_rtp_capabilities_from_sdp_answer, header_extension, media_format,
     router_payload_type, rtx_format,
