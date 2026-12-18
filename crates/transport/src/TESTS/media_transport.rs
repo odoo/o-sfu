@@ -22,8 +22,8 @@ use crate::{
     route_control::reconcile_applied,
     sync::lock_unpoisoned,
     test_support::{
-        DebugPacketGate, WorkerCommandLog, test_media_transport as build_test_media_transport,
-        test_media_transport_config, test_media_transport_deps, test_rtc_port_range,
+        DebugPacketGate, WorkerCommandLog, test_media_transport, test_media_transport_config,
+        test_media_transport_deps, test_rtc_port_range,
     },
 };
 
@@ -192,11 +192,6 @@ async fn assert_remote_source_active(
     );
 }
 
-fn test_media_transport(worker_count: usize, rtc_port_range: RtcPortRange) -> MediaTransport {
-    build_test_media_transport(worker_count, rtc_port_range)
-        .unwrap_or_else(|error| panic!("RTC transport test config should be valid: {error}"))
-}
-
 fn expect_first_candidate_port(offer_sdp: &str) -> u16 {
     offer_sdp
         .lines()
@@ -289,7 +284,7 @@ async fn assert_media_control_batch_bound(
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one phase-order scenario")]
 async fn media_transport_plan_updates_source_route() {
-    let mut adapter = test_media_transport(3, test_rtc_port_range());
+    let mut adapter = test_media_transport(3);
     let commands = adapter.record_worker_commands();
     let source_session = test_session_key(60, 1, 1, UserId::Integer(1));
     let consumer_session = test_session_key(60, 1, 2, UserId::Integer(2));
@@ -590,9 +585,8 @@ fn media_transport_build_rejects_occupied_port_range() {
 
 #[test]
 fn media_transport_overlapping_ranges_skip_bound_ports() {
-    let range = test_rtc_port_range();
-    let _first = test_media_transport(2, range);
-    let _second = test_media_transport(2, range);
+    let _first = test_media_transport(2);
+    let _second = test_media_transport(2);
 }
 
 #[cfg(target_os = "linux")]
@@ -653,7 +647,7 @@ fn rtc_rejects_answers_without_projectable_client_capabilities() {
 #[tokio::test]
 async fn rtc_workers_room_bootstrap_by_explicit_media_worker() {
     let rtc_port_range = test_rtc_port_range();
-    let adapter = test_media_transport(2, rtc_port_range);
+    let adapter = test_media_transport(2);
     let first_room_session = test_session_key(10, 0, 1, UserId::Integer(1));
     let second_room_session = test_session_key(11, 1, 1, UserId::Integer(2));
     let same_worker_session = test_session_key(12, 0, 1, UserId::Integer(3));
@@ -685,7 +679,7 @@ async fn rtc_workers_room_bootstrap_by_explicit_media_worker() {
 
 #[tokio::test]
 async fn rtc_active_speaker_source_snapshot_canonicalizes_worker_observations() {
-    let adapter = test_media_transport(2, test_rtc_port_range());
+    let adapter = test_media_transport(2);
     let first_session = test_session_key(14, 0, 1, UserId::Integer(1));
     let second_session = test_session_key(14, 1, 2, UserId::Integer(2));
     let first_worker = expect_worker_for_user(&adapter, &first_session);
@@ -733,7 +727,7 @@ async fn rtc_active_speaker_source_snapshot_canonicalizes_worker_observations() 
 
 #[tokio::test]
 async fn rtc_rejects_noncanonical_media_worker_id() {
-    let adapter = test_media_transport(2, test_rtc_port_range());
+    let adapter = test_media_transport(2);
     let session = test_session_key(13, 2, 1, UserId::Integer(4));
 
     let offer = adapter
@@ -748,7 +742,7 @@ async fn rtc_rejects_noncanonical_media_worker_id() {
 
 #[tokio::test]
 async fn rtc_diagnostics_group_workers_and_preserve_media_ids() {
-    let mut adapter = test_media_transport(2, test_rtc_port_range());
+    let mut adapter = test_media_transport(2);
     let commands = adapter.record_worker_commands();
     let first_session = test_session_key(50, 0, 1, UserId::Integer(1));
     let second_session = test_session_key(50, 1, 2, UserId::Integer(2));
@@ -834,7 +828,7 @@ async fn rtc_diagnostics_group_workers_and_preserve_media_ids() {
 
 #[tokio::test]
 async fn rtc_rejects_stale_session_removal_without_dropping_consumer_handle() {
-    let adapter = test_media_transport(1, test_rtc_port_range());
+    let adapter = test_media_transport(1);
     let source_session = test_session_key(35, 0, 1, UserId::Integer(1));
     let consumer_session = test_session_key(35, 0, 2, UserId::Integer(2));
     let producer_rtp_parameters = sample_rtp_parameters("aud-up", 54_000);
@@ -895,7 +889,7 @@ async fn rtc_rejects_stale_session_removal_without_dropping_consumer_handle() {
 
 #[tokio::test]
 async fn media_transport_terminal_teardown_falls_back_and_continues_batch() {
-    let adapter = test_media_transport(1, test_rtc_port_range());
+    let adapter = test_media_transport(1);
     let source_session = test_session_key(36, 0, 1, UserId::Integer(1));
     let wrong_owner = test_session_key(36, 0, 2, UserId::Integer(2));
     let later_session = test_session_key(36, 0, 3, UserId::Integer(3));
@@ -948,7 +942,7 @@ async fn media_transport_terminal_teardown_falls_back_and_continues_batch() {
 
 #[tokio::test]
 async fn consumer_workers_drive_relay_targets_on_source_workers() -> TransportResult<()> {
-    let adapter = test_media_transport(2, test_rtc_port_range());
+    let adapter = test_media_transport(2);
     let source_session = test_session_key(40, 0, 1, UserId::Integer(1));
     let local_consumer_session = test_session_key(40, 0, 2, UserId::Integer(2));
     let remote_consumer_session = test_session_key(40, 1, 3, UserId::Integer(3));
@@ -1052,7 +1046,7 @@ async fn consumer_workers_drive_relay_targets_on_source_workers() -> TransportRe
 
 #[tokio::test]
 async fn closed_relay_target_worker_is_removed_from_healthy_source() {
-    let adapter = test_media_transport(2, test_rtc_port_range());
+    let adapter = test_media_transport(2);
     let source_session = test_session_key(41, 0, 1, UserId::Integer(1));
     let target_session = test_session_key(41, 1, 2, UserId::Integer(2));
     prepare_rtc_sessions(&adapter, &[&source_session, &target_session]).await;

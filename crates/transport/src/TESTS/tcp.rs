@@ -9,9 +9,7 @@ use std::{
 use o_sfu_model::UserId;
 use o_sfu_rfc::tcp_framing::{TcpFrame, TcpFrameDecoder};
 use str0m::{
-    Candidate, Input, Rtc,
-    change::SdpOffer,
-    ice,
+    Candidate, Input, Rtc, ice,
     net::{Protocol, Receive, TcpType},
 };
 use tokio::{
@@ -278,17 +276,11 @@ async fn connect_client_over_tcp(
     transport: &MediaTransport,
 ) -> (TransportSessionKey, TcpStream, Peer, SocketAddr) {
     let (session_key, offer) = create_session_offer(transport).await;
-    let offer = SdpOffer::from_sdp_string(&offer).expect("should be able to parse created offer");
     let mut client = Peer::new(
         Rtc::builder().set_ice_lite(false).build(Instant::now()),
         Instant::now(),
     );
-    let sdp_answer = client
-        .rtc
-        .sdp_api()
-        .accept_offer(offer)
-        .expect("should accept offer")
-        .to_sdp_string();
+    let sdp_answer = client.answer_offer(&offer);
     transport
         .apply_session_answer(&session_key, &sdp_answer)
         .await

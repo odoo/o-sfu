@@ -34,7 +34,7 @@ use str0m::{
 use super::super::{
     bootstrap,
     state::slots::SessionStore,
-    test_support::{MAX_FIXTURE_STEPS, Peer, serialize_stun_message, test_transport_session_key},
+    test_support::{Peer, serialize_stun_message, test_transport_session_key},
 };
 use crate::Bitrate;
 
@@ -319,7 +319,7 @@ impl Pair {
         let deadline = self.now + FLOW_LIMIT;
         let mut to_server = self.remote.drain(self.now);
         let mut to_remote = Vec::new();
-        for _ in 0..MAX_FIXTURE_STEPS {
+        for _ in 0..Peer::MAX_FIXTURE_STEPS {
             for packet in to_server.drain(..) {
                 let receive = Receive::try_from(&packet).expect("server packet parse");
                 self.last_packet = format!("remote -> server: {receive:?}");

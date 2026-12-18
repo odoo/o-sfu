@@ -23,8 +23,7 @@ use o_sfu_router::{
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use o_sfu_transport::{
     MediaTransport, SessionUploadEncoding, TransportConsumerRoute, TransportMediaId,
-    TransportSessionKey,
-    test_support::{test_media_transport, test_rtc_port_range},
+    TransportSessionKey, test_support as transport_test,
 };
 
 use super::{
@@ -140,7 +139,7 @@ fn join_test_user(state: &mut RoomState, user_id: &UserId) -> ConnectionId {
 }
 
 fn teardown_transport() -> MediaTransport {
-    test_media_transport(1, test_rtc_port_range()).expect("test transport should build")
+    transport_test::test_media_transport(1)
 }
 
 /// Replaces a joined user's connection and tears down the replaced session.

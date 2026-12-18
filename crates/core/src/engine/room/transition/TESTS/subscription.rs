@@ -18,8 +18,8 @@ use o_sfu_telemetry::{metrics::RuntimeMetrics, schema::event as telemetry_event}
 use o_sfu_transport::{
     AppliedSessionAnswer, MediaTransport, TransportMediaId,
     test_support::{
+        self as transport_test,
         log_capture::{assert_user_exact, capture},
-        test_media_transport, test_rtc_port_range,
     },
 };
 use serde_json::Value;
@@ -39,8 +39,7 @@ use crate::{
 };
 
 fn media_transport() -> MediaTransport {
-    test_media_transport(4, test_rtc_port_range())
-        .expect("test media transport config should be valid")
+    transport_test::test_media_transport(4)
 }
 
 fn test_sender() -> UserOutboundSender {

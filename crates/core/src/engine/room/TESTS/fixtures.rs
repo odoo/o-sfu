@@ -9,11 +9,9 @@ use o_sfu_router::test_support::rtp_samples::{
     sample_video_rtp_parameters,
 };
 pub(super) use o_sfu_telemetry::metrics::RuntimeMetrics;
-use o_sfu_transport::test_support::test_media_transport;
 pub(super) use o_sfu_transport::{
     AppliedSessionAnswer, MediaTransport, ReceiverBandwidthSnapshot, TransportBitrateSnapshot,
-    TransportMediaId, TransportSessionHealth,
-    test_support::{test_media_transport_config, test_media_transport_deps, test_rtc_port_range},
+    TransportMediaId, TransportSessionHealth, test_support as transport_test,
 };
 
 pub(super) use super::super::{
@@ -66,16 +64,7 @@ pub(super) fn test_sender() -> (UserOutboundSender, UserOutboundReceiver) {
 }
 
 pub(super) fn real_adapter() -> MediaTransport {
-    real_adapter_with_metrics(Arc::new(RuntimeMetrics::default()))
-}
-
-fn real_adapter_with_metrics(metrics: Arc<RuntimeMetrics>) -> MediaTransport {
-    let mut deps = test_media_transport_deps();
-    deps.metrics = metrics;
-    MediaTransport::build(test_media_transport_config(4, test_rtc_port_range()), deps)
-        .unwrap_or_else(|error| {
-            panic!("constant RTC room test transport config should be valid: {error}")
-        })
+    transport_test::test_media_transport(4)
 }
 
 pub(super) fn test_connection_id(raw: u64) -> ConnectionId {
@@ -132,8 +121,7 @@ impl StagedPublishScenario {
     pub(super) async fn new() -> Self {
         // Join placement samples live worker delays, so a single worker keeps
         // both sessions on the worker that `pause_first_worker` pauses.
-        let adapter = test_media_transport(1, test_rtc_port_range())
-            .expect("test media transport config should be valid");
+        let adapter = transport_test::test_media_transport(1);
         let fixture = setup_two_ready_users_with_adapter(adapter).await;
         let user_id = UserId::Integer(1);
         let connection_id = user_connection_id(&fixture.room, &user_id).await;
@@ -288,7 +276,7 @@ pub(super) async fn setup_two_ready_users_with_media_metrics() -> (
     UserOutboundReceiver,
 ) {
     let metrics = Arc::new(RuntimeMetrics::default());
-    let adapter = real_adapter_with_metrics(Arc::clone(&metrics));
+    let adapter = transport_test::test_media_transport_with_metrics(4, Arc::clone(&metrics));
     let fixture = setup_two_ready_users_with_adapter(adapter).await;
     (
         fixture.room,
@@ -307,7 +295,7 @@ pub(super) async fn setup_pending_consumer_readiness_scenario() -> (
     UserOutboundReceiver,
 ) {
     let metrics = Arc::new(RuntimeMetrics::default());
-    let adapter = real_adapter_with_metrics(Arc::clone(&metrics));
+    let adapter = transport_test::test_media_transport_with_metrics(4, Arc::clone(&metrics));
     let fixture = setup_joined_users_with_ready_publisher(adapter).await;
     try_publish_camera(&fixture.room, &UserId::Integer(1))
         .await

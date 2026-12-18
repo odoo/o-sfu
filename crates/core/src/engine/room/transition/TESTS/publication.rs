@@ -16,8 +16,7 @@ use o_sfu_router::{
 };
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use o_sfu_transport::{
-    AppliedSessionAnswer, MediaTransport, TransportMediaId,
-    test_support::{test_media_transport, test_rtc_port_range},
+    AppliedSessionAnswer, MediaTransport, TransportMediaId, test_support as transport_test,
 };
 
 use super::{PublishStageOutcome, StagedPublish};
@@ -34,8 +33,7 @@ use crate::{
 /// Join placement samples live worker delays, so a single worker keeps every
 /// session on the worker that `pause_first_worker` pauses.
 fn media_transport() -> MediaTransport {
-    test_media_transport(1, test_rtc_port_range())
-        .expect("test media transport config should be valid")
+    transport_test::test_media_transport(1)
 }
 
 fn test_sender() -> UserOutboundSender {

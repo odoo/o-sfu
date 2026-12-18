@@ -9,7 +9,6 @@ mod probe;
 mod remote_control;
 #[cfg(any(test, feature = "internal-benchmarks"))]
 mod route_graph;
-#[cfg(test)]
 mod rtc_peer;
 
 #[cfg(test)]
@@ -26,7 +25,7 @@ pub(super) use media_routes::{
 pub(crate) use media_transport::WorkerCommandLog;
 pub use media_transport::{
     MediaTransportTestApi, test_media_transport, test_media_transport_config,
-    test_media_transport_deps, test_rtc_port_range,
+    test_media_transport_deps, test_media_transport_with_metrics, test_rtc_port_range,
 };
 #[cfg(any(test, feature = "internal-benchmarks"))]
 use o_sfu_model::UserId;
@@ -44,8 +43,7 @@ pub(super) use probe::{
 pub(super) use remote_control::{register_remote_source_control, saturated_remote_control};
 #[cfg(any(test, feature = "internal-benchmarks"))]
 pub(super) use remote_control::{register_saturated_remote_source, remote_source_control};
-#[cfg(test)]
-pub(super) use rtc_peer::{MAX_FIXTURE_STEPS, Peer};
+pub use rtc_peer::Peer;
 #[cfg(test)]
 pub(super) use {
     self::packets::sample_rtp_packet,
