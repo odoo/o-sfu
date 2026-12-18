@@ -23,7 +23,7 @@ use str0m::{
 use super::{
     super::state::{PacketLoopState, RtcSessionState},
     capabilities,
-    recv_stream::{self, RecvStreamRepair, StaleSsrcPolicy},
+    recv_stream::{self, RecvStreamRepair},
     retransmission, to_router_media_kind,
 };
 use crate::{Bitrate, SessionUploadEncoding, TransportAdapterError, TransportSessionKey};
@@ -167,7 +167,6 @@ fn apply_projected_recv_streams(
                     nack_enabled,
                 },
                 max_bitrate_in,
-                StaleSsrcPolicy::KeepExisting,
             );
         }
     }

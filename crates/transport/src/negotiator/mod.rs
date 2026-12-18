@@ -69,7 +69,7 @@ mod state;
 pub(super) use capabilities::{vp8_payload_type_mask, vp8_payload_type_matches, vp8_payload_types};
 pub(super) use media::remove_send_streams;
 pub(crate) use profile::RtpProfile;
-use recv_stream::{RecvStreamRepair, StaleSsrcPolicy};
+use recv_stream::RecvStreamRepair;
 pub(super) use retransmission::{
     RepairSummary, primary_payload_type, repair_enabled, validate_answer_sdp,
 };
@@ -375,22 +375,19 @@ fn apply_pending_recv_streams(
         let mut api = session_state.rtc.direct_api();
         for (mid, streams) in pending_recv_streams {
             for stream in streams {
-                let (ssrc, repair_ssrc) = api
+                let repair_ssrc = api
                     .stream_rx_by_mid(mid, stream.rid)
-                    .map_or((stream.ssrc, stream.repair_ssrc), |accepted| {
-                        (accepted.ssrc(), accepted.rtx())
-                    });
+                    .map_or(stream.repair_ssrc, |accepted| accepted.rtx());
                 recv_stream::apply_recv_stream(
                     &mut api,
                     mid,
                     stream.rid,
-                    ssrc,
+                    stream.ssrc,
                     RecvStreamRepair {
                         ssrc: repair_ssrc,
                         nack_enabled: repair_ssrc.is_some(),
                     },
                     max_bitrate_in,
-                    StaleSsrcPolicy::ReplaceStale,
                 );
             }
         }
