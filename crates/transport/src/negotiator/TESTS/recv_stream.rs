@@ -51,7 +51,6 @@ fn keep_existing_primary_replaces_the_complete_repair_pair() -> Result<(), &'sta
             nack_enabled: true,
         },
         bitrate,
-        StaleSsrcPolicy::ReplaceStale,
     );
     apply_recv_stream(
         &mut api,
@@ -63,7 +62,6 @@ fn keep_existing_primary_replaces_the_complete_repair_pair() -> Result<(), &'sta
             nack_enabled: true,
         },
         bitrate,
-        StaleSsrcPolicy::KeepExisting,
     );
 
     let stream = api
@@ -82,7 +80,6 @@ fn keep_existing_primary_replaces_the_complete_repair_pair() -> Result<(), &'sta
             nack_enabled: false,
         },
         bitrate,
-        StaleSsrcPolicy::KeepExisting,
     );
     let stream = api
         .stream_rx_by_mid(mid, None)
@@ -149,7 +146,6 @@ fn inbound_cap_reaches_the_sender_on_add_and_refresh() -> Result<(), Box<dyn Err
                 nack_enabled: repair_ssrc.is_some(),
             },
             Bitrate::from_kbps(cap_kbps),
-            StaleSsrcPolicy::KeepExisting,
         );
         assert_eq!(
             sent_rembs(server_rtc(&mut state, &session)?, &mut peer, now)?,
