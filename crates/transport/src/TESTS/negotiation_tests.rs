@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
     AppliedSessionAnswer, AudioCodecPreference, RtcTcpConfig, RtcTcpDeadlines, SessionUploadSlot,
-    SourceSyncPolicy, TransportMediaId, VideoCodecPreference,
+    SourceSyncPolicy, TransportMediaId, VideoCodecPreference, test_support::Peer,
 };
 
 const CHROME_OFFER_AUDIO_ONLY: &str = include_str!("testdata/chrome_offer_audio_only.sdp");
@@ -72,15 +72,8 @@ async fn rtc_initial_session_offer_accepts_answer_without_candidates() {
     assert!(offer_sdp.contains("m=video"));
     assert!(offer_sdp.contains("a=recvonly"));
 
-    let mut remote = Rtc::new(Instant::now());
-    let answer_sdp = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&offer_sdp)
-                .expect("adapter should return parseable SDP offer"),
-        )
-        .expect("remote RTC should accept the adapter offer")
-        .to_sdp_string();
+    let mut remote = Peer::new(Rtc::new(Instant::now()), Instant::now());
+    let answer_sdp = remote.answer_offer(&offer_sdp);
     assert!(!answer_sdp.contains("a=candidate:"));
 
     assert!(
@@ -153,12 +146,8 @@ async fn rtc_session_answer_rejects_partial_repair_before_mutation() {
         .await
         .into_parts()
         .0;
-    let mut remote = build_remote_rtc(55_140);
-    let valid_answer = remote
-        .sdp_api()
-        .accept_offer(SdpOffer::from_sdp_string(&offer_sdp).expect("initial offer should parse"))
-        .expect("remote answer should build")
-        .to_sdp_string();
+    let mut remote = Peer::new_with_udp_candidate(55_140);
+    let valid_answer = remote.answer_offer(&offer_sdp);
     let invalid_answer = valid_answer.replacen("a=fmtp:97 apt=96\r\n", "", 1);
     assert_ne!(invalid_answer, valid_answer);
     let remapped_answer = valid_answer
@@ -385,24 +374,9 @@ async fn rtc_initial_session_offer_projects_client_capabilities_from_answer() {
         .await
         .into_parts()
         .0;
-    let mut remote = reduced_capability_probe_rtc();
-    remote
-        .add_local_candidate(
-            Candidate::host(
-                SocketAddr::from(([127, 0, 0, 1], 55_038)),
-                webrtc::ice::transport::UDP,
-            )
-            .expect("test host candidate should build"),
-        )
-        .expect("remote candidate should register");
-    let answer = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&without_vp8_repair(&offer_sdp))
-                .expect("adapter should return parseable SDP offer"),
-        )
-        .expect("remote answer should build")
-        .to_sdp_string();
+    let mut remote =
+        Peer::new(reduced_capability_probe_rtc(), Instant::now()).with_udp_candidate(55_038);
+    let answer = remote.answer_offer(&without_vp8_repair(&offer_sdp));
 
     let applied_answer = adapter
         .apply_session_answer(&session_key, &answer)
@@ -482,13 +456,7 @@ async fn rtc_simulcast_publish_intent_preserves_negotiated_encoding_facts() {
         "simulcast publish offers should advertise the selected-layer receive ladder"
     );
 
-    let answer_sdp = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&renegotiation_offer).expect("simulcast offer should parse"),
-        )
-        .expect("remote simulcast answer should build")
-        .to_sdp_string();
+    let answer_sdp = remote.answer_offer(&renegotiation_offer);
     let answer_sdp = answer_with_extmap_id(
         &answer_sdp,
         &negotiated_mid,
@@ -599,13 +567,7 @@ async fn rtc_simulcast_answer_rejects_unoffered_rid_alternatives() {
         .await
         .expect("test probe must complete")
         .expect("simulcast publish should expose the offered mid");
-    let answer_sdp = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&renegotiation_offer).expect("simulcast offer should parse"),
-        )
-        .expect("remote simulcast answer should build")
-        .to_sdp_string();
+    let answer_sdp = remote.answer_offer(&renegotiation_offer);
     let valid_answer_sdp =
         answer_with_simulcast_send_rids(&answer_sdp, &negotiated_mid, &["lo", "hi"]);
     let lo_declaration = sdp_rid_line("lo", sdp::rid::DIRECTION_SEND);
@@ -676,13 +638,7 @@ async fn rtc_simulcast_answer_rejects_unoffered_plain_rid() {
         .await
         .expect("test probe must complete")
         .expect("simulcast publish should expose the offered mid");
-    let answer_sdp = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&renegotiation_offer).expect("simulcast offer should parse"),
-        )
-        .expect("remote simulcast answer should build")
-        .to_sdp_string();
+    let answer_sdp = remote.answer_offer(&renegotiation_offer);
     let answer_sdp =
         answer_with_simulcast_send_rids(&answer_sdp, &negotiated_mid, &["lo", "backup"]);
 
@@ -720,13 +676,7 @@ async fn rtc_simulcast_answer_rejects_rid_restriction() {
         .await
         .expect("test probe must complete")
         .expect("simulcast publish should expose the offered mid");
-    let valid_answer_sdp = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&renegotiation_offer).expect("simulcast offer should parse"),
-        )
-        .expect("remote simulcast answer should build")
-        .to_sdp_string();
+    let valid_answer_sdp = remote.answer_offer(&renegotiation_offer);
     let valid_answer_sdp =
         answer_with_simulcast_send_rids(&valid_answer_sdp, &negotiated_mid, &["lo", "hi"]);
     let lo_declaration = sdp_rid_line("lo", sdp::rid::DIRECTION_SEND);
@@ -786,13 +736,7 @@ async fn rtc_producer_answer_rejects_non_one_byte_extmap_id() {
         .await
         .expect("test probe must complete")
         .expect("producer media should expose its offered mid");
-    let answer_sdp = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&renegotiation_offer).expect("producer offer should parse"),
-        )
-        .expect("remote producer answer should build")
-        .to_sdp_string();
+    let answer_sdp = remote.answer_offer(&renegotiation_offer);
     let answer_sdp = answer_with_extmap_id(
         &answer_sdp,
         &negotiated_mid,
@@ -887,13 +831,7 @@ async fn rtc_session_renegotiation_offer_stages_protocol_producer_additions() {
         .expect("transport media should resolve to the server-assigned mid");
     assert!(renegotiation_sdp.contains(&format!("a=mid:{negotiated_mid}")));
 
-    let answer_sdp = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&renegotiation_sdp).expect("producer offer should parse"),
-        )
-        .expect("remote producer answer should build")
-        .to_sdp_string();
+    let answer_sdp = remote.answer_offer(&renegotiation_sdp);
     let ambiguous_answer = answer_with_leading_fid_pair(&answer_sdp, &negotiated_mid);
     assert_eq!(
         adapter
@@ -998,14 +936,7 @@ async fn rtc_protocol_publish_projects_rid_bindings_when_publish_intent_is_empty
             .await
             .expect("test probe must complete")
             .expect("transport media should expose its negotiated mid");
-        let answer_sdp = remote
-            .sdp_api()
-            .accept_offer(
-                SdpOffer::from_sdp_string(&renegotiation_sdp)
-                    .expect("default simulcast offer should parse"),
-            )
-            .expect("remote default simulcast answer should build")
-            .to_sdp_string();
+        let answer_sdp = remote.answer_offer(&renegotiation_sdp);
         let accepted = offered
             .iter()
             .filter(|(rid, _, _)| accepted_rids.contains(rid))
@@ -1080,7 +1011,7 @@ async fn rtc_session_renegotiation_projects_multiple_protocol_producers_from_one
     assert_eq!(upload_slots[0].kind, ProtocolMediaKind::Audio);
     assert_eq!(upload_slots[1].kind, ProtocolMediaKind::Video);
     assert_ne!(upload_slots[0].mid, upload_slots[1].mid);
-    let applied_answer = apply_offer_answer(&adapter, &session_key, &mut remote, offer_sdp).await;
+    let applied_answer = apply_offer_answer(&adapter, &session_key, &mut remote, &offer_sdp).await;
 
     assert!(
         applied_answer
@@ -1148,7 +1079,7 @@ async fn rtc_session_renegotiation_offer_stages_protocol_consumer_additions() {
         .expect("consumer offer should signal the str0m transmit pair");
     assert_ne!(fid_pair.0, 82_000);
 
-    apply_offer_answer(&adapter, &consumer_key, &mut remote, renegotiation_sdp).await;
+    apply_offer_answer(&adapter, &consumer_key, &mut remote, &renegotiation_sdp).await;
 
     assert_eq!(
         adapter
@@ -1195,14 +1126,7 @@ async fn rtc_session_answer_releases_declined_consumer_without_follow_up_offer()
         .await
         .expect("test probe must complete")
         .expect("consumer media should expose its offered mid");
-    let answer = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&addition_offer.into_parts().0)
-                .expect("addition offer should parse"),
-        )
-        .expect("remote answer should build")
-        .to_sdp_string();
+    let answer = remote.answer_offer(&addition_offer.into_parts().0);
     let declined_answer =
         answer_with_mid_direction(&answer, &consumer_mid, sdp::direction::INACTIVE);
 
@@ -1285,11 +1209,7 @@ async fn rtc_session_renegotiation_offer_stages_negotiated_consumer_removal() {
     let addition_offer = SdpOffer::from_sdp_string(&addition_offer.into_parts().0)
         .expect("addition offer should parse");
     assert!(addition_offer.session.end_of_candidates());
-    let addition_answer = remote
-        .sdp_api()
-        .accept_offer(addition_offer)
-        .expect("remote answer should build")
-        .to_sdp_string();
+    let addition_answer = remote.answer_parsed_offer(addition_offer);
     adapter
         .apply_session_answer(&consumer_key, &addition_answer)
         .await
@@ -1327,7 +1247,7 @@ async fn rtc_session_renegotiation_offer_stages_negotiated_consumer_removal() {
         .expect("removed consumer mid should remain in the renegotiation offer");
     assert!(removal_section.contains("a=inactive"));
 
-    apply_offer_answer(&adapter, &consumer_key, &mut remote, removal_sdp).await;
+    apply_offer_answer(&adapter, &consumer_key, &mut remote, &removal_sdp).await;
     assert_eq!(
         adapter
             .create_session_renegotiation_offer(&consumer_key)
@@ -1435,7 +1355,7 @@ async fn rtc_session_renegotiation_offer_stages_negotiated_producer_removal() {
         .expect("removed producer mid should remain in the renegotiation offer");
     assert!(removal_section.contains("a=inactive"));
 
-    apply_offer_answer(&adapter, &session_key, &mut remote, removal_sdp).await;
+    apply_offer_answer(&adapter, &session_key, &mut remote, &removal_sdp).await;
     assert_eq!(
         adapter
             .debug_resolve_mid(producer_media_id)
@@ -1490,7 +1410,7 @@ async fn rtc_session_renegotiation_stages_follow_up_removal_for_cancelled_pendin
         Err(TransportAdapterError::InvalidInput)
     );
 
-    apply_offer_answer(&adapter, &session_key, &mut remote, addition_sdp).await;
+    apply_offer_answer(&adapter, &session_key, &mut remote, &addition_sdp).await;
 
     let removal_offer = adapter
         .create_session_renegotiation_offer(&session_key)
@@ -1508,7 +1428,7 @@ async fn rtc_session_renegotiation_stages_follow_up_removal_for_cancelled_pendin
         None
     );
 
-    apply_offer_answer(&adapter, &session_key, &mut remote, removal_sdp).await;
+    apply_offer_answer(&adapter, &session_key, &mut remote, &removal_sdp).await;
     assert_eq!(
         adapter
             .create_session_renegotiation_offer(&session_key)
@@ -1541,14 +1461,7 @@ async fn rtc_session_cleanup_releases_declined_staged_producer_without_follow_up
         .await
         .expect("test probe must complete")
         .expect("producer media should expose its offered mid");
-    let answer = remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(&addition_offer.into_parts().0)
-                .expect("addition offer should parse"),
-        )
-        .expect("remote answer should build")
-        .to_sdp_string();
+    let answer = remote.answer_offer(&addition_offer.into_parts().0);
     let declined_answer = answer_with_mid_direction(&answer, &producer_mid, "inactive");
 
     let applied_answer = adapter
@@ -1657,7 +1570,7 @@ async fn rtc_session_renegotiation_queues_changes_while_answer_is_pending() {
         Err(TransportAdapterError::InvalidInput)
     );
 
-    apply_offer_answer(&adapter, &consumer_key, &mut remote, second_addition_sdp).await;
+    apply_offer_answer(&adapter, &consumer_key, &mut remote, &second_addition_sdp).await;
 
     let queued_offer = adapter
         .create_session_renegotiation_offer(&consumer_key)
@@ -1686,7 +1599,7 @@ async fn rtc_session_renegotiation_queues_changes_while_answer_is_pending() {
     );
     assert_eq!(media_section_count(&queued_sdp), section_count);
 
-    apply_offer_answer(&adapter, &consumer_key, &mut remote, queued_sdp).await;
+    apply_offer_answer(&adapter, &consumer_key, &mut remote, &queued_sdp).await;
     assert_eq!(
         adapter
             .create_session_renegotiation_offer(&consumer_key)
@@ -2059,32 +1972,18 @@ fn section_with_fid_pair_limit(section: &str, pair_count: usize) -> String {
         .collect()
 }
 
-fn build_remote_rtc(port: u16) -> Rtc {
-    let mut remote = Rtc::new(Instant::now());
-    remote
-        .add_local_candidate(
-            Candidate::host(
-                SocketAddr::from(([127, 0, 0, 1], port)),
-                webrtc::ice::transport::UDP,
-            )
-            .expect("test host candidate should build"),
-        )
-        .expect("remote candidate should register");
-    remote
-}
-
 async fn complete_initial_offer_answer(
     adapter: &RtcWorker,
     session_key: &TransportSessionKey,
     port: u16,
-) -> Rtc {
+) -> Peer {
     let initial_offer = expect_initial_offer(adapter, session_key).await;
-    let mut remote = build_remote_rtc(port);
+    let mut remote = Peer::new_with_udp_candidate(port);
     apply_offer_answer(
         adapter,
         session_key,
         &mut remote,
-        initial_offer.into_parts().0,
+        &initial_offer.into_parts().0,
     )
     .await;
     remote
@@ -2122,17 +2021,13 @@ fn reduced_capability_probe_rtc() -> Rtc {
 async fn apply_offer_answer(
     adapter: &RtcWorker,
     session_key: &TransportSessionKey,
-    remote: &mut Rtc,
-    offer_sdp: String,
+    remote: &mut Peer,
+    offer_sdp: &str,
 ) -> AppliedSessionAnswer {
     let offer =
-        SdpOffer::from_sdp_string(&offer_sdp).expect("adapter should return parseable SDP offer");
+        SdpOffer::from_sdp_string(offer_sdp).expect("adapter should return parseable SDP offer");
     assert!(offer.session.end_of_candidates());
-    let answer = remote
-        .sdp_api()
-        .accept_offer(offer)
-        .expect("remote answer should build");
-    let answer_sdp = answer.to_sdp_string();
+    let answer_sdp = remote.answer_parsed_offer(offer);
     adapter
         .apply_session_answer(session_key, &answer_sdp)
         .await
@@ -2143,7 +2038,7 @@ async fn apply_offer_answer(
 async fn exchange_offer(
     adapter: &RtcWorker,
     session_key: &TransportSessionKey,
-    remote: &mut Rtc,
+    remote: &mut Peer,
 ) -> String {
     let offer_sdp = adapter
         .create_session_renegotiation_offer(session_key)
@@ -2151,7 +2046,7 @@ async fn exchange_offer(
         .expect("queued changes should produce an offer")
         .into_parts()
         .0;
-    apply_offer_answer(adapter, session_key, remote, offer_sdp.clone()).await;
+    apply_offer_answer(adapter, session_key, remote, &offer_sdp).await;
     offer_sdp
 }
 
@@ -2223,7 +2118,7 @@ async fn add_negotiated_consumer_media(
     source_media_id: TransportMediaId,
     mid: &str,
     ssrc: u32,
-    remote: &mut Rtc,
+    remote: &mut Peer,
 ) -> (TransportMediaId, Mid) {
     let consumer_media_id = adapter
         .add_send_media(
@@ -2244,7 +2139,13 @@ async fn add_negotiated_consumer_media(
         .await
         .expect("test probe must complete")
         .expect("consumer media should expose its offered mid");
-    apply_offer_answer(adapter, consumer_key, remote, addition_offer.into_parts().0).await;
+    apply_offer_answer(
+        adapter,
+        consumer_key,
+        remote,
+        &addition_offer.into_parts().0,
+    )
+    .await;
     (consumer_media_id, consumer_mid)
 }
 
@@ -2253,7 +2154,7 @@ async fn add_negotiated_producer_media(
     session_key: &TransportSessionKey,
     mid: &str,
     ssrc: u32,
-    remote: &mut Rtc,
+    remote: &mut Peer,
 ) -> (TransportMediaId, Mid) {
     let producer_media_id = adapter
         .add_recv_media(
@@ -2272,7 +2173,7 @@ async fn add_negotiated_producer_media(
         .await
         .expect("test probe must complete")
         .expect("producer media should expose its offered mid");
-    apply_offer_answer(adapter, session_key, remote, addition_offer.into_parts().0).await;
+    apply_offer_answer(adapter, session_key, remote, &addition_offer.into_parts().0).await;
     (producer_media_id, producer_mid)
 }
 

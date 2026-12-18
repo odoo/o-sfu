@@ -244,8 +244,7 @@ fn session_key(room: u64, worker: usize, connection: u64, user: s::UserId) -> Tr
     reason = "one worker lifecycle covers setup, queue saturation and convergence"
 )]
 async fn relay_converges_under_queue_pressure(install: bool) -> Duration {
-    let adapter = transport_test::test_media_transport(2, transport_test::test_rtc_port_range())
-        .expect("transport should build");
+    let adapter = transport_test::test_media_transport(2);
     let source_session = session_key(42, 0, 1, s::UserId::Integer(1));
     let consumer_session = session_key(42, 1, 2, s::UserId::Integer(2));
     for session in [&source_session, &consumer_session] {

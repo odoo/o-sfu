@@ -17,14 +17,15 @@ use o_sfu_core::{
             },
         },
         session::{UserId, UserPermissions},
+        transport::test_support as transport_test,
     },
 };
 mod support;
 
 use support::{
     ReadyRoom, TEST_ROOM_KEY, close_user, home_worker, join_ready_users, join_user,
-    manager_with_policy, media_transport, publish_audio_and_camera, publish_track, router_count,
-    serve_room, spillover_policy, test_sender, test_video_rtp_parameters,
+    manager_with_policy, publish_audio_and_camera, publish_track, router_count, serve_room,
+    spillover_policy, test_sender, test_video_rtp_parameters,
 };
 
 type SubscriptionIntents = BTreeMap<UserStreamId, SourceSubscriptionIntent>;
@@ -69,7 +70,7 @@ async fn update_subscription(
 
 #[tokio::test]
 async fn room_manager_is_idempotent_by_issuer_key_and_config() -> Result<()> {
-    let manager = RoomManager::for_test(media_transport()?);
+    let manager = RoomManager::for_test(transport_test::test_media_transport(4));
     let config = RoomConfig::default();
     let first = manager
         .serve_room(
@@ -111,7 +112,7 @@ async fn room_manager_is_idempotent_by_issuer_key_and_config() -> Result<()> {
 #[tokio::test]
 async fn room_manager_join_user_reports_missing_room() -> Result<()> {
     let manager = RoomManager::for_test_with_admission_policy(
-        media_transport()?,
+        transport_test::test_media_transport(4),
         RoomAdmissionPolicy::new(1),
     );
     let (sender, _receiver) = test_sender();
@@ -133,7 +134,7 @@ async fn room_manager_join_user_reports_missing_room() -> Result<()> {
 
 #[tokio::test]
 async fn manager_leave_user_removes_empty_room() -> Result<()> {
-    let media_transport = media_transport()?;
+    let media_transport = transport_test::test_media_transport(4);
     let manager = RoomManager::for_test_with_admission_policy(
         media_transport.clone(),
         RoomAdmissionPolicy::new(1),
@@ -181,7 +182,7 @@ async fn manager_leave_user_removes_empty_room() -> Result<()> {
 #[tokio::test]
 async fn manager_disconnect_users_removes_empty_room() -> Result<()> {
     let manager = RoomManager::for_test_with_admission_policy(
-        media_transport()?,
+        transport_test::test_media_transport(4),
         RoomAdmissionPolicy::new(1),
     );
     let room = serve_room(&manager, "issuer-disconnect-empty").await?;
@@ -198,7 +199,7 @@ async fn manager_disconnect_users_removes_empty_room() -> Result<()> {
 
 #[tokio::test]
 async fn healthy_room_stays_on_its_primary_worker() -> Result<()> {
-    let media_transport = media_transport()?;
+    let media_transport = transport_test::test_media_transport(4);
     let manager = manager_with_policy(media_transport.clone(), spillover_policy(2)?);
     media_transport
         .test_api()
@@ -219,7 +220,7 @@ async fn healthy_room_stays_on_its_primary_worker() -> Result<()> {
 
 #[tokio::test]
 async fn new_rooms_cycle_across_healthy_workers() -> Result<()> {
-    let media_transport = media_transport()?;
+    let media_transport = transport_test::test_media_transport(4);
     let manager = manager_with_policy(media_transport.clone(), spillover_policy(2)?);
     media_transport
         .test_api()
@@ -244,7 +245,7 @@ async fn new_rooms_cycle_across_healthy_workers() -> Result<()> {
 #[tokio::test]
 async fn overloaded_room_reaches_but_does_not_exceed_local_router_cap() -> Result<()> {
     const LOCAL_ROUTER_CAP: usize = 4;
-    let media_transport = media_transport()?;
+    let media_transport = transport_test::test_media_transport(4);
     let manager = manager_with_policy(media_transport.clone(), spillover_policy(LOCAL_ROUTER_CAP)?);
     let room = serve_room(&manager, "issuer-overloaded-room-cap").await?;
 
@@ -282,7 +283,7 @@ async fn overloaded_room_reaches_but_does_not_exceed_local_router_cap() -> Resul
 
 #[tokio::test]
 async fn next_join_uses_spillover_worker_after_leave() -> Result<()> {
-    let media_transport = media_transport()?;
+    let media_transport = transport_test::test_media_transport(4);
     let manager = manager_with_policy(media_transport.clone(), spillover_policy(2)?);
     let room = serve_room(&manager, "issuer-overload-reuse").await?;
     media_transport

@@ -13,10 +13,7 @@ use std::{
 
 use o_sfu_model::{UserId, UserInfo, UserPermissions};
 use o_sfu_telemetry::metrics::RuntimeMetrics;
-use o_sfu_transport::{
-    TransportMediaId, TransportSessionHealth,
-    test_support::{test_media_transport, test_rtc_port_range},
-};
+use o_sfu_transport::{TransportMediaId, TransportSessionHealth, test_support as transport_test};
 use tokio::{task, time};
 
 use super::{PublicationEffects, RoomEffects};
@@ -169,8 +166,7 @@ struct BatchFixture {
 
 impl BatchFixture {
     async fn new() -> Self {
-        let media_transport = test_media_transport(4, test_rtc_port_range())
-            .expect("test transport config should be valid");
+        let media_transport = transport_test::test_media_transport(4);
         let room = RoomManager::for_test(media_transport)
             .serve_room(
                 "room-effects-obligation",

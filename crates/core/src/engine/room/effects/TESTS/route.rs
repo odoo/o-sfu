@@ -20,10 +20,8 @@ use o_sfu_transport::{
     ConsumerActivity, MediaTransport, ProducerActivity, SourceActivityRevision,
     SourceActivityUpdate, TransportAdapterError, TransportMediaId, TransportSessionKey,
     test_support::{
-        DebugRouteEntry,
+        self as transport_test, DebugRouteEntry,
         log_capture::{assert_user_exact, capture},
-        test_media_transport, test_media_transport_config, test_media_transport_deps,
-        test_rtc_port_range,
     },
 };
 use serde_json::Value;
@@ -125,7 +123,7 @@ fn producer_activity_plan(source: TransportSourceKey) -> RoomTransportPlan {
 #[tokio::test]
 async fn cancelled_final_consumer_setup_diagnoses_unfinished_transport_plan()
 -> Result<(), Box<dyn Error>> {
-    let media_transport = test_media_transport(1, test_rtc_port_range())?;
+    let media_transport = transport_test::test_media_transport(1);
     let room = RoomManager::for_test(media_transport.clone())
         .serve_room(
             "room-setup-obligation",
@@ -332,10 +330,8 @@ struct RouteFixture {
 impl RouteFixture {
     async fn new() -> Result<Self, Box<dyn Error>> {
         let metrics = Arc::new(RuntimeMetrics::default());
-        let mut deps = test_media_transport_deps();
-        deps.metrics = Arc::clone(&metrics);
         let media_transport =
-            MediaTransport::build(test_media_transport_config(1, test_rtc_port_range()), deps)?;
+            transport_test::test_media_transport_with_metrics(1, Arc::clone(&metrics));
         let source_session = session_key(1, UserId::Integer(1));
         let consumer_session = session_key(2, UserId::Integer(2));
         media_transport

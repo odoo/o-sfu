@@ -234,14 +234,13 @@ async fn negotiated_publish_commit_sets_up_consumers_on_real_rtc() {
         .room
         .transport_user_key(&scenario.publisher_user_id, publisher_connection_id)
         .await;
-    let mut publisher_remote = build_remote_rtc(55_101);
-    apply_offer_answer(
-        &scenario.media_transport,
-        &publisher_session_key,
-        &mut publisher_remote,
-        scenario.publisher_initial_offer.sdp.clone(),
-    )
-    .await;
+    let mut publisher_remote = Peer::new_with_udp_candidate(55_101);
+    let initial_answer = publisher_remote.answer_offer(&scenario.publisher_initial_offer.sdp);
+    scenario
+        .media_transport
+        .apply_session_answer(&publisher_session_key, &initial_answer)
+        .await
+        .expect("publisher initial answer should apply");
 
     let transport_media_id = scenario
         .media_transport
@@ -257,7 +256,7 @@ async fn negotiated_publish_commit_sets_up_consumers_on_real_rtc() {
         .create_session_renegotiation_offer(&publisher_session_key, Vec::new())
         .await
         .expect("protocol publish should stage a follow-up offer");
-    let publish_answer = remote_answer_sdp(&mut publisher_remote, &publish_offer.into_parts().0);
+    let publish_answer = publisher_remote.answer_offer(&publish_offer.sdp);
     let negotiated_parameters = scenario
         .media_transport
         .apply_session_answer(&publisher_session_key, &publish_answer)

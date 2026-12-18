@@ -6,30 +6,23 @@
 
 use std::{
     collections::BTreeMap,
-    net::{IpAddr, Ipv4Addr},
+    net::Ipv4Addr,
     num::{NonZeroU64, NonZeroUsize},
     sync::Arc,
 };
 
 use anyhow::{Result, anyhow};
 use o_sfu_core::{
-    Bitrate, ConnectionId,
-    prelude::{
-        CodecPreferences, MediaCodecFlags, MediaSession, RoomWorkerPolicy, RtcUdpIoBackend,
-        RuntimeFeatureFlags, SessionBitrateLimits, SfuCore, UserStreamId, VideoBitrateLimits,
-    },
+    ConnectionId,
+    prelude::{MediaSession, RoomWorkerPolicy, RuntimeFeatureFlags, SfuCore, UserStreamId},
     server::{
         metrics::RuntimeMetrics,
-        packet_sinks::RoomPacketSinkRegistry,
         room::{
             JoinUserRequest, Room, RoomAdmissionPolicy, RoomConfig, RoomManager, RoomRuntimePolicy,
             UserOutboundReceiver, UserOutboundSender, test_support::TestSourceKind,
         },
         session::{UserId, UserPermissions},
-        transport::{
-            MediaTransport, MediaTransportConfig, MediaTransportDeps,
-            test_support::test_rtc_port_range,
-        },
+        transport::{MediaTransport, test_support as transport_test},
     },
 };
 use o_sfu_router::{
@@ -45,31 +38,6 @@ const DEFAULT_MAX_SESSIONS: usize = 100;
 
 pub fn test_sender() -> (UserOutboundSender, UserOutboundReceiver) {
     UserOutboundSender::channel(1024, Arc::new(RuntimeMetrics::default()))
-}
-
-pub fn media_transport() -> Result<MediaTransport> {
-    MediaTransport::build(
-        MediaTransportConfig {
-            worker_count: 4,
-            announced_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            bitrate_limits: SessionBitrateLimits::new(
-                Bitrate::from_mbps(8),
-                Bitrate::from_mbps(10),
-            ),
-            video_bitrate_limits: VideoBitrateLimits::default(),
-            rtc_port_range: test_rtc_port_range(),
-            rtc_udp_io_backend: RtcUdpIoBackend::Tokio,
-            rtc_tcp_config: None,
-            codec_flags: MediaCodecFlags::default(),
-            codec_preferences: CodecPreferences::default(),
-            media_quality_interval: None,
-        },
-        MediaTransportDeps {
-            packet_sink_registry: Arc::new(RoomPacketSinkRegistry::default()),
-            metrics: Arc::new(RuntimeMetrics::default()),
-        },
-    )
-    .map_err(|error| anyhow!("test media transport should build: {error}"))
 }
 
 pub fn manager_with_policy(
@@ -176,7 +144,9 @@ impl ReadyRoom {
 }
 
 pub async fn join_ready_users(user_ids: &[i64]) -> Result<ReadyRoom> {
-    let manager = Arc::new(RoomManager::for_test(media_transport()?));
+    let manager = Arc::new(RoomManager::for_test(transport_test::test_media_transport(
+        4,
+    )));
     let room = serve_room(&manager, "issuer-core-room-ready").await?;
     let core = SfuCore::new(Arc::clone(&manager));
     let mut receivers = BTreeMap::new();

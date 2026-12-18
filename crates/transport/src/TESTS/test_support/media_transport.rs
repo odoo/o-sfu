@@ -16,11 +16,11 @@ use str0m::media::Mid;
 use super::{DebugProbeUnavailable, DebugRouteEntry};
 use crate::{
     Bitrate, CodecPreferences, ConsumerActivity, ConsumerRouteControlFailure,
-    ConsumerRouteControlOutcome, MediaCodecFlags, MediaTransport, MediaTransportBuildError,
-    MediaTransportConfig, MediaTransportDeps, RtcPortRange, RtcUdpIoBackend, SessionBitrateLimits,
-    SourceSyncPolicy, TransportAdapterError, TransportMediaId, TransportQualitySample,
-    TransportSessionHealth, TransportSessionKey, TransportSourceKey, TransportTeardown,
-    TransportTeardownAction, VideoBitrateLimits, packet_sink_registry::RoomPacketSinkRegistry,
+    ConsumerRouteControlOutcome, MediaCodecFlags, MediaTransport, MediaTransportConfig,
+    MediaTransportDeps, RtcPortRange, RtcUdpIoBackend, SessionBitrateLimits, SourceSyncPolicy,
+    TransportAdapterError, TransportMediaId, TransportQualitySample, TransportSessionHealth,
+    TransportSessionKey, TransportSourceKey, TransportTeardown, TransportTeardownAction,
+    VideoBitrateLimits, packet_sink_registry::RoomPacketSinkRegistry,
 };
 #[cfg(test)]
 use crate::{RtcWorkerCommand, WorkerMediaControlBatch, sync::lock_unpoisoned};
@@ -418,19 +418,35 @@ pub fn test_rtc_port_range() -> RtcPortRange {
         .expect("RFC dynamic port range should be a valid RTC range")
 }
 
-/// Builds a transport with the test worker configuration and dependencies.
+/// Builds a test transport on [`test_rtc_port_range`] with default metrics.
 ///
-/// # Errors
+/// # Panics
 ///
-/// Returns [`MediaTransportBuildError`] if configuration or worker startup fails.
-pub fn test_media_transport(
+/// Panics if config validation or worker startup fails.
+#[must_use]
+pub fn test_media_transport(worker_count: usize) -> MediaTransport {
+    test_media_transport_with_metrics(worker_count, Arc::new(RuntimeMetrics::default()))
+}
+
+/// Builds a test transport on [`test_rtc_port_range`] with custom `metrics`.
+///
+/// # Panics
+///
+/// Panics if config validation or worker startup fails.
+#[allow(
+    clippy::expect_used,
+    reason = "test media transport config and worker startup must succeed"
+)]
+#[must_use]
+pub fn test_media_transport_with_metrics(
     worker_count: usize,
-    rtc_port_range: RtcPortRange,
-) -> Result<MediaTransport, MediaTransportBuildError> {
+    metrics: Arc<RuntimeMetrics>,
+) -> MediaTransport {
     MediaTransport::build(
-        test_media_transport_config(worker_count, rtc_port_range),
-        test_media_transport_deps(),
+        test_media_transport_config(worker_count, test_rtc_port_range()),
+        test_media_transport_deps_with_metrics(metrics),
     )
+    .expect("test media transport should build")
 }
 
 #[must_use]
@@ -454,9 +470,13 @@ pub fn test_media_transport_config(
 
 #[must_use]
 pub fn test_media_transport_deps() -> MediaTransportDeps {
+    test_media_transport_deps_with_metrics(Arc::new(RuntimeMetrics::default()))
+}
+
+fn test_media_transport_deps_with_metrics(metrics: Arc<RuntimeMetrics>) -> MediaTransportDeps {
     MediaTransportDeps {
         packet_sink_registry: Arc::new(RoomPacketSinkRegistry::default()),
-        metrics: Arc::new(RuntimeMetrics::default()),
+        metrics,
     }
 }
 

@@ -36,7 +36,7 @@ async fn media_session_initial_offer_is_one_shot() {
             .is_none()
     );
 
-    let answer_sdp = remote_answer_sdp(&mut remote, &offer.sdp);
+    let answer_sdp = remote.answer_offer(&offer.sdp);
     let offer = session
         .answer(&answer_sdp)
         .await
@@ -66,7 +66,7 @@ async fn media_session_keeps_pending_offer_after_invalid_answer() {
 
     assert_invalid_answer_is_rejected(&mut session).await;
 
-    let answer_sdp = remote_answer_sdp(&mut remote, &offer.sdp);
+    let answer_sdp = remote.answer_offer(&offer.sdp);
     let offer = session
         .answer(&answer_sdp)
         .await
@@ -87,7 +87,7 @@ async fn media_session_closes_after_str0m_answer_failure() {
         .room
         .transport_user_key(&fixture.user_id, fixture.session.connection_id())
         .await;
-    let answer = remote_answer_sdp(&mut fixture.remote, &offer.sdp);
+    let answer = fixture.remote.answer_offer(&offer.sdp);
     // Missing fingerprints pass SDP parsing and RTP preflight, then fail inside
     // str0m after ICE/DTLS mutation. This must retire the whole session.
     let invalid_answer = answer
@@ -138,7 +138,7 @@ async fn media_session_keeps_staged_publish_after_invalid_answer() {
     assert_invalid_answer_is_rejected(&mut fixture.session).await;
     fixture.assert_staged(video, true).await;
 
-    let answer_sdp = remote_answer_sdp(&mut fixture.remote, &offer.sdp);
+    let answer_sdp = fixture.remote.answer_offer(&offer.sdp);
     let offer = fixture
         .session
         .answer(&answer_sdp)
@@ -167,14 +167,14 @@ async fn queued_publish_after_initial_offer_creates_a_follow_up_offer() {
             .is_none()
     );
 
-    let initial_answer = remote_answer_sdp(&mut fixture.remote, &initial_offer.sdp);
+    let initial_answer = fixture.remote.answer_offer(&initial_offer.sdp);
     let follow_up_offer = fixture
         .session
         .answer(&initial_answer)
         .await
         .expect("initial answer should apply")
         .expect("queued publish should create a follow-up offer");
-    let follow_up_answer = remote_answer_sdp(&mut fixture.remote, &follow_up_offer.sdp);
+    let follow_up_answer = fixture.remote.answer_offer(&follow_up_offer.sdp);
     assert!(
         fixture
             .session
@@ -226,7 +226,7 @@ async fn inactive_consumer_answer_releases_room_route_for_later_retry() {
         panic!("the offer should name its one consumer track");
     };
     let declined_mid = Mid::from(track.consumer_mid.as_str());
-    let answer = remote_answer_sdp(&mut subscriber_remote, &offer.sdp);
+    let answer = subscriber_remote.answer_offer(&offer.sdp);
     let inactive_answer = inactive_answer_for_mid(&answer, declined_mid);
     drain_remote_track_snapshots(&mut subscriber_rx);
     let offer = subscriber
@@ -289,7 +289,7 @@ async fn inactive_consumer_answer_releases_room_route_for_later_retry() {
     let (_, replacement_mid) =
         consumer_destination_identity(&media_transport, source_media_id, &subscriber_user_id).await;
     let replacement_mid = replacement_mid.expect("the offer should bind the replacement MID");
-    let answer = remote_answer_sdp(&mut subscriber_remote, &offer.sdp);
+    let answer = subscriber_remote.answer_offer(&offer.sdp);
     let offer = subscriber
         .answer(&answer)
         .await
@@ -315,7 +315,7 @@ async fn joiner_negotiates_every_published_track_in_one_exchange() {
         .admit_user(publisher.room.uuid(), join_request(UserId::Integer(2)))
         .await
         .expect("subscriber should join through core facade");
-    let mut subscriber_remote = build_remote_rtc(55_233);
+    let mut subscriber_remote = Peer::new_with_udp_candidate(55_233);
     // The initial answer makes the joiner ready, which queues both consumers.
     establish_session(&mut subscriber, &mut subscriber_remote).await;
 
@@ -329,7 +329,7 @@ async fn joiner_negotiates_every_published_track_in_one_exchange() {
         Some(2),
         "one offer should name both published tracks"
     );
-    let answer = remote_answer_sdp(&mut subscriber_remote, &offer.sdp);
+    let answer = subscriber_remote.answer_offer(&offer.sdp);
     let offer = subscriber
         .answer(&answer)
         .await
@@ -362,7 +362,7 @@ async fn publisher_leaving_during_an_offer_is_named_with_it_then_retracted() {
         )
         .await
         .expect("subscriber should join through core facade");
-    let mut subscriber_remote = build_remote_rtc(55_235);
+    let mut subscriber_remote = Peer::new_with_udp_candidate(55_235);
     establish_session(&mut subscriber, &mut subscriber_remote).await;
     assert_eq!(publisher.room.test_api().consumer_count().await, 1);
 
@@ -452,7 +452,7 @@ async fn offers_across_publisher_reconnect(mid_reuse: bool, port: u16) -> [Negot
         )
         .await
         .expect("subscriber should join through core facade");
-    let mut subscriber_remote = build_remote_rtc(port + 1);
+    let mut subscriber_remote = Peer::new_with_udp_candidate(port + 1);
     establish_session(&mut subscriber, &mut subscriber_remote).await;
     let offer = subscriber
         .renegotiate()
@@ -460,7 +460,7 @@ async fn offers_across_publisher_reconnect(mid_reuse: bool, port: u16) -> [Negot
         .expect("subscriber renegotiation should succeed")
         .expect("the queued consumer should produce an offer");
     assert_eq!(offer.remote_tracks.as_ref().map(Vec::len), Some(1));
-    let answer = remote_answer_sdp(&mut subscriber_remote, &offer.sdp);
+    let answer = subscriber_remote.answer_offer(&offer.sdp);
     let follow_up = subscriber
         .answer(&answer)
         .await
@@ -479,7 +479,7 @@ async fn offers_across_publisher_reconnect(mid_reuse: bool, port: u16) -> [Negot
         .expect("replacement user should join through core facade");
     let mut replaced = mem::replace(&mut publisher.session, replacement);
     assert!(!replaced.close().await);
-    publisher.remote = build_remote_rtc(port + 2);
+    publisher.remote = Peer::new_with_udp_candidate(port + 2);
     establish_session(&mut publisher.session, &mut publisher.remote).await;
     publish_source(&mut publisher, TestSourceKind::ScalableVideo).await;
 
@@ -530,7 +530,7 @@ async fn queued_publish_cancellation_does_not_create_a_follow_up_offer() {
         .deactivate_publication(SourceDeactivateIntent::new(stream_id_for_source(audio)))
         .await;
 
-    let answer_sdp = remote_answer_sdp(&mut fixture.remote, &offer.sdp);
+    let answer_sdp = fixture.remote.answer_offer(&offer.sdp);
     assert!(
         fixture
             .session
@@ -569,14 +569,14 @@ async fn staged_publish_cancellation_creates_one_cleanup_offer() {
         .await;
     fixture.assert_staged(video, false).await;
 
-    let answer_sdp = remote_answer_sdp(&mut fixture.remote, &offer.sdp);
+    let answer_sdp = fixture.remote.answer_offer(&offer.sdp);
     let cleanup = fixture
         .session
         .answer(&answer_sdp)
         .await
         .expect("obsolete publish offer should still accept its answer")
         .expect("staged cancellation should create one cleanup offer");
-    let answer_sdp = remote_answer_sdp(&mut fixture.remote, &cleanup.sdp);
+    let answer_sdp = fixture.remote.answer_offer(&cleanup.sdp);
     assert!(
         fixture
             .session
@@ -707,7 +707,7 @@ async fn replacement_drains_staged_publish_before_stale_close() {
     );
 }
 
-async fn build_publisher_session(port: u16) -> (MediaSession, Rtc) {
+async fn build_publisher_session(port: u16) -> (MediaSession, Peer) {
     let fixture = build_publisher_fixture(port).await;
     (fixture.session, fixture.remote)
 }
@@ -718,7 +718,7 @@ struct PublisherFixture {
     media_transport: MediaTransport,
     user_id: UserId,
     session: MediaSession,
-    remote: Rtc,
+    remote: Peer,
 }
 
 struct ConsumerAnswerFixture {
@@ -731,7 +731,7 @@ struct ConsumerAnswerFixture {
     source_media_id: TransportMediaId,
     declined_media_id: TransportMediaId,
     subscriber: MediaSession,
-    subscriber_remote: Rtc,
+    subscriber_remote: Peer,
     subscriber_rx: UserOutboundReceiver,
 }
 
@@ -759,7 +759,7 @@ impl PublisherFixture {
 }
 
 async fn build_publisher_fixture(port: u16) -> PublisherFixture {
-    let media_transport = build_real_rtc_media_transport();
+    let media_transport = transport_test::test_media_transport(1);
     let manager = Arc::new(RoomManager::for_test(media_transport.clone()));
     build_publisher_fixture_with(port, manager, media_transport).await
 }
@@ -790,7 +790,7 @@ async fn build_publisher_fixture_with(
         media_transport,
         user_id: publisher_user_id,
         session,
-        remote: build_remote_rtc(port),
+        remote: Peer::new_with_udp_candidate(port),
     }
 }
 
@@ -842,7 +842,7 @@ async fn build_consumer_answer_fixture() -> ConsumerAnswerFixture {
         )
         .await
         .expect("subscriber should join through core facade");
-    let mut subscriber_remote = build_remote_rtc(55_231);
+    let mut subscriber_remote = Peer::new_with_udp_candidate(55_231);
     establish_session(&mut subscriber, &mut subscriber_remote).await;
     let subscriber_session_key = publisher
         .room
@@ -900,13 +900,13 @@ fn join_request(user_id: UserId) -> JoinUserRequest {
     }
 }
 
-async fn establish_session(session: &mut MediaSession, remote: &mut Rtc) {
+async fn establish_session(session: &mut MediaSession, remote: &mut Peer) {
     let offer = session
         .establish()
         .await
         .expect("initial offer should be created")
         .expect("initial offer should be present");
-    let answer_sdp = remote_answer_sdp(remote, &offer.sdp);
+    let answer_sdp = remote.answer_offer(&offer.sdp);
     let offer = session
         .answer(&answer_sdp)
         .await
@@ -931,7 +931,7 @@ async fn publish_source(fixture: &mut PublisherFixture, source: TestSourceKind) 
         .await
         .expect("publish should stage")
         .expect("publish should create an offer");
-    let answer_sdp = remote_answer_sdp(&mut fixture.remote, &offer.sdp);
+    let answer_sdp = fixture.remote.answer_offer(&offer.sdp);
     assert!(
         fixture
             .session

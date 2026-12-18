@@ -1,5 +1,5 @@
+pub(super) use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
-pub(super) use std::{collections::BTreeSet, net::SocketAddr, time::Instant};
 
 pub(super) use o_sfu_router::{
     MediaKind,
@@ -11,10 +11,9 @@ pub(super) use o_sfu_telemetry::diagnostics::{
     DiagnosticsVideoLayoutRole, DiagnosticsVideoRoutePriority,
 };
 pub(super) use o_sfu_transport::{
-    SessionOffer, TransportAdapterError, TransportMediaId, TransportSessionKey,
-    test_support::{test_media_transport_config, test_media_transport_deps, test_rtc_port_range},
+    SessionOffer, TransportAdapterError, TransportMediaId, TransportSessionKey, test_support::Peer,
 };
-pub(super) use str0m::{Candidate, Rtc, change::SdpOffer, media::Mid};
+pub(super) use str0m::media::Mid;
 
 pub(super) use super::super::{super::test_support::NegotiatedPublish, fixtures::*};
 pub(super) use crate::{
@@ -269,12 +268,13 @@ pub(super) struct RealRtcRefreshScenario {
     pub(super) subscriber_session_key: TransportSessionKey,
     pub(super) publisher_rx: UserOutboundReceiver,
     pub(super) subscriber_rx: UserOutboundReceiver,
-    pub(super) subscriber_remote: Rtc,
+    pub(super) subscriber_remote: Peer,
 }
 
 pub(super) async fn setup_real_rtc_refresh_scenario() -> RealRtcRefreshScenario {
     let metrics = Arc::new(RuntimeMetrics::default());
-    let media_transport = build_real_rtc_media_transport_with_metrics(Arc::clone(&metrics));
+    let media_transport =
+        transport_test::test_media_transport_with_metrics(1, Arc::clone(&metrics));
     let manager = RoomManager::for_test(media_transport.clone());
     let room = manager
         .serve_room(
@@ -321,14 +321,12 @@ pub(super) async fn setup_real_rtc_refresh_scenario() -> RealRtcRefreshScenario 
         bootstrap_real_rtc_user(&media_transport, &publisher_session_key).await;
     let subscriber_initial_offer =
         bootstrap_real_rtc_user(&media_transport, &subscriber_session_key).await;
-    let mut subscriber_remote = build_remote_rtc(55_100);
-    apply_offer_answer(
-        &media_transport,
-        &subscriber_session_key,
-        &mut subscriber_remote,
-        subscriber_initial_offer.into_parts().0,
-    )
-    .await;
+    let mut subscriber_remote = Peer::new_with_udp_candidate(55_100);
+    let answer_sdp = subscriber_remote.answer_offer(&subscriber_initial_offer.sdp);
+    media_transport
+        .apply_session_answer(&subscriber_session_key, &answer_sdp)
+        .await
+        .expect("subscriber initial answer should apply");
 
     assert!(
         room.test_api()
@@ -392,13 +390,12 @@ pub(super) async fn settle_refresh_offer(
     scenario: &mut RealRtcRefreshScenario,
     offer: SessionOffer,
 ) {
-    apply_offer_answer(
-        &scenario.media_transport,
-        &scenario.subscriber_session_key,
-        &mut scenario.subscriber_remote,
-        offer.into_parts().0,
-    )
-    .await;
+    let answer_sdp = scenario.subscriber_remote.answer_offer(&offer.sdp);
+    scenario
+        .media_transport
+        .apply_session_answer(&scenario.subscriber_session_key, &answer_sdp)
+        .await
+        .expect("subscriber refresh answer should apply");
 
     assert!(
         scenario
@@ -407,18 +404,6 @@ pub(super) async fn settle_refresh_offer(
             .refresh_session(&scenario.subscriber_user_id)
             .await
     );
-}
-pub(super) fn build_real_rtc_media_transport() -> MediaTransport {
-    build_real_rtc_media_transport_with_metrics(Arc::new(RuntimeMetrics::default()))
-}
-
-fn build_real_rtc_media_transport_with_metrics(metrics: Arc<RuntimeMetrics>) -> MediaTransport {
-    let mut deps = test_media_transport_deps();
-    deps.metrics = metrics;
-    MediaTransport::build(test_media_transport_config(1, test_rtc_port_range()), deps)
-        .unwrap_or_else(|error| {
-            panic!("constant RTC room test transport config should be valid: {error}")
-        })
 }
 
 pub(super) async fn bootstrap_real_rtc_user(
@@ -447,43 +432,6 @@ pub(super) fn assert_remote_track_snapshot_for_stream(
         }),
         "expected a remote track snapshot for {stream_type:?}"
     );
-}
-
-pub(super) fn build_remote_rtc(port: u16) -> Rtc {
-    let mut remote = Rtc::new(Instant::now());
-    remote
-        .add_local_candidate(
-            Candidate::host(SocketAddr::from(([127, 0, 0, 1], port)), "udp")
-                .expect("test host candidate should build"),
-        )
-        .expect("remote candidate should register");
-    remote
-}
-
-pub(super) async fn apply_offer_answer(
-    adapter: &MediaTransport,
-    session_key: &TransportSessionKey,
-    remote: &mut Rtc,
-    offer_sdp: String,
-) {
-    let answer_sdp = remote_answer_sdp(remote, &offer_sdp);
-    assert!(
-        adapter
-            .apply_session_answer(session_key, &answer_sdp)
-            .await
-            .is_ok()
-    );
-}
-
-pub(super) fn remote_answer_sdp(remote: &mut Rtc, offer_sdp: &str) -> String {
-    remote
-        .sdp_api()
-        .accept_offer(
-            SdpOffer::from_sdp_string(offer_sdp)
-                .expect("adapter should return parseable SDP offer"),
-        )
-        .expect("remote answer should build")
-        .to_sdp_string()
 }
 
 pub(super) fn video_rtp_parameters_with_mid(mid: &str, ssrc: u32) -> MediaStream {

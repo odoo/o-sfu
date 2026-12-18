@@ -16,8 +16,7 @@ use o_sfu_router::{
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use o_sfu_transport::{
     MediaTransport, TransportConsumerRoute, TransportMediaId, TransportTeardown,
-    TransportTeardownAction,
-    test_support::{test_media_transport, test_rtc_port_range},
+    TransportTeardownAction, test_support as transport_test,
 };
 
 use super::*;
@@ -53,7 +52,7 @@ fn test_sender() -> UserOutboundSender {
 }
 
 fn teardown_transport() -> MediaTransport {
-    test_media_transport(2, test_rtc_port_range()).expect("test transport config should be valid")
+    transport_test::test_media_transport(2)
 }
 
 /// Joins a new user on the primary router, whose join plan holds no teardown.
