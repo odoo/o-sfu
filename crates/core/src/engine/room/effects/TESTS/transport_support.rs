@@ -1,11 +1,11 @@
-use o_sfu_transport::{MediaTransport, TransportTeardown};
+use o_sfu_transport::{MediaTransport, TransportTeardownAction};
 
-use super::{RoomTransportPlan, RoomTransportWork};
-use crate::engine::{obligation::Execute, room::state::ConnectionCloseCommit};
+use super::RoomTransportPlan;
+use crate::engine::room::state::ConnectionCloseCommit;
 
 impl RoomTransportPlan {
-    pub(in crate::engine::room) fn teardown(&self) -> &[TransportTeardown] {
-        &self.0.work().teardown
+    pub(in crate::engine::room) fn teardown(&self) -> &[TransportTeardownAction] {
+        &self.0.work().0
     }
 
     /// Runs a teardown-only plan for a state-level test that owns no room.
@@ -30,17 +30,5 @@ impl ConnectionCloseCommit {
                 media_transport.teardown([session_teardown]).await;
             }
         }
-    }
-}
-
-impl Execute<&MediaTransport> for RoomTransportWork {
-    type Output = ();
-
-    async fn execute(self, media_transport: &MediaTransport) {
-        assert!(
-            self.route_control.is_empty() && self.setup_turns.is_empty(),
-            "route control and consumer setup need a room"
-        );
-        media_transport.teardown(self.teardown).await;
     }
 }

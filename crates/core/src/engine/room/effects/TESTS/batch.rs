@@ -13,16 +13,20 @@ use std::{
 
 use o_sfu_model::{UserId, UserInfo, UserPermissions};
 use o_sfu_telemetry::metrics::RuntimeMetrics;
-use o_sfu_transport::{TransportMediaId, TransportSessionHealth, test_support as transport_test};
+use o_sfu_transport::{
+    TransportMediaId, TransportSessionHealth, TransportSessionKey, TransportTeardown,
+    test_support as transport_test,
+};
 use tokio::{task, time};
 
-use super::{PublicationEffects, RoomEffects};
+use super::{super::transport::RoomTransportPlan, PublicationEffects, RoomEffects};
 use crate::{
-    ConnectionId,
+    ConnectionId, MediaWorkerId, RoomInstanceId,
     engine::room::{
         Room, RoomConfig, RoomManager, UserCloseReason, UserOutbound, UserOutboundReceiver,
         UserOutboundSender,
         media_graph::{ConsumerSetupOrigin, PublishCommit, ReceiverRouteCommit, ReceiverRouteWork},
+        state::{ConnectionCloseCommit, JoinCommit, LifecycleEffects},
     },
 };
 
@@ -69,6 +73,29 @@ fn dropping_publication_wrapper_preserves_room_effects_obligation() {
 #[test]
 fn empty_room_effects_have_no_completion_obligation() {
     drop(RoomEffects::default());
+}
+
+#[test]
+fn dropping_batch_with_absorbed_transport_work_reports_room_effects() {
+    let session = TransportSessionKey::new(
+        RoomInstanceId::from_raw(1),
+        MediaWorkerId::from_raw(0),
+        ConnectionId::from_raw(1),
+        UserId::Integer(1),
+    );
+    let stale_close = RoomEffects::from(ConnectionCloseCommit::StalePlacement {
+        session_teardown: TransportTeardown::close_session(session.clone()),
+    });
+    assert_unfinished_room_effects(stale_close);
+
+    let join_with_replacement = RoomEffects::from(JoinCommit {
+        effects: LifecycleEffects::default(),
+        transport_session_key: session.clone(),
+        transport_plan: RoomTransportPlan::from_teardown([TransportTeardown::close_session(
+            session,
+        )]),
+    });
+    assert_unfinished_room_effects(join_with_replacement);
 }
 
 #[tokio::test]

@@ -46,6 +46,14 @@ impl TransportTeardown {
         Self { obligation }
     }
 
+    /// Combines this teardown work with `target` and disarms this guard.
+    pub fn merge_into<W>(self, target: &mut Obligation<W>)
+    where
+        W: Work + Extend<TransportTeardownAction>,
+    {
+        target.merge(self.obligation);
+    }
+
     #[must_use]
     pub fn session_key(&self) -> &TransportSessionKey {
         match self.obligation.work() {

@@ -1,11 +1,9 @@
-use std::iter;
-
 use o_sfu_router::MediaKind;
 use o_sfu_telemetry::schema::event as telemetry_event;
 use o_sfu_transport::{
     ConsumerActivity, ConsumerRouteControl, ConsumerRouteControlOutcome, MediaControlPlan,
-    ProducerActivity, ReceiverBweTargetUpdate, SourceActivityUpdate, TransportConsumerRoute,
-    TransportSourceKey, TransportTeardown,
+    MediaTransport, ProducerActivity, ReceiverBweTargetUpdate, SourceActivityUpdate,
+    TransportConsumerRoute, TransportSourceKey, TransportTeardown, TransportTeardownAction,
 };
 use tracing::{info, warn};
 
@@ -16,36 +14,33 @@ use crate::engine::{
     room::{
         Room,
         media_graph::{
-            ConsumerRouteTarget, ConsumerSetupOrigin, ReceiverRouteActivity, ReceiverRouteWork,
+            ConsumerRouteTarget, ConsumerSetupOrigin, PendingConsumerSetup, ReceiverRouteActivity,
         },
     },
     source_model::UserStreamId,
 };
 
 #[derive(Debug, Default)]
-#[must_use = "room transport plans must execute after the state transition commits"]
-pub(in crate::engine) struct RoomTransportPlan(Obligation<RoomTransportWork>);
+#[must_use = "room transport plans must merge into room effects after the state transition commits"]
+pub(in crate::engine) struct RoomTransportPlan(Obligation<PlannedTeardown>);
 
 #[derive(Debug, Default)]
-struct RoomTransportWork {
-    teardown: Vec<TransportTeardown>,
+pub(super) struct PlannedTeardown(Vec<TransportTeardownAction>);
+
+#[derive(Debug, Default)]
+pub(super) struct RoomTransportWork {
+    pub(super) teardown: PlannedTeardown,
     route_control: RoomRouteEffects,
     setup_turns: Vec<ReceiverSetupTurn>,
-}
-
-enum TransportUpdate {
-    Producer(TransportSourceKey, UserStreamId, SourceActivityUpdate),
-    Receiver(ReceiverRouteWork, ConsumerSetupOrigin),
 }
 
 impl RoomTransportPlan {
     pub(in crate::engine::room) fn from_teardown(
         teardown: impl IntoIterator<Item = TransportTeardown>,
     ) -> Self {
-        Self(Obligation::new(RoomTransportWork {
-            teardown: teardown.into_iter().collect(),
-            ..RoomTransportWork::default()
-        }))
+        let mut plan = Self::default();
+        plan.extend_teardown(teardown);
+        plan
     }
 
     pub(in crate::engine::room) fn extend(&mut self, other: Self) {
@@ -56,89 +51,82 @@ impl RoomTransportPlan {
         &mut self,
         teardown: impl IntoIterator<Item = TransportTeardown>,
     ) {
-        self.0.extend(teardown);
+        for item in teardown {
+            item.merge_into(&mut self.0);
+        }
     }
 
+    pub(super) fn merge_into<W>(self, target: &mut Obligation<W>)
+    where
+        W: Work + Extend<PlannedTeardown>,
+    {
+        target.merge(self.0);
+    }
+}
+
+impl Work for PlannedTeardown {
+    fn label(&self) -> &'static str {
+        "room transport plan"
+    }
+
+    fn is_pending(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+
+impl Extend<TransportTeardownAction> for PlannedTeardown {
+    fn extend<T: IntoIterator<Item = TransportTeardownAction>>(&mut self, teardown: T) {
+        self.0.extend(teardown);
+    }
+}
+
+impl Extend<Self> for PlannedTeardown {
+    fn extend<T: IntoIterator<Item = Self>>(&mut self, plans: T) {
+        for other in plans {
+            self.0.extend(other.0);
+        }
+    }
+}
+
+impl Execute<&MediaTransport> for PlannedTeardown {
+    type Output = ();
+
+    async fn execute(self, media_transport: &MediaTransport) {
+        for action in self.0 {
+            action.execute(media_transport).await;
+        }
+    }
+}
+
+impl RoomTransportWork {
     pub(super) fn push_producer(
         &mut self,
         source: TransportSourceKey,
         stream_id: UserStreamId,
         update: SourceActivityUpdate,
     ) {
-        self.0.extend(iter::once(TransportUpdate::Producer(
-            source, stream_id, update,
-        )));
+        self.route_control
+            .producer_activity(source, stream_id, update);
     }
 
-    pub(super) fn push_receiver_work(
+    pub(super) fn push_receiver_updates(
         &mut self,
-        work: ReceiverRouteWork,
+        activities: Vec<ReceiverRouteActivity>,
+        setups: Vec<PendingConsumerSetup>,
         origin: ConsumerSetupOrigin,
     ) {
-        self.0
-            .extend(iter::once(TransportUpdate::Receiver(work, origin)));
+        for activity in activities {
+            self.route_control.receiver_activity(activity);
+        }
+        for setup in setups {
+            self.setup_turns.push(ReceiverSetupTurn::new(setup, origin));
+        }
     }
 
     pub(super) async fn execute(self, room: &Room) {
-        self.0.complete(room).await;
-    }
-}
-
-impl Work for RoomTransportWork {
-    fn label(&self) -> &'static str {
-        "room transport plan"
-    }
-
-    fn is_pending(&self) -> bool {
-        !self.teardown.is_empty() || !self.route_control.is_empty() || !self.setup_turns.is_empty()
-    }
-}
-
-impl Extend<TransportUpdate> for RoomTransportWork {
-    fn extend<T: IntoIterator<Item = TransportUpdate>>(&mut self, updates: T) {
-        for update in updates {
-            match update {
-                TransportUpdate::Producer(source, stream_id, update) => {
-                    self.route_control
-                        .producer_activity(source, stream_id, update);
-                }
-                TransportUpdate::Receiver(work, origin) => {
-                    self.teardown.extend(work.teardown);
-                    for activity in work.activities {
-                        self.route_control.receiver_activity(activity);
-                    }
-                    for setup in work.setups {
-                        self.setup_turns.push(ReceiverSetupTurn::new(setup, origin));
-                    }
-                }
-            }
-        }
-    }
-}
-
-impl Extend<TransportTeardown> for RoomTransportWork {
-    fn extend<T: IntoIterator<Item = TransportTeardown>>(&mut self, teardown: T) {
-        self.teardown.extend(teardown);
-    }
-}
-
-impl Extend<Self> for RoomTransportWork {
-    fn extend<T: IntoIterator<Item = Self>>(&mut self, work: T) {
-        for other in work {
-            self.teardown.extend(other.teardown);
-            self.route_control.append(other.route_control);
-            self.setup_turns.extend(other.setup_turns);
-        }
-    }
-}
-
-impl Execute<&Room> for RoomTransportWork {
-    type Output = ();
-
-    async fn execute(self, room: &Room) {
         self.route_control.execute(room).await;
-        room.media_transport.teardown(self.teardown).await;
-        // The plan is still unfinished until the last consumer setup returns.
+        self.teardown.execute(&room.media_transport).await;
+        // Transport work is still unfinished until the last consumer setup returns.
         for turn in self.setup_turns {
             turn.execute(room).await;
         }
@@ -216,10 +204,6 @@ impl RoomRouteEffects {
         targets: Vec<ReceiverBweTargetUpdate>,
     ) {
         self.0.set_receiver_bwe_targets(targets);
-    }
-
-    fn append(&mut self, other: Self) {
-        self.0.append(other.0);
     }
 
     pub(in crate::engine) fn is_empty(&self) -> bool {
