@@ -1,4 +1,10 @@
-//! Completion obligations on top of Rust's affine ownership.
+//! Completion obligations for expressing and checking [liveness] on top of
+//! Rust's affine ownership.
+//!
+//! [`Obligation`] is the shared construct in `o-sfu` to state that pending work
+//! must finish and report work abandoned before completion. Using the same
+//! wrapper across room, publication and transport workflows makes liveness
+//! boundaries explicit to authors and reviewers.
 //!
 //! Linear type systems require each resource to be used exactly once. They forbid
 //! implicit duplication (contraction) and discarding (weakening). Affine type
@@ -27,17 +33,29 @@
 //! For example, rollback can turn a reservation into cleanup work, keeping the
 //! same guard until cleanup and any required fallback finish, even if they fail.
 //! Queuing cleanup is not enough.
-//! Merging batches moves the work before disarming the donor's guard.
+//! Avoid nested [`Obligation`] fields in guarded work types. Use
+//! [`Obligation::merge`] to extend destination work before disarming the
+//! donor. No API exposes work without a receiving guard.
+//!
+//! Guarded types:
+//! - [`TransportTeardown`](crate::TransportTeardown): session close and media removal.
+//! - `RoomTransportPlan`: committed teardown actions (`PlannedTeardown`) merged into room batches.
+//! - `RoomEffects` and `PublicationEffects`: post-lock room batches storing `RoomTransportWork`.
+//! - `StagedPublish`: reserved publisher media pending RTP commit or transfer to `TransportTeardown`.
+//! - `RoomLifecycleLease`: room directory admission pending `TryComplete` finish.
 //!
 //! The guard reports unfinished work when it is dropped, including when
 //! cancellation drops an execution future before its first poll or during an
 //! await. It does not run cleanup. This is a runtime check: `#[must_use]` cannot
-//! prove that work finishes, [`std::mem::forget`] can bypass the destructor and
-//! process termination can skip it too.
+//! prove that work finishes, [`std::mem::forget`] can bypass the destructor,
+//! process termination can skip it and stalled work produces no report while
+//! the guard remains alive.
 //!
-//! See [Asynchronous clean-up] for the connection between linear types,
-//! explicit cleanup and cancellation.
+//! See [Proving Liveness Properties of Concurrent Programs][liveness] (Owicki
+//! and Lamport) for liveness and [Asynchronous clean-up] for the connection
+//! between linear types, explicit cleanup and cancellation.
 //!
+//! [liveness]: https://lamport.azurewebsites.net/pubs/liveness.pdf
 //! [Asynchronous clean-up]: https://without.boats/blog/asynchronous-clean-up/
 
 #[cfg(any(test, debug_assertions, feature = "test-support"))]
@@ -204,17 +222,21 @@ impl<W: Work> Obligation<W> {
         }
     }
 
-    /// Combines both batches under one guard without running either batch.
+    /// Combines donor work with this batch under one guard.
     ///
-    /// `Extend<Self>` must move the donor's work before its guard is disarmed.
-    /// If both batches are armed, the combined batch keeps the destination's label.
-    pub fn merge(&mut self, other: Self)
+    /// `Extend<U>` must accept donor work before the donor disarms. An unarmed
+    /// destination receiving armed donor work or newly pending work adopts
+    /// [`Work::label`] from destination work. Armed destinations keep existing
+    /// labels.
+    pub fn merge<U: Work>(&mut self, other: Obligation<U>)
     where
-        W: Extend<W>,
+        W: Extend<U>,
     {
-        let Self { work, guard } = other;
-        self.guard.label = self.guard.label.or(guard.label);
-        self.work.extend(iter::once(work));
+        let Obligation { work, guard } = other;
+        if self.guard.label.is_none() && guard.label.is_some() {
+            self.guard.label = Some(self.work.label());
+        }
+        self.extend(iter::once(work));
         guard.disarm();
     }
 }

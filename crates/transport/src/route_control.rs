@@ -52,12 +52,6 @@ impl<P, C> MediaControlPlan<P, C> {
         self.receiver_bwe_targets = updates;
     }
 
-    pub fn append(&mut self, other: Self) {
-        self.producers.extend(other.producers);
-        self.consumers.extend(other.consumers);
-        self.receiver_bwe_targets.extend(other.receiver_bwe_targets);
-    }
-
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.producers.is_empty()

@@ -26,11 +26,19 @@ use o_sfu_transport::{
 };
 use serde_json::Value;
 
-use super::*;
+use super::{
+    super::batch::{PublicationEffects, RoomEffects},
+    *,
+};
 use crate::{
     ConnectionId, MediaWorkerId, RoomInstanceId,
     engine::{
-        room::{RoomConfig, RoomManager, UserOutboundSender, media_graph::SubscriptionKey},
+        room::{
+            RoomConfig, RoomManager, UserOutboundSender,
+            media_graph::{
+                ProducerActivityCommit, ReceiverRouteCommit, ReceiverRouteWork, SubscriptionKey,
+            },
+        },
         source_model::{
             PolicyPauseReason, PublishedSourceId, SourceSyncPolicy, UserStreamId,
             test_support::TestSourceKind,
@@ -43,85 +51,100 @@ fn empty_room_transport_plans_need_no_execution() {
     let mut plan = RoomTransportPlan::from_teardown([]);
     plan.extend(RoomTransportPlan::default());
     plan.extend_teardown([]);
-    plan.push_receiver_work(ReceiverRouteWork::default(), ConsumerSetupOrigin::Subscribe);
     drop(plan);
 }
 
 #[test]
 #[should_panic(expected = "unfinished lifecycle obligation: room transport plan")]
-fn dropping_producer_activity_plan_diagnoses_unfinished_work() {
-    drop(producer_activity_plan(TransportSourceKey::new(
-        session_key(1, UserId::Integer(1)),
-        TransportMediaId::new(31),
-    )));
+fn dropping_teardown_plan_diagnoses_room_transport_plan() {
+    let plan = RoomTransportPlan::from_teardown([TransportTeardown::close_session(session_key(
+        1,
+        UserId::Integer(1),
+    ))]);
+    assert_eq!(plan.teardown().len(), 1);
+    drop(plan);
 }
 
-#[tokio::test]
-async fn merged_room_transport_plans_complete_under_one_guard() -> Result<(), Box<dyn Error>> {
-    let fixture = RouteFixture::new().await?;
-    let source = fixture.route.source().clone();
-    let mut plan = producer_activity_plan(source.clone());
-    plan.extend(producer_activity_plan(source));
-    plan.execute(&fixture.room).await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn cancelled_merged_transport_plan_diagnoses_unacknowledged_activity()
--> Result<(), Box<dyn Error>> {
-    let fixture = RouteFixture::new().await?;
+#[test]
+fn merged_room_transport_plans_keep_one_guard() -> Result<(), Box<dyn Error>> {
     for receiver_has_work in [false, true] {
-        let source = fixture.route.source().clone();
         let mut receiver = if receiver_has_work {
-            producer_activity_plan(source.clone())
+            RoomTransportPlan::from_teardown([TransportTeardown::close_session(session_key(
+                1,
+                UserId::Integer(1),
+            ))])
         } else {
             RoomTransportPlan::default()
         };
-        receiver.extend(producer_activity_plan(source));
-        let release_worker = fixture
-            .media_transport
-            .test_api()
-            .pause_first_worker()
-            .await
-            .ok_or_else(|| io::Error::other("the activity worker should pause"))?;
-        let mut execution = Box::pin(receiver.execute(&fixture.room));
-        assert!(futures_util::poll!(execution.as_mut()).is_pending());
-        assert!(
-            fixture
-                .media_transport
-                .worker_pressure_snapshots()
-                .iter()
-                .any(|worker| worker.command_backlog_depth > 0),
-            "activity should queue behind the paused worker"
+        receiver.extend(RoomTransportPlan::from_teardown([
+            TransportTeardown::close_session(session_key(2, UserId::Integer(2))),
+        ]));
+        assert_eq!(
+            receiver.teardown().len(),
+            1 + usize::from(receiver_has_work)
         );
-        let cancellation = catch_unwind(AssertUnwindSafe(|| drop(execution)));
-        release_worker.send(()).map_err(io::Error::other)?;
-        let panic = cancellation.err().ok_or_else(|| {
-            io::Error::other("cancelled activity should diagnose unfinished work")
-        })?;
+        let panic = catch_unwind(AssertUnwindSafe(|| drop(receiver)))
+            .err()
+            .ok_or_else(|| io::Error::other("merged plan must remain guarded"))?;
         assert!(panic.downcast_ref::<String>().is_some_and(|message| {
-            message.contains("unfinished lifecycle obligation: room transport plan")
+            message == "unfinished lifecycle obligation: room transport plan"
         }));
-        fixture.assert_route_state(1, true).await?;
     }
     Ok(())
 }
 
-fn producer_activity_plan(source: TransportSourceKey) -> RoomTransportPlan {
-    let mut plan = RoomTransportPlan::default();
-    plan.push_producer(
+#[tokio::test]
+async fn cancelled_producer_activity_batch_diagnoses_unfinished_room_effects()
+-> Result<(), Box<dyn Error>> {
+    let fixture = RouteFixture::new().await?;
+    let effects = producer_activity_batch(fixture.route.source().clone());
+    let policy_guard = fixture.room.lock_source_policy().await;
+    let release_worker = fixture
+        .media_transport
+        .test_api()
+        .pause_first_worker()
+        .await
+        .ok_or_else(|| io::Error::other("the activity worker should pause"))?;
+    let mut execution = Box::pin(effects.execute(&policy_guard));
+    assert!(futures_util::poll!(execution.as_mut()).is_pending());
+    assert!(
+        fixture
+            .media_transport
+            .worker_pressure_snapshots()
+            .iter()
+            .any(|worker| worker.command_backlog_depth > 0),
+        "activity should queue behind the paused worker"
+    );
+    let cancellation = catch_unwind(AssertUnwindSafe(|| drop(execution)));
+    drop(policy_guard);
+    release_worker.send(()).map_err(io::Error::other)?;
+    let panic = cancellation
+        .err()
+        .ok_or_else(|| io::Error::other("cancelled activity should diagnose unfinished work"))?;
+    assert!(
+        panic
+            .downcast_ref::<String>()
+            .is_some_and(|message| message == "unfinished lifecycle obligation: room effects")
+    );
+    fixture.assert_route_state(1, true).await?;
+    Ok(())
+}
+
+fn producer_activity_batch(source: TransportSourceKey) -> PublicationEffects {
+    PublicationEffects::from(ProducerActivityCommit {
         source,
-        UserStreamId::from("camera"),
-        SourceActivityUpdate::new(
+        stream_id: UserStreamId::from("camera"),
+        update: SourceActivityUpdate::new(
             ProducerActivity::Inactive,
             SourceActivityRevision::default().next(),
         ),
-    );
-    plan
+        track_snapshots: Vec::new(),
+        presence: None,
+    })
 }
 
 #[tokio::test]
-async fn cancelled_final_consumer_setup_diagnoses_unfinished_transport_plan()
+async fn cancelled_final_consumer_setup_diagnoses_unfinished_room_effects()
 -> Result<(), Box<dyn Error>> {
     let media_transport = transport_test::test_media_transport(1);
     let room = RoomManager::for_test(media_transport.clone())
@@ -176,26 +199,23 @@ async fn cancelled_final_consumer_setup_diagnoses_unfinished_transport_plan()
             .ok_or_else(|| io::Error::other("the negotiated receiver should reserve setup"))?
     };
     assert_eq!(setups.len(), 1);
-    let mut plan = RoomTransportPlan::default();
-    plan.push_receiver_work(
-        ReceiverRouteWork {
+    let effects = RoomEffects::from(ReceiverRouteCommit {
+        work: ReceiverRouteWork {
             setups,
             ..ReceiverRouteWork::default()
         },
-        ConsumerSetupOrigin::Readiness,
-    );
-    let work = plan.0.work();
-    assert_eq!(work.setup_turns.len(), 1);
-    assert!(work.route_control.is_empty());
-    assert!(work.teardown.is_empty());
+        origin: ConsumerSetupOrigin::Readiness,
+        track_snapshots: Vec::new(),
+    });
+    let _policy_guard = room.lock_source_policy().await;
     let release_worker = media_transport
         .test_api()
         .pause_first_worker()
         .await
         .ok_or_else(|| io::Error::other("the declaration worker should pause"))?;
-    let mut execution = Box::pin(plan.execute(&room));
+    let mut execution = Box::pin(effects.execute(&room));
     assert!(futures_util::poll!(execution.as_mut()).is_pending());
-    // Only the final setup can enqueue work because every preceding phase is empty.
+    // Hold the policy lock so only the final setup can enqueue worker work.
     assert!(
         media_transport
             .worker_pressure_snapshots()
@@ -214,7 +234,7 @@ async fn cancelled_final_consumer_setup_diagnoses_unfinished_transport_plan()
         .or_else(|| panic.downcast_ref::<&str>().copied());
     assert_eq!(
         message,
-        Some("unfinished lifecycle obligation: room transport plan")
+        Some("unfinished lifecycle obligation: room effects")
     );
     Ok(())
 }

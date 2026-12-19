@@ -1,4 +1,9 @@
-use super::{output::RoomOutputPlan, transport::RoomTransportPlan};
+use o_sfu_transport::{TransportTeardown, TransportTeardownAction};
+
+use super::{
+    output::RoomOutputPlan,
+    transport::{PlannedTeardown, RoomTransportPlan, RoomTransportWork},
+};
 use crate::engine::{
     director::SourcePolicyTurn,
     obligation::{Execute, Obligation, Work},
@@ -6,8 +11,11 @@ use crate::engine::{
         Room, SourcePolicyGuard,
         media_graph::{
             ConsumerSetupOrigin, ProducerActivityCommit, PublishCommit, ReceiverRouteCommit,
+            ReceiverRouteWork,
         },
-        state::{ConnectionCloseCommit, DisconnectCommit, JoinCommit, PresenceCommit},
+        state::{
+            ConnectionCloseCommit, DisconnectCommit, JoinCommit, LifecycleEffects, PresenceCommit,
+        },
     },
 };
 
@@ -54,7 +62,7 @@ pub struct RoomEffects(Option<Obligation<RoomEffectWork>>);
 
 #[derive(Debug, Default)]
 struct RoomEffectWork {
-    transport: RoomTransportPlan,
+    transport: RoomTransportWork,
     output: RoomOutputPlan,
     source_policy: SourcePolicyTurn,
 }
@@ -76,36 +84,25 @@ impl From<JoinCommit> for RoomEffects {
             transport_session_key: _,
             transport_plan,
         } = commit;
-        let mut batch = RoomEffectWork {
-            transport: transport_plan,
-            ..RoomEffectWork::default()
-        };
-        batch.source_policy.request();
-        batch.output.lifecycle = effects;
-        Self(Some(Obligation::new(batch)))
+        Self::from_lifecycle(effects, transport_plan, [])
     }
 }
 
 impl From<ConnectionCloseCommit> for RoomEffects {
     fn from(commit: ConnectionCloseCommit) -> Self {
-        let mut batch = RoomEffectWork::default();
         match commit {
             ConnectionCloseCommit::Current {
                 session_teardown,
                 effects,
                 transport_plan,
                 evictions: _,
-            } => {
-                batch.transport = transport_plan;
-                batch.output.lifecycle = effects;
-                batch.source_policy.request();
-                batch.transport.extend_teardown(session_teardown);
-            }
+            } => Self::from_lifecycle(effects, transport_plan, session_teardown),
             ConnectionCloseCommit::StalePlacement { session_teardown } => {
-                batch.transport.extend_teardown([session_teardown]);
+                let mut batch = Obligation::new(RoomEffectWork::default());
+                session_teardown.merge_into(&mut batch);
+                Self(Some(batch))
             }
         }
-        Self(Some(Obligation::new(batch)))
     }
 }
 
@@ -117,24 +114,40 @@ impl From<DisconnectCommit> for RoomEffects {
             transport_plan,
             evictions: _,
         } = commit;
-        let mut batch = RoomEffectWork {
-            transport: transport_plan,
-            ..RoomEffectWork::default()
-        };
-        batch.source_policy.request();
-        batch.output.lifecycle = effects;
-        batch.transport.extend_teardown(session_teardowns);
-        Self(Some(Obligation::new(batch)))
+        Self::from_lifecycle(effects, transport_plan, session_teardowns)
     }
 }
 
 impl From<PresenceCommit> for RoomEffects {
     fn from(commit: PresenceCommit) -> Self {
         let PresenceCommit { fanout } = commit;
-        let mut batch = RoomEffectWork::default();
-        batch.output.user_info = Some(fanout);
-        batch.source_policy.request();
-        Self(Some(Obligation::new(batch)))
+        let mut work = RoomEffectWork::default();
+        work.output.user_info = Some(fanout);
+        work.source_policy.request();
+        Self(Some(Obligation::new(work)))
+    }
+}
+
+impl RoomEffectWork {
+    fn into_receiver_batch(
+        mut self,
+        work: ReceiverRouteWork,
+        origin: ConsumerSetupOrigin,
+    ) -> Obligation<Self> {
+        let ReceiverRouteWork {
+            activities,
+            setups,
+            teardown,
+            evictions: _,
+        } = work;
+        self.transport
+            .push_receiver_updates(activities, setups, origin);
+        self.source_policy.request();
+        let mut batch = Obligation::new(self);
+        for item in teardown {
+            item.merge_into(&mut batch);
+        }
+        batch
     }
 }
 
@@ -146,10 +159,8 @@ impl From<ReceiverRouteCommit> for RoomEffects {
             track_snapshots,
         } = commit;
         let mut batch = RoomEffectWork::default();
-        batch.transport.push_receiver_work(work, origin);
         batch.output.track_snapshots = track_snapshots;
-        batch.source_policy.request();
-        Self(Some(Obligation::new(batch)))
+        Self(Some(batch.into_receiver_batch(work, origin)))
     }
 }
 
@@ -160,13 +171,9 @@ impl From<PublishCommit> for PublicationEffects {
             presence,
         } = commit;
         let mut batch = RoomEffectWork::default();
-        batch
-            .transport
-            .push_receiver_work(receiver_route_work, ConsumerSetupOrigin::Publish);
         batch.output.user_info_before_policy = presence.map(|PresenceCommit { fanout }| fanout);
-        batch.source_policy.request();
         Self {
-            batch: Obligation::new(batch),
+            batch: batch.into_receiver_batch(receiver_route_work, ConsumerSetupOrigin::Publish),
             policy_before_transport: false,
         }
     }
@@ -182,19 +189,35 @@ impl From<ProducerActivityCommit> for PublicationEffects {
             presence,
         } = commit;
         let policy_before_transport = update.activity().is_active();
-        let mut batch = RoomEffectWork::default();
-        batch.transport.push_producer(source, stream_id, update);
-        batch.output.track_snapshots = track_snapshots;
-        batch.output.user_info_before_policy = presence.map(|PresenceCommit { fanout }| fanout);
-        batch.source_policy.request();
+        let mut work = RoomEffectWork::default();
+        work.transport.push_producer(source, stream_id, update);
+        work.output.track_snapshots = track_snapshots;
+        work.output.user_info_before_policy = presence.map(|PresenceCommit { fanout }| fanout);
+        work.source_policy.request();
         Self {
-            batch: Obligation::new(batch),
+            batch: Obligation::new(work),
             policy_before_transport,
         }
     }
 }
 
 impl RoomEffects {
+    fn from_lifecycle(
+        effects: LifecycleEffects,
+        transport_plan: RoomTransportPlan,
+        session_teardowns: impl IntoIterator<Item = TransportTeardown>,
+    ) -> Self {
+        let mut work = RoomEffectWork::default();
+        work.source_policy.request();
+        work.output.lifecycle = effects;
+        let mut batch = Obligation::new(work);
+        transport_plan.merge_into(&mut batch);
+        for teardown in session_teardowns {
+            teardown.merge_into(&mut batch);
+        }
+        Self(Some(batch))
+    }
+
     /// preserves the room-wide side-effect order across transport and policy work
     pub async fn execute(self, room: &Room) {
         if let Some(batch) = self.0 {
@@ -214,6 +237,18 @@ impl PublicationEffects {
 impl Work for RoomEffectWork {
     fn label(&self) -> &'static str {
         "room effects"
+    }
+}
+
+impl Extend<PlannedTeardown> for RoomEffectWork {
+    fn extend<T: IntoIterator<Item = PlannedTeardown>>(&mut self, plans: T) {
+        self.transport.teardown.extend(plans);
+    }
+}
+
+impl Extend<TransportTeardownAction> for RoomEffectWork {
+    fn extend<T: IntoIterator<Item = TransportTeardownAction>>(&mut self, teardown: T) {
+        self.transport.teardown.extend(teardown);
     }
 }
 

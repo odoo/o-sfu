@@ -66,10 +66,6 @@ pub struct JoinCommit {
     pub transport_plan: RoomTransportPlan,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "connection close is cold and boxing the room transport plan would add allocation without simplifying ownership"
-)]
 #[derive(Debug)]
 pub enum ConnectionCloseCommit {
     Current {

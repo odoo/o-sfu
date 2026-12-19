@@ -15,8 +15,8 @@ use o_sfu_router::{
 };
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use o_sfu_transport::{
-    MediaTransport, TransportConsumerRoute, TransportMediaId, TransportTeardown,
-    TransportTeardownAction, test_support as transport_test,
+    MediaTransport, TransportConsumerRoute, TransportMediaId, TransportTeardownAction,
+    test_support as transport_test,
 };
 
 use super::*;
@@ -159,10 +159,10 @@ fn install_relayed_source(state: &mut RoomState) -> RelayedSource {
 }
 
 /// The consumer worker withdraws its relay target when this media goes away.
-fn removes_relayed_consumer(teardown: &[TransportTeardown], relay: &RelayedSource) -> bool {
+fn removes_relayed_consumer(teardown: &[TransportTeardownAction], relay: &RelayedSource) -> bool {
     teardown.iter().any(|operation| {
         matches!(
-            operation.action(),
+            operation,
             TransportTeardownAction::RemoveMedia {
                 session_key,
                 transport_media_id,
@@ -344,7 +344,7 @@ async fn replacement_join_removes_relayed_consumers_of_displaced_source_session(
     assert!(removes_relayed_consumer(teardown, &relay));
     assert!(teardown.iter().any(|operation| {
         matches!(
-            operation.action(),
+            operation,
             TransportTeardownAction::CloseSession {
                 session_key,
             } if session_key == relay.route.source_session_key()
@@ -352,7 +352,7 @@ async fn replacement_join_removes_relayed_consumers_of_displaced_source_session(
     }));
     assert!(!teardown.iter().any(|operation| {
         matches!(
-            operation.action(),
+            operation,
             TransportTeardownAction::RemoveMedia { session_key, .. }
                 if session_key == relay.route.source_session_key()
         )
