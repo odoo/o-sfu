@@ -29,7 +29,7 @@ const H264_ENABLED: bool = true;
 
 ```rust
 // Env validates the deployment-specific choice at startup.
-.with_h264(env.var("CODEC_H264").default(defaults.h264_enabled())?)
+.with_h264(env.var("OSFU_CODEC_H264").default(defaults.h264_enabled())?)
 ```
 
 **Rationale:** Runtime configuration keeps operator choices validated and lets
