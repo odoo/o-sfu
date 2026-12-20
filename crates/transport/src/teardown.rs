@@ -3,10 +3,10 @@ use tracing::warn;
 use super::{
     MediaTransport, RtcWorkerCommand, TransportAdapterError, TransportMediaId, TransportSessionKey,
 };
-use crate::obligation::{Execute, Obligation, Work};
+use crate::obligation::{Fulfill, Obligation, Work};
 
 #[derive(Debug)]
-#[must_use = "transport cleanup must execute or transfer its obligation"]
+#[must_use = "transport cleanup must fulfill or transfer its obligation"]
 pub struct TransportTeardown {
     pub(crate) obligation: Obligation<TransportTeardownAction>,
 }
@@ -72,7 +72,7 @@ impl MediaTransport {
     /// so dropping the future diagnoses cancellation before the terminal outcome.
     pub async fn teardown(&self, teardowns: impl IntoIterator<Item = TransportTeardown>) {
         for teardown in teardowns {
-            teardown.obligation.complete(self).await;
+            teardown.obligation.fulfill(self).await;
         }
     }
 
@@ -114,10 +114,10 @@ impl Work for TransportTeardownAction {
     }
 }
 
-impl Execute<&MediaTransport> for TransportTeardownAction {
+impl Fulfill<&MediaTransport> for TransportTeardownAction {
     type Output = ();
 
-    async fn execute(self, transport: &MediaTransport) {
+    async fn fulfill(self, transport: &MediaTransport) {
         let (session_key, result, transport_media_id) = match &self {
             Self::CloseSession { session_key } => (
                 session_key,

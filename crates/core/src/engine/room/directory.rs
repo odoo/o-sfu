@@ -20,7 +20,7 @@ use super::Room;
 use crate::{
     RoomInstanceId,
     engine::{
-        obligation::{Obligation, TryComplete, Work},
+        obligation::{Obligation, TryFulfill, Work},
         sync::lock_unpoisoned,
     },
 };
@@ -212,9 +212,9 @@ impl RoomLifecycleLease {
         on_empty: Option<RoomRemovalPolicy>,
         room_can_be_removed: bool,
     ) -> bool {
-        // `LeaseWork::try_complete` is infallible.
+        // `LeaseWork::try_fulfill` is infallible.
         self.0
-            .try_complete((on_empty, room_can_be_removed))
+            .try_fulfill((on_empty, room_can_be_removed))
             .unwrap_or_default()
     }
 
@@ -228,7 +228,7 @@ impl RoomLifecycleLease {
 struct LeaseWork {
     /// Shared lease state for the directory entry that accepted this work.
     state: Arc<Mutex<RoomLifecycleState>>,
-    /// Prevents `Drop` from releasing a lease already completed by `try_complete`.
+    /// Prevents `Drop` from releasing a lease already fulfilled by `try_fulfill`.
     released: bool,
 }
 
@@ -286,10 +286,10 @@ impl Work for LeaseWork {
     }
 }
 
-impl TryComplete<(Option<RoomRemovalPolicy>, bool)> for LeaseWork {
+impl TryFulfill<(Option<RoomRemovalPolicy>, bool)> for LeaseWork {
     type Output = bool;
 
-    fn try_complete(
+    fn try_fulfill(
         mut self,
         (on_empty, room_can_be_removed): (Option<RoomRemovalPolicy>, bool),
     ) -> Result<bool, Self> {

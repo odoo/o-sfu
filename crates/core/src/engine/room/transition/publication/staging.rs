@@ -12,7 +12,7 @@ use tracing::{info, warn};
 use crate::{
     ConnectionId,
     engine::{
-        obligation::{Obligation, Transfer, TryComplete, Work},
+        obligation::{Obligation, Transfer, TryFulfill, Work},
         room::{
             Room, SourcePolicyGuard,
             effects::batch::PublicationEffects,
@@ -184,7 +184,7 @@ impl StagedPublish {
         let worker = self.descriptor().session_key.media_worker_id();
         let committed = {
             let mut state = room.state.write().await;
-            self.reservation.try_complete(PublishAcceptance {
+            self.reservation.try_fulfill(PublishAcceptance {
                 state: &mut state,
                 rtp,
                 upload_encodings,
@@ -234,10 +234,10 @@ impl Work for PublishReservation {
     }
 }
 
-impl TryComplete<PublishAcceptance<'_>> for PublishReservation {
+impl TryFulfill<PublishAcceptance<'_>> for PublishReservation {
     type Output = PublishCommit;
 
-    fn try_complete(self, context: PublishAcceptance<'_>) -> Result<PublishCommit, Self> {
+    fn try_fulfill(self, context: PublishAcceptance<'_>) -> Result<PublishCommit, Self> {
         // Once the room accepts the media, the reservation can finish before
         // effects await. A rejected reservation still needs transport cleanup.
         context

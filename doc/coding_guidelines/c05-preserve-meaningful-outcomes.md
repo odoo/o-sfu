@@ -11,8 +11,8 @@ small groups with obvious meanings.
 For lifecycle work that must finish, pair `#[must_use]` with a private
 [`Obligation<W>`](https://odoo.github.io/o-sfu/o_sfu_transport/obligation/index.html)
 field. The lint alone does not catch named values or execution futures being
-dropped. Completion must run the work and handle required failures. The guard
-reports unfinished drops but does not run cleanup.
+dropped. The `Fulfill` implementation must run the work and handle required
+failures. The guard reports unfinished drops but does not run cleanup.
 
 When the contract allows ignoring a fresh result, `let _ = expression`
 discards it without retaining the value. An `_`-prefixed binding instead keeps

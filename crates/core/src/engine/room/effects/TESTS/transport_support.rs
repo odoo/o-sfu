@@ -10,7 +10,7 @@ impl RoomTransportPlan {
 
     /// Runs a teardown-only plan for a state-level test that owns no room.
     pub(in crate::engine::room) async fn execute_teardown(self, media_transport: &MediaTransport) {
-        self.0.complete(media_transport).await;
+        self.0.fulfill(media_transport).await;
     }
 }
 
