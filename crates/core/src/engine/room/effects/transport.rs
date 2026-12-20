@@ -10,7 +10,7 @@ use tracing::{info, warn};
 use super::receiver_route::ReceiverSetupTurn;
 use crate::engine::{
     director::ConsumerPacketSelectionUpdate,
-    obligation::{Execute, Obligation, Work},
+    obligation::{Fulfill, Obligation, Work},
     room::{
         Room,
         media_graph::{
@@ -88,12 +88,16 @@ impl Extend<Self> for PlannedTeardown {
     }
 }
 
-impl Execute<&MediaTransport> for PlannedTeardown {
+impl Fulfill<&MediaTransport> for PlannedTeardown {
     type Output = ();
 
-    async fn execute(self, media_transport: &MediaTransport) {
+    async fn fulfill(self, media_transport: &MediaTransport) {
         for action in self.0 {
-            action.execute(media_transport).await;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "merged teardown actions run during an outer plan or batch fulfillment"
+            )]
+            action.fulfill(media_transport).await;
         }
     }
 }
@@ -125,7 +129,11 @@ impl RoomTransportWork {
 
     pub(super) async fn execute(self, room: &Room) {
         self.route_control.execute(room).await;
-        self.teardown.execute(&room.media_transport).await;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "teardown merged into this batch runs during `RoomEffectWork::fulfill`"
+        )]
+        self.teardown.fulfill(&room.media_transport).await;
         // Transport work is still unfinished until the last consumer setup returns.
         for turn in self.setup_turns {
             turn.execute(room).await;

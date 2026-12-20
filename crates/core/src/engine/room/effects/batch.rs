@@ -6,7 +6,7 @@ use super::{
 };
 use crate::engine::{
     director::SourcePolicyTurn,
-    obligation::{Execute, Obligation, Work},
+    obligation::{Fulfill, Obligation, Work},
     room::{
         Room, SourcePolicyGuard,
         media_graph::{
@@ -221,7 +221,7 @@ impl RoomEffects {
     /// preserves the room-wide side-effect order across transport and policy work
     pub async fn execute(self, room: &Room) {
         if let Some(batch) = self.0 {
-            batch.complete(room).await;
+            batch.fulfill(room).await;
         }
     }
 }
@@ -229,7 +229,7 @@ impl RoomEffects {
 impl PublicationEffects {
     pub async fn execute(self, guard: &SourcePolicyGuard<'_>) {
         self.batch
-            .complete((guard, self.policy_before_transport))
+            .fulfill((guard, self.policy_before_transport))
             .await;
     }
 }
@@ -252,23 +252,23 @@ impl Extend<TransportTeardownAction> for RoomEffectWork {
     }
 }
 
-impl Execute<&Room> for RoomEffectWork {
+impl Fulfill<&Room> for RoomEffectWork {
     type Output = ();
 
-    async fn execute(self, room: &Room) {
+    async fn fulfill(self, room: &Room) {
         let mut output = self.output;
         self.transport.execute(room).await;
         output.emit_before_policy();
         self.source_policy.execute(room, None).await;
-        // The batch is not complete until this last output is sent.
+        // The batch is not fulfilled until this last output is sent.
         output.emit_after_policy();
     }
 }
 
-impl Execute<(&SourcePolicyGuard<'_>, bool)> for RoomEffectWork {
+impl Fulfill<(&SourcePolicyGuard<'_>, bool)> for RoomEffectWork {
     type Output = ();
 
-    async fn execute(self, (guard, policy_before_transport): (&SourcePolicyGuard<'_>, bool)) {
+    async fn fulfill(self, (guard, policy_before_transport): (&SourcePolicyGuard<'_>, bool)) {
         let room = guard.room();
         let mut output = self.output;
         let mut source_policy = self.source_policy;

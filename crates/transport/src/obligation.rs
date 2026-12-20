@@ -1,8 +1,8 @@
-//! Completion obligations for expressing and checking [liveness] on top of
+//! Lifecycle obligations for expressing and checking [liveness] on top of
 //! Rust's affine ownership.
 //!
 //! [`Obligation`] is the shared construct in `o-sfu` to state that pending work
-//! must finish and report work abandoned before completion. Using the same
+//! must finish and report work abandoned before it is fulfilled. Using the same
 //! wrapper across room, publication and transport workflows makes liveness
 //! boundaries explicit to authors and reviewers.
 //!
@@ -20,16 +20,19 @@
 //! ```
 //!
 //! [`Obligation`] owns work that must finish before it is dropped. Calling
-//! `complete(context).await` runs that work's [`Execute`] implementation. There
-//! is no separate call to mark it complete, no mutable access to replace the work
+//! `fulfill(context).await` runs that work's [`Fulfill`] implementation. There
+//! is no separate call to mark it fulfilled, no mutable access to replace the work
 //! and no way to substitute an unrelated future.
 //! Work types implement these traits beside their own code. This module only
 //! manages the guard. Implementations decide what counts as finished and must
-//! handle failures before returning. The compiler ties completion to those
+//! handle failures before returning. The compiler ties fulfillment to those
 //! implementations but cannot verify that they do the work correctly.
 //!
-//! A synchronous commit can use [`TryComplete`]. Rejection returns the still-armed
-//! obligation. [`Transfer`] converts work to its next form without completing it.
+//! Root `clippy.toml` rejects direct work hook calls outside this module and
+//! absorbed work described on [`Fulfill`].
+//!
+//! A synchronous commit can use [`TryFulfill`]. Rejection returns the still-armed
+//! obligation. [`Transfer`] converts work to its next form without fulfilling it.
 //! For example, rollback can turn a reservation into cleanup work, keeping the
 //! same guard until cleanup and any required fallback finish, even if they fail.
 //! Queuing cleanup is not enough.
@@ -42,7 +45,7 @@
 //! - `RoomTransportPlan`: committed teardown actions (`PlannedTeardown`) merged into room batches.
 //! - `RoomEffects` and `PublicationEffects`: post-lock room batches storing `RoomTransportWork`.
 //! - `StagedPublish`: reserved publisher media pending RTP commit or transfer to `TransportTeardown`.
-//! - `RoomLifecycleLease`: room directory admission pending `TryComplete` finish.
+//! - `RoomLifecycleLease`: room directory admission pending `finish` through [`TryFulfill`].
 //!
 //! The guard reports unfinished work when it is dropped, including when
 //! cancellation drops an execution future before its first poll or during an
@@ -64,18 +67,18 @@ use std::{future::Future, iter};
 
 use tracing::error;
 
-/// Work that must be completed, with a guard that reports an unfinished drop.
+/// Work that must be fulfilled, with a guard that reports an unfinished drop.
 ///
-/// The work and its guard move together. [`complete`](Self::complete) runs the
-/// work's asynchronous operation. [`try_complete`](Self::try_complete) attempts
+/// The work and its guard move together. [`fulfill`](Self::fulfill) runs the
+/// work's asynchronous operation. [`try_fulfill`](Self::try_fulfill) attempts
 /// a synchronous state change and returns the obligation if it is rejected.
 /// [`transfer`](Self::transfer) converts the work, for example from a reservation
 /// to cleanup, without disarming the guard. Callers cannot mark work
-/// complete separately or replace it through a mutable reference.
+/// fulfilled separately or replace it through a mutable reference.
 ///
 /// Types using this wrapper should keep it in a private field and implement the
 /// operations their callers need. The traits are open to new implementations.
-/// Batches that report no pending work can be dropped without completing them.
+/// Batches that report no pending work can be dropped without fulfilling them.
 ///
 /// # Panics
 ///
@@ -87,12 +90,12 @@ use tracing::error;
 /// # Examples
 ///
 /// A buffered writer can require a flush before it is dropped. Here a flush
-/// attempt completes the obligation and returns any I/O error to the caller:
+/// attempt fulfills the obligation and returns any I/O error to the caller:
 ///
 /// ```rust
 /// use std::io;
 /// use tokio::io::{AsyncWrite, AsyncWriteExt};
-/// use o_sfu_transport::obligation::{Execute, Obligation, Work};
+/// use o_sfu_transport::obligation::{Fulfill, Obligation, Work};
 ///
 /// /// A writer with a pending flush.
 /// struct Flush<W>(W);
@@ -103,17 +106,17 @@ use tracing::error;
 ///     }
 /// }
 ///
-/// impl<W: AsyncWrite + Unpin + Send> Execute<()> for Flush<W> {
+/// impl<W: AsyncWrite + Unpin + Send> Fulfill<()> for Flush<W> {
 ///     type Output = io::Result<()>;
 ///
-///     async fn execute(mut self, (): ()) -> Self::Output {
+///     async fn fulfill(mut self, (): ()) -> Self::Output {
 ///         self.0.flush().await
 ///     }
 /// }
 ///
 /// async fn flush_output<W: AsyncWrite + Unpin + Send>(writer: W) -> io::Result<()> {
 ///     let pending = Obligation::new(Flush(writer));
-///     pending.complete(()).await
+///     pending.fulfill(()).await
 /// }
 /// ```
 ///
@@ -128,7 +131,7 @@ use tracing::error;
 /// }
 /// ```
 #[derive(Debug)]
-#[must_use = "lifecycle work must complete or transfer its obligation"]
+#[must_use = "lifecycle work must fulfill or transfer its obligation"]
 pub struct Obligation<W: Work> {
     work: W,
     guard: Guard,
@@ -154,16 +157,20 @@ impl<W: Work> Obligation<W> {
 
     /// Runs the work and disarms the guard after execution returns.
     ///
-    /// [`Execute::execute`] must attempt any required fallback before returning,
+    /// [`Fulfill::fulfill`] must attempt any required fallback before returning,
     /// even if that fallback also fails. The guard moves into the future when it
     /// is created and stays armed while execution is pending. Dropping the future
     /// reports unfinished work, including before its first poll.
-    pub async fn complete<C>(self, context: C) -> W::Output
+    pub async fn fulfill<C>(self, context: C) -> W::Output
     where
-        W: Execute<C>,
+        W: Fulfill<C>,
     {
         let Self { work, guard } = self;
-        let outcome = work.execute(context).await;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "guard disarm follows fulfillment"
+        )]
+        let outcome = work.fulfill(context).await;
         guard.disarm();
         outcome
     }
@@ -172,15 +179,20 @@ impl<W: Work> Obligation<W> {
     ///
     /// # Errors
     ///
-    /// Returns `Err(Self)` when [`TryComplete::try_complete`] rejects the change.
+    /// Returns `Err(Self)` when [`TryFulfill::try_fulfill`] rejects the change.
     /// The returned obligation is still armed with the same label. The caller
     /// can retry or transfer the work to cleanup.
-    pub fn try_complete<C>(self, context: C) -> Result<W::Output, Self>
+    pub fn try_fulfill<C>(self, context: C) -> Result<W::Output, Self>
     where
-        W: TryComplete<C>,
+        W: TryFulfill<C>,
     {
         let Self { work, guard } = self;
-        match work.try_complete(context) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "rejection returns work to this guard"
+        )]
+        let attempt = work.try_fulfill(context);
+        match attempt {
             Ok(outcome) => {
                 guard.disarm();
                 Ok(outcome)
@@ -192,12 +204,16 @@ impl<W: Work> Obligation<W> {
     /// Converts work through [`Transfer`] and preserves an armed guard's label.
     ///
     /// A pending target arms an unarmed guard with its own label. Transferring
-    /// work never completes an existing obligation.
+    /// work never fulfills an existing obligation.
     pub fn transfer(self) -> Obligation<W::Target>
     where
         W: Transfer,
     {
         let Self { work, mut guard } = self;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "transferred work remains guarded"
+        )]
         let work = work.transfer();
         if guard.label.is_none() && work.is_pending() {
             guard.label = Some(work.label());
@@ -247,7 +263,7 @@ impl<W: Work + Default> Default for Obligation<W> {
     }
 }
 
-/// Work whose completion rules are defined by its type.
+/// Work whose fulfillment rules are defined by its type.
 ///
 /// Implement this beside the work type. Its constructors, execution and `Extend`
 /// implementations must preserve unfinished work. These implementations need
@@ -264,16 +280,23 @@ pub trait Work: Sized {
     }
 }
 
-/// The asynchronous operation that completes the work.
-pub trait Execute<C>: Work {
+/// Asynchronous operation fulfilling work.
+///
+/// Fulfillment marks a terminal outcome, fallback included, not success.
+///
+/// Work calls `fulfill` directly only from inside a parent work's `fulfill`,
+/// for absorbed work covered by the parent guard. Other callers use
+/// [`Obligation::fulfill`]. Clippy's `disallowed_methods` in root `clippy.toml`
+/// rejects other direct calls.
+pub trait Fulfill<C>: Work {
     type Output;
 
     /// Must finish the work or handle its failure, including fallback, before returning.
-    fn execute(self, context: C) -> impl Future<Output = Self::Output> + Send;
+    fn fulfill(self, context: C) -> impl Future<Output = Self::Output> + Send;
 }
 
 /// A synchronous state change that returns the work if it is rejected.
-pub trait TryComplete<C>: Work {
+pub trait TryFulfill<C>: Work {
     type Output;
 
     /// Applies the state change and returns its output.
@@ -281,7 +304,7 @@ pub trait TryComplete<C>: Work {
     /// # Errors
     ///
     /// Returns `Err(Self)` if the state change is rejected before accepting the work.
-    fn try_complete(self, context: C) -> Result<Self::Output, Self>;
+    fn try_fulfill(self, context: C) -> Result<Self::Output, Self>;
 }
 
 /// Converts unfinished work to its next form, such as a reservation to cleanup.

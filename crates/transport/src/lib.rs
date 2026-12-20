@@ -20,7 +20,7 @@
 //! The crate holds no room policy. `o-sfu-core` owns membership, publication
 //! transactions and receiver media selection, then applies its decisions
 //! through [`MediaTransport`]. This crate never depends on `o-sfu-core`.
-//! [`obligation`] and [`sync`] hold the completion guard and lock helpers both
+//! [`obligation`] and [`sync`] hold the lifecycle guard and lock helpers both
 //! crates use. [`packet_sink_registry`] maps rooms to sinks that receive
 //! forwarded media outside the workers, such as recording.
 //!

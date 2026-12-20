@@ -2,3 +2,10 @@ allow-expect-in-tests = true
 allow-unwrap-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+
+# Work hook calls go through `Obligation` methods. `Fulfill` rustdoc covers absorbed work.
+disallowed-methods = [
+    { path = "o_sfu_transport::obligation::Fulfill::fulfill", reason = "use `Obligation::fulfill` to disarm its guard after fulfillment" },
+    { path = "o_sfu_transport::obligation::TryFulfill::try_fulfill", reason = "use `Obligation::try_fulfill` to keep rejected work guarded" },
+    { path = "o_sfu_transport::obligation::Transfer::transfer", reason = "use `Obligation::transfer` to keep transferred work guarded" },
+]
