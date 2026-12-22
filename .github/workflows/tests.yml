@@ -47,7 +47,7 @@ jobs:
           - id: integration-proofs
             name: integration and proof tests
             nextest: false
-            command: cargo test --locked -p o-sfu-tests -p o-sfu-core-room-tests -p o-sfu-proofs
+            command: cargo test --locked -p o-sfu-tests -p o-sfu-core-room-tests -p o-sfu-specs
           - id: doctests
             name: doctests
             nextest: false
@@ -56,6 +56,10 @@ jobs:
             name: clippy
             nextest: false
             command: cargo clippy --locked --all-targets --all-features -- -D warnings
+          - id: clippy-specs
+            name: clippy specs
+            nextest: false
+            command: RUSTFLAGS="--cfg specs" cargo clippy --locked --workspace --all-targets -- -D warnings
 
     steps:
       - name: Checkout repository
@@ -154,7 +158,7 @@ jobs:
           --package o-sfu-transport
           --package o-sfu-tests
           --package o-sfu-core-room-tests
-          --package o-sfu-proofs
+          --package o-sfu-specs
           --lcov --output-path lcov.info
 
       - name: Export coverage summary
@@ -170,7 +174,7 @@ jobs:
           --package o-sfu-transport
           --package o-sfu-tests
           --package o-sfu-core-room-tests
-          --package o-sfu-proofs
+          --package o-sfu-specs
           --json --summary-only --output-path coverage-summary.json
 
       - name: Upload coverage artifacts

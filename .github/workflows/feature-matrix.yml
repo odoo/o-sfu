@@ -67,5 +67,5 @@ jobs:
           cargo hack --locked --package o-sfu-tests --feature-powerset --depth 1 check --all-targets
           cargo check --locked --package o-sfu-tests --all-targets --all-features
 
-      - name: Check proof crate dependencies
-        run: cargo check --locked --package o-sfu-proofs --all-targets --all-features
+      - name: Check specs crate dependencies
+        run: cargo check --locked --package o-sfu-specs --all-targets --all-features

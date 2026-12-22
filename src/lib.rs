@@ -149,6 +149,7 @@
 //! | Metrics, diagnostics and tracing | [`o_sfu_telemetry`] |
 //! | Shared call identifiers | `o-sfu-model`, including [`o_sfu_protocol::wire::UserId`] |
 //! | Protocol constants and types | [`o_sfu_rfc`] |
+//! | Formal specifications and proofs | [`o_sfu_specs`](../o_sfu_specs/index.html) |
 
 #![doc(html_root_url = "https://odoo.github.io/o-sfu/")]
 

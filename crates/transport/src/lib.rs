@@ -71,6 +71,10 @@ mod egress;
 #[cfg(any(test, fuzzing))]
 #[path = "TESTS/fuzz_support.rs"]
 pub mod fuzz_support;
+#[cfg(all(not(kani), any(doc, specs)))]
+#[doc(hidden)]
+#[path = "PROOFS/kani_stub.rs"]
+mod kani_stub;
 mod negotiator;
 pub mod obligation;
 mod options;

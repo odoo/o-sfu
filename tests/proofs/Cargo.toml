@@ -1,6 +1,6 @@
 [package]
-name = "o-sfu-proofs"
-description = "Formal proofs for o-sfu subsystems"
+name = "o-sfu-specs"
+description = "Formal specifications and proofs for o-sfu subsystems"
 
 authors.workspace = true
 edition.workspace = true
