@@ -47,8 +47,93 @@ jobs:
           -p o-sfu-protocol
           -p o-sfu-rfc
           -p o-sfu-router
+          -p o-sfu-specs
           -p o-sfu-telemetry
           -p o-sfu-transport
+
+      - name: Verify o-sfu-specs and sibling PROOFS relative links
+        run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import sys
+          from urllib.parse import unquote, urlsplit
+
+          doc_root = Path("target/doc").resolve()
+          specs_root = doc_root / "o_sfu_specs"
+          proofs_roots = sorted(
+              path
+              for path in doc_root.rglob("proofs")
+              if path.is_dir() and not path.is_relative_to(specs_root)
+          )
+          roots = [specs_root, *proofs_roots]
+
+          class LinkCollector(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.targets = []
+
+              def handle_starttag(self, tag, attrs):
+                  for key, value in attrs:
+                      if value and key in ("href", "src"):
+                          self.targets.append(value)
+
+          checked = 0
+          missing = []
+          for root in roots:
+              for html_file in sorted(root.rglob("*.html")):
+                  content = html_file.read_text(encoding="utf-8")
+                  # Under --no-deps, upstream blanket-impl docs emit unresolved
+                  # links site-wide (including on production types). Check chapter
+                  # content before that section without rewriting HTML.
+                  body = content.split('<h2 id="blanket-implementations"', 1)[0]
+                  parser = LinkCollector()
+                  parser.feed(body)
+                  for ref in parser.targets:
+                      parts = urlsplit(ref)
+                      if parts.scheme and not parts.netloc and parts.path.startswith(":"):
+                          checked += 1
+                          missing.append(f"{html_file.relative_to(doc_root)} -> {ref}")
+                          continue
+                      if parts.scheme or parts.netloc or not parts.path:
+                          continue
+                      target = (html_file.parent / unquote(parts.path)).resolve()
+                      checked += 1
+                      if not target.is_relative_to(doc_root) or not (
+                          target.is_file() or (target / "index.html").is_file()
+                      ):
+                          missing.append(f"{html_file.relative_to(doc_root)} -> {ref}")
+
+          if not specs_root.is_dir() or not proofs_roots or checked == 0 or missing:
+              for entry in missing:
+                  print(f"Broken relative link: {entry}", file=sys.stderr)
+              if not specs_root.is_dir():
+                  print(f"Missing o_sfu_specs HTML directory under {doc_root}", file=sys.stderr)
+              if not proofs_roots:
+                  print(f"No sibling proofs HTML directories found under {doc_root}", file=sys.stderr)
+              if checked == 0:
+                  print(f"No relative links found under {roots}", file=sys.stderr)
+              sys.exit(1)
+          print(
+              f"Verified {checked} relative href/src targets across o_sfu_specs "
+              f"and {len(proofs_roots)} sibling proofs directories"
+          )
+          PY
+
+      - name: Verify Kani harness registration
+        run: |
+          set -euo pipefail
+          matrix() { sed -n '/^ *include:$/,/^ *steps:$/p' ".github/workflows/$1"; }
+          harnesses() {
+            # kani::proof lacking fn outputs sentinel, diff rejects.
+            git ls-files -z '*.rs' | xargs -0 cat | awk '
+              /^[ \t]*\/\// { next }
+              /kani::proof/ && proof++ { print "kani::proof without fn" }
+              proof && match($0, /fn [A-Za-z0-9_]+/) { print substr($0, RSTART + 3, RLENGTH - 3); proof = 0 }
+              END { if (proof) print "kani::proof without fn" }' | sort
+          }
+          diff -u <(matrix formal-verification-pr.yml) <(matrix formal-verification.yml)
+          diff -u <(harnesses) <(matrix formal-verification.yml | sed -n 's/^ *harness: //p' | sort)
 
       - name: Prepare rustdoc site
         run: |

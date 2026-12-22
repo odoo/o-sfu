@@ -491,6 +491,8 @@ struct RtpPacket {
 }
 
 /// Numeric RTP anchors, independent of arrival-clock estimation.
+///
+/// Formal specification and Kani proof: [`proofs`].
 #[derive(Debug, Clone, Copy)]
 struct RtpMapping {
     ssrc: Ssrc,
@@ -686,7 +688,7 @@ pub fn rotate_rtx_cache(rtc: &mut Rtc, primary_ssrc: Ssrc) {
     }
 }
 
-#[cfg(kani)]
+#[cfg(any(kani, doc, specs))]
 #[path = "PROOFS/streams.rs"]
 mod proofs;
 

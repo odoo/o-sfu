@@ -85,6 +85,8 @@ impl Rewrite {
 /// `TL0PICIDX`. `reanchor` emits the next receiver value then preserves that
 /// source's modulo deltas. The moduli follow
 /// [RFC 7741 section 4.2](https://www.rfc-editor.org/rfc/rfc7741.html#section-4.2).
+///
+/// Formal specification and Kani proof: [`proofs`].
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Projection {
     picture_id: CounterProjection<u16>,
@@ -178,7 +180,7 @@ impl From<Vp8Descriptor> for Identity {
     }
 }
 
-#[cfg(kani)]
+#[cfg(any(kani, doc, specs))]
 #[path = "PROOFS/vp8.rs"]
 mod proofs;
 

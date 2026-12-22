@@ -1,39 +1,58 @@
 # R3. Keep tests and proofs out of production files
 
-Keep verification bodies in separate files: tests and their helpers belong in
-the nearest `TESTS/`, private-state Kani proofs in the nearest `PROOFS/` behind
-`#[cfg(kani)]` and public-API proofs in
-[`tests/proofs/`](../../tests/proofs/). Rustdoc examples remain beside their
-APIs, but production crates must not depend on `o-sfu-proofs`.
+Keep verification bodies out of production source files:
 
-`TESTS/` holds everything compiled only under `cfg(test)`, a support feature
-or `cfg(fuzzing)`. Support that another crate compiles lives in a module named
-`test_support`, `benchmark_support` or `fuzz_support`. The production module
-whose private state it reaches declares it once, gated on what its callers
-enable, with a `#[path]` into `TESTS/`.
+| Location | Contents | Gate |
+| --- | --- | --- |
+| Nearest `TESTS/` | Unit tests, property suites and support modules | `cfg(test)`, support feature or `cfg(fuzzing)` |
+| `tests/fuzz/` | Fuzz targets | `fuzz-targets` feature |
+| Nearest `PROOFS/` | Private-state specifications and proofs | `#[cfg(any(kani, doc, specs))]` |
+| [`tests/proofs/`](../../tests/proofs/) (`o-sfu-specs`) | Public-API specifications and Rustdoc index | `#[cfg(any(kani, doc, specs))]` |
 
-Keep test helpers with the tests and use the production API wherever possible.
-When a test needs access to internal state, expose only what it needs without
-changing production behavior.
+Rustdoc examples stay beside their APIs. Production crates must not depend on
+`o-sfu-specs`.
+
+For `TESTS/`, name cross-crate support `test_support`, `benchmark_support` or
+`fuzz_support`, declared once with `#[path]` in the module whose private state
+it reaches. Keep helpers with the tests, prefer the production API and expose
+only the internal hooks needed without changing production behavior.
+
+For `PROOFS/` and `o-sfu-specs`:
+
+- Prefix Kani harnesses with `proves_` under `#[cfg_attr(kani, kani::proof)]`.
+  Keep a crate-local stub behind `#[cfg(all(not(kani), any(doc, specs)))]` for
+  `kani::any`, `kani::assume` and `kani::cover` so `--cfg specs` Clippy checks
+  proof bodies and `cargo doc` builds pages without Kani.
+- Define reference model functions and `snapshot` on model types and group
+  internal constants, drivers, generators and `cover` helpers in one inline
+  `#[doc(hidden)] mod support` per chapter so `--document-private-items`
+  rustdoc function lists show only `proves_` harnesses.
+- Gate exhaustive finite-model proofs run by `cargo test` (and
+  finite-model-only modules or helpers) on `#[cfg(any(test, doc))]` with
+  `#[cfg_attr(test, test)]`. When a chapter also contains Kani harnesses, widen
+  its module gate to `#[cfg(any(kani, doc, specs, test))]` and keep Kani-only
+  items behind `#[cfg(any(kani, doc, specs))]`.
 
 **Layout:**
 
 ```text
 o-sfu/
 |-- crates/transport/src/
+|   |-- PROOFS/
+|   |   `-- kani_stub.rs           (non-Kani stub for doc and specs builds)
 |   |-- codec/
 |   |   |-- vp8.rs                 (production)
 |   |   |-- TESTS/
 |   |   |   `-- vp8.rs             (unit tests)
 |   |   `-- PROOFS/
-|   |       `-- vp8.rs             (private-state Kani proofs)
+|   |       `-- vp8.rs             (private-state specification and proof)
 |   `-- worker/
 |       |-- mod.rs                 (production)
 |       `-- TESTS/
 |           |-- mod.rs             (unit tests)
 |           `-- test_support.rs    (hooks for test crates, behind a feature)
 `-- tests/
-    `-- proofs/                    (proofs over public APIs)
+    `-- proofs/                    (`o-sfu-specs` index and public-API proofs)
 ```
 
 **Example:** `vp8.rs` links its test and proof modules without containing their
@@ -50,9 +69,9 @@ mod tests {
     fn inline_test_body() {}
 }
 
-#[cfg(kani)]
+#[cfg(any(kani, doc, specs))]
 mod proofs {
-    #[kani::proof]
+    #[cfg_attr(kani, kani::proof)]
     fn inline_proof_body() {}
 }
 ```
@@ -61,7 +80,7 @@ mod proofs {
 
 ```rust
 // Path modules retain private-item access without inline verification bodies.
-#[cfg(kani)]
+#[cfg(any(kani, doc, specs))]
 #[path = "PROOFS/vp8.rs"]
 mod proofs;
 
@@ -77,5 +96,6 @@ mod test_support;
 
 **Rationale:** Separate files keep production modules focused and keep
 verification scaffolding out of runtime code. This also allows easy exclusion
-of tests when grepping files. Production builds enable no support feature,
-`cfg(test)` or `cfg(fuzzing)`, so a file's path tells whether it ships.
+of tests and proofs when grepping files. Production builds enable no support
+feature, `cfg(test)`, `cfg(fuzzing)`, `cfg(kani)`, `cfg(doc)` or `cfg(specs)`,
+so a file's path tells whether it ships.

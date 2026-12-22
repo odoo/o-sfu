@@ -12,8 +12,9 @@ Run from the repository root:
 cargo +nightly fmt --all --check
 cargo check --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
+RUSTFLAGS="--cfg specs" cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --release
-cargo test --locked -p o-sfu -p o-sfu-tests -p o-sfu-core-room-tests -p o-sfu-proofs
+cargo test --locked -p o-sfu -p o-sfu-tests -p o-sfu-core-room-tests -p o-sfu-specs
 npm --prefix crates/client run verify
 ```
 
@@ -69,10 +70,19 @@ cargo bench --locked -p o-sfu-tests --features worker-benchmarks --bench packet_
 ## Specialized checks
 
 Use the [Miri](../.github/workflows/ub-tests.yml),
-[fuzzing](../.github/workflows/fuzzing.yml) and
+[fuzzing](../.github/workflows/fuzzing.yml),
+[Rustdoc](../.github/workflows/rustdoc.yml) and
 [Kani](../.github/workflows/formal-verification.yml) workflows for toolchain setup.
 The Miri, ASan and fuzzing nightlies must satisfy the workspace `rust-version`.
 Run Kani in CI unless developing a proof locally.
+
+Build the `o-sfu-specs` Rustdoc index together with sibling `PROOFS/` chapters:
+
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --document-private-items \
+  -p o-sfu -p o-sfu-core -p o-sfu-model -p o-sfu-protocol -p o-sfu-rfc \
+  -p o-sfu-router -p o-sfu-specs -p o-sfu-telemetry -p o-sfu-transport
+```
 
 Local fuzz builds must use `cargo-fuzz` to supply `cfg(fuzzing)`:
 
