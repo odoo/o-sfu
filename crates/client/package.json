@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@typescript/native": "npm:typescript@^7.0.2",
     "dts-bundle-generator": "^10.0.0",
     "esbuild": "^0.28.2",
