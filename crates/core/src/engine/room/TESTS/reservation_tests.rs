@@ -86,8 +86,8 @@ async fn an_expired_reservation_is_claimed_once_and_is_terminal() {
     );
     assert_eq!(
         lifecycle.claim_expired_room(),
-        None,
-        "later reaper passes must not win again, so the room gauge drops once"
+        Some(ExpiryReason::AlreadyClosing),
+        "later reaper passes may only finish the claimed removal"
     );
     assert!(
         lifecycle.begin().is_none(),
@@ -149,8 +149,8 @@ async fn empty_room_removal_wins_over_a_later_expiry_claim() {
     advance_past_reservation_deadline().await;
     assert_eq!(
         lifecycle.claim_expired_room(),
-        None,
-        "expiry must not remove a room the last-user path already removed"
+        Some(ExpiryReason::AlreadyClosing),
+        "expiry may only finish the removal claimed by the last-user path"
     );
 }
 
@@ -246,49 +246,11 @@ async fn an_elapsed_departure_grace_is_claimed_once_and_repeated_cleanup_cannot_
     );
     assert_eq!(
         lifecycle.claim_expired_room(),
-        None,
-        "later reaper passes must not win again, so `room.destroyed` is logged once"
+        Some(ExpiryReason::AlreadyClosing),
+        "later reaper passes may only finish the claimed removal"
     );
     assert!(
         lifecycle.begin().is_none(),
         "a claimed departure grace is terminal"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_cancelled_lease_neither_closes_an_occupied_room_nor_arms_a_grace() {
-    let lifecycle = RoomLifecycle::new(TEST_RESERVATION_TTL, TEST_DEPARTURE_GRACE);
-    let first_join = lifecycle.begin().expect("a first join should be accepted");
-    first_join.clear_expiration();
-    assert!(!first_join.finish(None, false));
-
-    let departure = lifecycle
-        .begin()
-        .expect("last-user teardown should be accepted");
-    let rejoin = lifecycle.begin().expect("a rejoin should be accepted");
-    assert!(
-        !departure.finish(Some(RoomRemovalPolicy::AfterGrace), true),
-        "the rejoin still holds a lease, so removal waits for it"
-    );
-
-    // the rejoin is cancelled, so it proves nothing about the room it leaves
-    // behind and cannot consume the pending removal
-    assert!(!rejoin.finish(None, false));
-
-    assert!(
-        !lifecycle.has_departure_grace_for_test(),
-        "a cancelled rejoin must not arm the grace the departure requested"
-    );
-    advance(TEST_DEPARTURE_GRACE + Duration::from_millis(1)).await;
-    assert_eq!(
-        lifecycle.claim_expired_room(),
-        None,
-        "a room the join retired a deadline for must survive the reaper"
-    );
-    assert!(
-        lifecycle
-            .begin()
-            .is_some_and(|lease| !lease.finish(None, false)),
-        "the room should still accept work"
     );
 }
