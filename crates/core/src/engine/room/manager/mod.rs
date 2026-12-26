@@ -528,9 +528,25 @@ impl RoomManager {
     }
 
     /// Claims and removes expired reservations with no active room mutations.
+    ///
+    /// Also completes removals after cancelled calls. Requests require membership
+    /// checks before removing empty rooms or starting departure grace.
+    ///
+    /// Cancellation is safe. Later calls process remaining rooms.
     pub async fn check_expired_room_reservations(&self) {
+        let entries = self.directory_entries().await;
+        for entry in &entries {
+            if entry.lifecycle.has_unsettled_removal() {
+                let state = entry.room.state.read().await;
+                // Release this lease without awaiting. Cancellation would report
+                // unfinished work. Claimed rooms are removed below.
+                if let Some(lease) = entry.lifecycle.begin() {
+                    let _claimed = lease.finish(None, state.users.is_empty());
+                }
+            }
+        }
         let mut directory = self.directory.write().await;
-        for entry in directory.entries() {
+        for entry in entries {
             if let Some(expiry_reason) = entry.lifecycle.claim_expired_room()
                 && directory.remove_if_current(entry.room.uuid(), &entry.room)
             {
@@ -542,7 +558,7 @@ impl RoomManager {
                             "room reservation expired"
                         );
                     }
-                    ExpiryReason::GraceElapsed => {
+                    ExpiryReason::GraceElapsed | ExpiryReason::AlreadyClosing => {
                         info!(
                             event = telemetry_event::ROOM_DESTROYED,
                             room_id = entry.room.uuid(),
@@ -581,9 +597,9 @@ impl RoomManager {
         let CurrentRoomMutation { room, lease } = mutation;
         // Read emptiness after this mutation. A later accepted mutation can
         // supply the final removal proof. Dropping the final lease supplies no
-        // proof and cancels the pending claim. The read guard spans the release
-        // so that no join commits between the read and the release, where a
-        // stale `true` would close an occupied room or arm its grace.
+        // proof and defers removal to expiry checks. Retain this read guard until
+        // release to prevent joins from committing in between. Stale `true` values
+        // could close occupied rooms or arm their grace.
         let claimed_removal = {
             let state = room.state.read().await;
             lease.finish(on_empty, state.users.is_empty())
@@ -651,8 +667,9 @@ async fn entry_stats_snapshot(entry: RoomDirectoryEntry) -> RuntimeRoomStatsSnap
 
 /// lease plus room pointer accepted from the current directory row
 ///
-/// dropping the lease without [`RoomManager::finish_session_mutation`] releases
-/// admission but never removes the room
+/// [`RoomManager::finish_session_mutation`] applies empty-room removal.
+/// Cancellation releases admission and delegates removal to
+/// [`RoomManager::check_expired_room_reservations`].
 #[derive(Debug)]
 struct CurrentRoomMutation {
     room: Arc<Room>,

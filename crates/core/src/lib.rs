@@ -162,7 +162,8 @@
 //! to [`sync_source_packet_selection_policies_for_runtime_ids`](server::room::RoomManager::sync_source_packet_selection_policies_for_runtime_ids).
 //! Await each policy update to completion. Call
 //! [`check_expired_room_reservations`](server::room::RoomManager::check_expired_room_reservations)
-//! periodically to remove expired reservations and rooms whose departure grace has elapsed.
+//! periodically to remove expired reservations and empty rooms, including those with elapsed
+//! departure grace or cancelled calls.
 //!
 //! Use [`disconnect_users`](server::room::RoomManager::disconnect_users) for administrative
 //! removal and [`stats_snapshots`](server::room::RoomManager::stats_snapshots) for room statistics.
@@ -218,6 +219,10 @@ pub use o_sfu_router::{ConnectionId, MediaWorkerId};
 pub use o_sfu_transport::RoomInstanceId;
 
 mod engine;
+#[cfg(all(not(kani), any(doc, specs)))]
+#[doc(hidden)]
+#[path = "PROOFS/kani_stub.rs"]
+mod kani_stub;
 mod options;
 pub mod prelude;
 pub mod server;

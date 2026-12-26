@@ -5,10 +5,13 @@
 //! Each entry shares a [`RoomLifecycle`] gate. Accepted leases defer empty-room
 //! removal until the final mutation finishes. Reservation expiry removes only
 //! idle entries claimed by that gate.
+//!
+//! Formal specification and proofs: [`proofs`].
 
 use std::{
     collections::BTreeMap,
     net::IpAddr,
+    ops::Add,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -64,44 +67,145 @@ impl RoomDirectoryEntry {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RoomLifecyclePhase {
-    Reservation { expires_at: Instant },
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RoomLifecyclePhase<T = Instant> {
+    Reservation { expires_at: T },
     Alive,
-    Grace { expires_at: Instant },
+    Grace { expires_at: T },
     Closing,
 }
 
-/// mutable state behind one directory entry's lifecycle lease gate
+/// Clock-free lifecycle state for directory entries.
 ///
-/// this lock is synchronous and short lived
-/// callers may hold a
-/// [`RoomLifecycleLease`] while awaiting, but this mutex is only held while a
-/// lease is accepted or released
-#[derive(Debug)]
-struct RoomLifecycleState {
+/// Its mutex may only be held for individual transitions, although callers may
+/// await with [`RoomLifecycleLease`]. Production uses [`Instant`] for `T`.
+/// Proofs use [`Duration`] because Kani cannot construct [`Instant`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RoomLifecycleState<T = Instant> {
     /// accepted room work that has not finished or been dropped
     active_mutations: usize,
     /// empty-room removal request waiting for accepted work to drain
+    ///
+    /// Idle gates may retain this request after cancellation until membership
+    /// is checked.
     pending_removal: Option<RoomRemovalPolicy>,
     /// lease length this reservation was published with and is renewed by
     reservation_ttl: Duration,
     /// grace duration this reservation was published with and is renewed by
     departure_grace: Duration,
-    phase: RoomLifecyclePhase,
+    phase: RoomLifecyclePhase<T>,
 }
 
-impl RoomLifecycleState {
-    fn new(reservation_ttl: Duration, departure_grace: Duration) -> Self {
+impl<T: Copy + Ord + Add<Duration, Output = T>> RoomLifecycleState<T> {
+    fn new(reservation_ttl: Duration, departure_grace: Duration, now: T) -> Self {
         Self {
             active_mutations: 0,
             pending_removal: None,
             reservation_ttl,
             departure_grace,
             phase: RoomLifecyclePhase::Reservation {
-                expires_at: Instant::now() + reservation_ttl,
+                expires_at: now + reservation_ttl,
             },
         }
+    }
+
+    fn claim_expired(&mut self, now: T) -> Option<ExpiryReason> {
+        let expiry_reason = match self.phase {
+            RoomLifecyclePhase::Reservation { expires_at } if expires_at <= now => {
+                ExpiryReason::ReservationLapsed
+            }
+            RoomLifecyclePhase::Grace { expires_at } if expires_at <= now => {
+                ExpiryReason::GraceElapsed
+            }
+            RoomLifecyclePhase::Closing => ExpiryReason::AlreadyClosing,
+            _ => return None,
+        };
+        if self.active_mutations > 0 {
+            return None;
+        }
+        self.phase = RoomLifecyclePhase::Closing;
+        Some(expiry_reason)
+    }
+
+    fn renew_reservation(&mut self, now: T) {
+        if matches!(
+            self.phase,
+            RoomLifecyclePhase::Reservation { .. } | RoomLifecyclePhase::Grace { .. }
+        ) {
+            self.phase = RoomLifecyclePhase::Reservation {
+                expires_at: now + self.reservation_ttl,
+            };
+        }
+    }
+
+    /// Increments active leases. Returns `None` when closing or on overflow.
+    ///
+    /// Pending removal must not refuse work, because active leases may include
+    /// joins.
+    fn begin(&mut self) -> Option<()> {
+        if matches!(self.phase, RoomLifecyclePhase::Closing) {
+            return None;
+        }
+        self.active_mutations = self.active_mutations.checked_add(1)?;
+        Some(())
+    }
+
+    /// Removes reservation or grace deadlines after join commits.
+    const fn clear_expiration(&mut self) {
+        self.phase = RoomLifecyclePhase::Alive;
+    }
+
+    /// Releases a lease and applies pending removal without active leases.
+    ///
+    /// Requires `room_is_empty` from the current room-state guard. Returns
+    /// `true` when callers must remove the directory entry.
+    fn finish(&mut self, on_empty: Option<RoomRemovalPolicy>, room_is_empty: bool, now: T) -> bool {
+        self.active_mutations = self.active_mutations.saturating_sub(1);
+        if !room_is_empty {
+            // Members invalidate previous requests. Later departures provide
+            // their own policy.
+            self.pending_removal = None;
+            return false;
+        }
+        self.pending_removal = self.pending_removal.max(on_empty);
+        if self.active_mutations > 0 {
+            return false;
+        }
+        match self.pending_removal.take() {
+            None => false,
+            // Preserve existing reservation and grace deadlines.
+            Some(RoomRemovalPolicy::AfterGrace)
+                if !matches!(self.phase, RoomLifecyclePhase::Alive) =>
+            {
+                false
+            }
+            Some(RoomRemovalPolicy::AfterGrace) if !self.departure_grace.is_zero() => {
+                self.phase = RoomLifecyclePhase::Grace {
+                    expires_at: now + self.departure_grace,
+                };
+                false
+            }
+            Some(RoomRemovalPolicy::AfterGrace | RoomRemovalPolicy::Immediately) => {
+                self.phase = RoomLifecyclePhase::Closing;
+                true
+            }
+        }
+    }
+
+    /// Releases a cancelled lease without membership information.
+    ///
+    /// Cancelled work may have removed all members or delayed pending removal.
+    /// Request removal in every phase, because concurrent joins may have
+    /// committed without clearing their deadline.
+    fn abandon(&mut self) {
+        self.active_mutations = self.active_mutations.saturating_sub(1);
+        self.pending_removal = self
+            .pending_removal
+            .max(Some(RoomRemovalPolicy::AfterGrace));
+    }
+
+    const fn has_unsettled_removal(&self) -> bool {
+        self.active_mutations == 0 && self.pending_removal.is_some()
     }
 }
 
@@ -111,6 +215,8 @@ pub(crate) enum ExpiryReason {
     ReservationLapsed,
     /// room went empty and the departure grace ran out
     GraceElapsed,
+    /// removal was already claimed but entry remains
+    AlreadyClosing,
 }
 
 /// cloneable admission gate for the current room stored in one directory row
@@ -129,67 +235,48 @@ impl RoomLifecycle {
             state: Arc::new(Mutex::new(RoomLifecycleState::new(
                 reservation_ttl,
                 departure_grace,
+                Instant::now(),
             ))),
         }
     }
 
-    /// atomically claims cleanup responsibility for an expired grace/reservation period
+    /// Claims removal for elapsed deadlines or reports existing claims.
+    ///
+    /// Callers must remove returned rooms under the directory write guard.
     pub(crate) fn claim_expired_room(&self) -> Option<ExpiryReason> {
-        let mut state = lock_unpoisoned(&self.state);
-        let expiry_reason = match state.phase {
-            RoomLifecyclePhase::Reservation { expires_at } if expires_at <= Instant::now() => {
-                Some(ExpiryReason::ReservationLapsed)
-            }
-            RoomLifecyclePhase::Grace { expires_at } if expires_at <= Instant::now() => {
-                Some(ExpiryReason::GraceElapsed)
-            }
-            _ => None,
-        };
-        if state.active_mutations == 0 && expiry_reason.is_some() {
-            state.phase = RoomLifecyclePhase::Closing;
-            drop(state);
-            return expiry_reason;
-        }
-        None
+        lock_unpoisoned(&self.state).claim_expired(Instant::now())
     }
 
     /// extends a room reservation; rearms it if coming from a grace period
     pub(crate) fn renew_reservation(&self) {
-        let mut state = lock_unpoisoned(&self.state);
-        if matches!(
-            state.phase,
-            RoomLifecyclePhase::Reservation { .. } | RoomLifecyclePhase::Grace { .. }
-        ) {
-            state.phase = RoomLifecyclePhase::Reservation {
-                expires_at: Instant::now() + state.reservation_ttl,
-            }
-        }
+        lock_unpoisoned(&self.state).renew_reservation(Instant::now());
     }
 
-    /// Accepts a lease unless immediate removal is pending or already claimed.
+    /// Returns whether cancellation left a removal request without active leases.
     ///
-    /// Returns `None` when removal is pending or claimed or the lease count
-    /// cannot increase. Directory callers must retain their read guard through
-    /// admission to prove that the entry is current.
+    /// Later mutations or [`super::RoomManager::check_expired_room_reservations`]
+    /// resolve this request.
+    #[must_use]
+    pub(crate) fn has_unsettled_removal(&self) -> bool {
+        lock_unpoisoned(&self.state).has_unsettled_removal()
+    }
+
+    /// Accepts a lease unless directory removal is already claimed.
+    ///
+    /// Returns `None` when removal is claimed or the lease count cannot
+    /// increase. Accepted leases prove their entry is current, because directory
+    /// removal requires a claim.
     #[must_use]
     pub(crate) fn begin(&self) -> Option<RoomLifecycleLease> {
-        let mut state = lock_unpoisoned(&self.state);
-        if matches!(state.phase, RoomLifecyclePhase::Closing)
-            || matches!(state.pending_removal, Some(RoomRemovalPolicy::Immediately))
-        {
-            return None;
-        }
-        state.active_mutations = state.active_mutations.checked_add(1)?;
-        let lease = RoomLifecycleLease(Obligation::new(LeaseWork {
+        lock_unpoisoned(&self.state).begin()?;
+        Some(RoomLifecycleLease(Obligation::new(LeaseWork {
             state: Arc::clone(&self.state),
             released: false,
-        }));
-        drop(state);
-        Some(lease)
+        })))
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum RoomRemovalPolicy {
     AfterGrace,
     Immediately,
@@ -197,9 +284,9 @@ pub(crate) enum RoomRemovalPolicy {
 
 /// Admission lease for work accepted against a directory entry.
 ///
-/// Manager teardown paths call [`Self::finish`] after checking whether the
-/// room is empty. Dropping an unfinished lease releases admission without
-/// requesting removal, then reports an unfinished [`Obligation`].
+/// Manager paths call [`Self::finish`] after checking room membership. Dropping
+/// unfinished leases releases admission, defers removal to later membership
+/// checks and reports an unfinished [`Obligation`].
 #[derive(Debug)]
 #[must_use = "room lifecycle leases must finish their obligation"]
 pub(crate) struct RoomLifecycleLease(Obligation<LeaseWork>);
@@ -207,19 +294,15 @@ pub(crate) struct RoomLifecycleLease(Obligation<LeaseWork>);
 impl RoomLifecycleLease {
     /// Releases the lease and returns whether this caller claimed directory removal.
     #[must_use]
-    pub(crate) fn finish(
-        self,
-        on_empty: Option<RoomRemovalPolicy>,
-        room_can_be_removed: bool,
-    ) -> bool {
+    pub(crate) fn finish(self, on_empty: Option<RoomRemovalPolicy>, room_is_empty: bool) -> bool {
         // `LeaseWork::try_fulfill` is infallible.
         self.0
-            .try_fulfill((on_empty, room_can_be_removed))
+            .try_fulfill((on_empty, room_is_empty))
             .unwrap_or_default()
     }
 
     pub(crate) fn clear_expiration(&self) {
-        lock_unpoisoned(&self.0.work().state).phase = RoomLifecyclePhase::Alive;
+        lock_unpoisoned(&self.0.work().state).clear_expiration();
     }
 }
 
@@ -230,54 +313,6 @@ struct LeaseWork {
     state: Arc<Mutex<RoomLifecycleState>>,
     /// Prevents `Drop` from releasing a lease already fulfilled by `try_fulfill`.
     released: bool,
-}
-
-impl LeaseWork {
-    #[must_use]
-    fn release(&mut self, on_empty: Option<RoomRemovalPolicy>, room_can_be_removed: bool) -> bool {
-        if self.released {
-            return false;
-        }
-        self.released = true;
-        let mut state = lock_unpoisoned(&self.state);
-        // Keep the strongest policy; promote 0 seconds grace to immediate removal.
-        let removal_policy = match state.pending_removal.max(on_empty) {
-            Some(RoomRemovalPolicy::AfterGrace) if state.departure_grace.is_zero() => {
-                Some(RoomRemovalPolicy::Immediately)
-            }
-            policy => policy,
-        };
-
-        state.active_mutations = state.active_mutations.saturating_sub(1);
-        if state.active_mutations > 0 {
-            if on_empty.is_some() && room_can_be_removed {
-                state.pending_removal = removal_policy;
-            }
-            return false;
-        }
-        // The last lease consumes the policy below or voids it here, and a
-        // `None` policy means nothing was pending.
-        state.pending_removal = None;
-        if !room_can_be_removed {
-            return false;
-        }
-
-        match removal_policy {
-            Some(RoomRemovalPolicy::Immediately) => {
-                state.phase = RoomLifecyclePhase::Closing;
-                true
-            }
-            Some(RoomRemovalPolicy::AfterGrace) => {
-                if matches!(state.phase, RoomLifecyclePhase::Alive) {
-                    state.phase = RoomLifecyclePhase::Grace {
-                        expires_at: Instant::now() + state.departure_grace,
-                    };
-                }
-                false
-            }
-            None => false,
-        }
-    }
 }
 
 impl Work for LeaseWork {
@@ -291,15 +326,18 @@ impl TryFulfill<(Option<RoomRemovalPolicy>, bool)> for LeaseWork {
 
     fn try_fulfill(
         mut self,
-        (on_empty, room_can_be_removed): (Option<RoomRemovalPolicy>, bool),
+        (on_empty, room_is_empty): (Option<RoomRemovalPolicy>, bool),
     ) -> Result<bool, Self> {
-        Ok(self.release(on_empty, room_can_be_removed))
+        self.released = true;
+        Ok(lock_unpoisoned(&self.state).finish(on_empty, room_is_empty, Instant::now()))
     }
 }
 
 impl Drop for LeaseWork {
     fn drop(&mut self) {
-        let _ = self.release(None, false);
+        if !self.released {
+            lock_unpoisoned(&self.state).abandon();
+        }
     }
 }
 
@@ -388,3 +426,7 @@ impl RoomDirectory {
         true
     }
 }
+
+#[cfg(any(kani, doc, specs, test))]
+#[path = "PROOFS/directory.rs"]
+mod proofs;

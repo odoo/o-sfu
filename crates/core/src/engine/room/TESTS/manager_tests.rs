@@ -1,8 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::pending,
     iter,
     net::{IpAddr, Ipv4Addr},
     num::{NonZeroU64, NonZeroUsize},
+    panic::{AssertUnwindSafe, catch_unwind},
+    pin::pin,
     slice,
     sync::Arc,
     thread,
@@ -15,14 +18,13 @@ use o_sfu_transport::test_support::log_capture::{
     assert_exact, assert_no_event, assert_user_exact, capture,
 };
 use serde_json::Value;
-use tokio::{
-    sync::Notify,
-    task::yield_now,
-    time::{sleep, timeout},
-};
+use tokio::time::{sleep, timeout};
 
 use super::{
-    super::{RoomManagerJoinError, RoomManagerServeError, test_support::NegotiatedPublish},
+    super::{
+        RoomManagerJoinError, RoomManagerServeError, directory::RoomRemovalPolicy,
+        test_support::NegotiatedPublish,
+    },
     fixtures::*,
 };
 use crate::{RoomWorkerPolicy, RuntimeFeatureFlags};
@@ -598,91 +600,106 @@ async fn room_manager_concurrent_create_and_cleanup_are_idempotent_per_requester
 }
 
 #[tokio::test]
-async fn manager_lifecycle_future_does_not_block_empty_cleanup() {
-    let manager = Arc::new(RoomManager::for_test_with_admission_policy(
-        real_adapter(),
-        RoomAdmissionPolicy::new(2),
-    ));
-    let room = manager
-        .serve_room(
-            "issuer-a",
-            TEST_ROOM_KEY.to_vec().into(),
-            &RoomConfig::default(),
-            Ipv4Addr::LOCALHOST.into(),
-        )
-        .await
-        .expect("test room should be served");
-    let room_id = room.uuid().to_owned();
-    let first_user = UserId::Integer(1);
-    let (first_tx, _first_rx) = test_sender();
-    let first_session = manager
-        .join_user(
-            &room_id,
-            JoinUserRequest {
-                user_id: first_user.clone(),
-                label: None,
-                permissions: UserPermissions::default(),
-                sender: first_tx,
-                mid_reuse: true,
-            },
-        )
-        .await
-        .expect("initial user should join");
-    let first_connection_id = first_session.connection_id;
+async fn manager_lifecycle_future_blocks_neither_admission_nor_empty_cleanup() {
+    let manager =
+        RoomManager::for_test_with_admission_policy(real_adapter(), RoomAdmissionPolicy::new(2));
+    let room = serve_test_room(&manager, "issuer-a").await;
+    let room_id = room.uuid();
+    manager_join_user(&manager, &room, 1).await;
 
-    let lifecycle_entered = Arc::new(Notify::new());
-    let release_lifecycle = Arc::new(Notify::new());
-    let manager_for_hold = Arc::clone(&manager);
-    let room_id_for_hold = room_id.clone();
-    let lifecycle_entered_for_hold = Arc::clone(&lifecycle_entered);
-    let release_lifecycle_for_hold = Arc::clone(&release_lifecycle);
-    let hold_lifecycle = tokio::spawn(async move {
-        manager_for_hold
-            .with_current_room(&room_id_for_hold, |room| async move {
-                lifecycle_entered_for_hold.notify_one();
-                release_lifecycle_for_hold.notified().await;
-                room
-            })
-            .await
+    // Active leases retain the room. Pending removal must not refuse work.
+    let overlap = manager.with_current_room(room_id, async |room| {
+        manager
+            .disconnect_users(room_id, &[UserId::Integer(1)])
+            .await;
+        let (sender, _receiver) = test_sender();
+        join_user_with_sender(&room, UserId::Integer(2), sender).await;
+        manager
+            .disconnect_users(room_id, &[UserId::Integer(2)])
+            .await;
+        assert!(
+            room.state.read().await.users.is_empty(),
+            "disconnect should reach a member committed during pending removal"
+        );
+        let third_connection = manager_join_user(&manager, &room, 3).await;
+        assert!(
+            manager
+                .close_session(room_id, &UserId::Integer(3), third_connection)
+                .await
+        );
     });
-    lifecycle_entered.notified().await;
-
-    let manager_for_close = Arc::clone(&manager);
-    let room_id_for_close = room_id.clone();
-    let first_user_for_close = first_user.clone();
-    let close_task = tokio::spawn(async move {
-        manager_for_close
-            .close_session(
-                &room_id_for_close,
-                &first_user_for_close,
-                first_connection_id,
-            )
-            .await
-    });
-    yield_now().await;
-
-    let did_close = timeout(Duration::from_secs(1), close_task)
+    let held = timeout(Duration::from_secs(5), pin!(overlap))
         .await
-        .expect("close should finish while another lifecycle future is parked")
-        .expect("close task should not panic");
-    assert!(did_close);
-
-    release_lifecycle.notify_one();
-    let held_room = timeout(Duration::from_secs(1), hold_lifecycle)
-        .await
-        .expect("lifecycle holder should finish")
-        .expect("lifecycle holder task should not panic");
-    assert!(held_room.is_some());
-    // the parked future released the last lease, so the close's pending removal
-    // was consumed rather than dropped
-    assert!(manager.has_room_departure_grace_for_test(&room_id).await);
+        .expect("a held lease should not block other room work");
+    assert!(held.is_some());
+    // Immediate removal was invalidated by the later join. Only `AfterGrace`
+    // from `close_session` remains.
+    assert!(manager.has_room_departure_grace_for_test(room_id).await);
     assert!(
         manager
-            .expire_room_departure_grace_now_for_test(&room_id)
+            .expire_room_departure_grace_now_for_test(room_id)
             .await
     );
     manager.check_expired_room_reservations().await;
-    assert!(manager.get_by_uuid(&room_id).await.is_none());
+    assert!(manager.get_by_uuid(room_id).await.is_none());
+}
+
+#[tokio::test]
+async fn a_cancelled_lease_leaves_empty_room_removal_to_the_reaper() {
+    for occupied in [false, true] {
+        let manager = RoomManager::for_test(real_adapter());
+        let room = serve_test_room(&manager, "issuer-cancelled-lease").await;
+        let room_id = room.uuid();
+        let departing_connection = manager_join_user(&manager, &room, 1).await;
+        let mut cancelled = Box::pin(manager.with_current_room(room_id, |_| pending::<()>()));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        assert!(
+            manager
+                .close_session(room_id, &UserId::Integer(1), departing_connection)
+                .await
+        );
+        if occupied {
+            manager_join_user(&manager, &room, 2).await;
+        }
+
+        catch_unwind(AssertUnwindSafe(|| drop(cancelled)))
+            .expect_err("an abandoned lease should report its obligation");
+        assert!(
+            !manager.has_room_departure_grace_for_test(room_id).await,
+            "a cancelled lease has no proof that the room is empty"
+        );
+        // Cancelled expiry checks must not abandon active leases.
+        let held_state = room.test_api().hold_state().await;
+        assert!(futures_util::poll!(pin!(manager.check_expired_room_reservations())).is_pending());
+        drop(held_state);
+
+        manager.check_expired_room_reservations().await;
+        assert_eq!(
+            manager
+                .expire_room_departure_grace_now_for_test(room_id)
+                .await,
+            !occupied,
+            "the reaper should arm a grace for an empty room only"
+        );
+        manager.check_expired_room_reservations().await;
+        assert_eq!(manager.get_by_uuid(room_id).await.is_some(), occupied);
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_removal_is_finished_by_the_reaper() {
+    let manager = RoomManager::for_test(real_adapter());
+    let room = serve_test_room(&manager, "issuer-cancelled-removal").await;
+    let lease = manager
+        .room_lifecycle_for_test(room.uuid())
+        .await
+        .and_then(|lifecycle| lifecycle.begin())
+        .expect("a served room should accept work");
+    // Cancellation before directory updates can retain a claimed room.
+    assert!(lease.finish(Some(RoomRemovalPolicy::Immediately), true));
+
+    manager.check_expired_room_reservations().await;
+    assert!(manager.get_by_uuid(room.uuid()).await.is_none());
 }
 
 #[tokio::test]
