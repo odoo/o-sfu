@@ -60,7 +60,7 @@ fn runtime_rejects_invalid_programmatic_operator_tokens_before_starting_workers(
         assert!(
             error
                 .as_deref()
-                .is_some_and(|error| error.starts_with("DIAGNOSTICS_AUTH_TOKEN"))
+                .is_some_and(|error| error.starts_with("OSFU_DIAGNOSTICS_AUTH_TOKEN"))
         );
         if !token.is_empty() {
             assert!(!error.as_deref().is_some_and(|error| error.contains(token)));
@@ -98,7 +98,7 @@ async fn runtime_validates_programmatic_proxy_configuration() -> AnyResult<()> {
         }
         Err(error) => assert_eq!(
             error.to_string(),
-            "TRUSTED_PROXIES must contain at least one proxy CIDR when PROXY=true"
+            "OSFU_TRUSTED_PROXIES must contain at least one proxy CIDR when OSFU_PROXY=true"
         ),
     }
     for proxy in [None, Some("127.0.0.1/32")] {

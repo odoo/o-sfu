@@ -13,7 +13,7 @@ fn no_file(_path: &Path) -> io::Result<String> {
 #[test]
 fn load_diagnostics_config_accepts_trimmed_bearer_token() -> anyhow::Result<()> {
     let config = DiagnosticsConfig::from_env(&Env::new(
-        |key| (key == "DIAGNOSTICS_AUTH_TOKEN").then(|| format!("  {TOKEN}  \n")),
+        |key| (key == "OSFU_DIAGNOSTICS_AUTH_TOKEN").then(|| format!("  {TOKEN}  \n")),
         no_file,
     ))?;
     assert_eq!(
@@ -34,15 +34,15 @@ fn load_diagnostics_config_without_token_keeps_loopback_fallback() -> anyhow::Re
 fn load_diagnostics_config_rejects_empty_and_short_tokens() {
     for token in ["", "   ", "short-secret", "1234567890123456789012345678901"] {
         let error = DiagnosticsConfig::from_env(&Env::new(
-            |key| (key == "DIAGNOSTICS_AUTH_TOKEN").then(|| token.to_owned()),
+            |key| (key == "OSFU_DIAGNOSTICS_AUTH_TOKEN").then(|| token.to_owned()),
             no_file,
         ))
         .err()
         .map(|error| error.to_string());
         let expected = if token.trim().is_empty() {
-            "DIAGNOSTICS_AUTH_TOKEN must not be empty"
+            "OSFU_DIAGNOSTICS_AUTH_TOKEN must not be empty"
         } else {
-            "DIAGNOSTICS_AUTH_TOKEN must contain at least 32 bytes"
+            "OSFU_DIAGNOSTICS_AUTH_TOKEN must contain at least 32 bytes"
         };
         assert_eq!(error.as_deref(), Some(expected));
     }
@@ -64,14 +64,14 @@ fn load_diagnostics_config_rejects_invalid_header_value_tokens() {
         "token\x7fwith_delete",
     ] {
         let error = DiagnosticsConfig::from_env(&Env::new(
-            |key| (key == "DIAGNOSTICS_AUTH_TOKEN").then(|| format!("{TOKEN}{invalid}")),
+            |key| (key == "OSFU_DIAGNOSTICS_AUTH_TOKEN").then(|| format!("{TOKEN}{invalid}")),
             no_file,
         ))
         .err()
         .map(|error| error.to_string());
         assert_eq!(
             error.as_deref(),
-            Some("DIAGNOSTICS_AUTH_TOKEN contains invalid HTTP header-value characters"),
+            Some("OSFU_DIAGNOSTICS_AUTH_TOKEN contains invalid HTTP header-value characters"),
         );
     }
 }
@@ -87,7 +87,7 @@ fn load_diagnostics_config_accepts_valid_tokens() -> anyhow::Result<()> {
         "a token with whitespace\tand at least 32 bytes",
     ] {
         let config = DiagnosticsConfig::from_env(&Env::new(
-            |key| (key == "DIAGNOSTICS_AUTH_TOKEN").then(|| token.to_owned()),
+            |key| (key == "OSFU_DIAGNOSTICS_AUTH_TOKEN").then(|| token.to_owned()),
             no_file,
         ))?;
         assert_eq!(
@@ -101,7 +101,7 @@ fn load_diagnostics_config_accepts_valid_tokens() -> anyhow::Result<()> {
 #[test]
 fn diagnostics_config_debug_redacts_token() -> anyhow::Result<()> {
     let config = DiagnosticsConfig::from_env(&Env::new(
-        |key| (key == "DIAGNOSTICS_AUTH_TOKEN").then(|| TOKEN.to_owned()),
+        |key| (key == "OSFU_DIAGNOSTICS_AUTH_TOKEN").then(|| TOKEN.to_owned()),
         no_file,
     ))?;
     assert!(!format!("{config:?}").contains(TOKEN));
@@ -111,7 +111,7 @@ fn diagnostics_config_debug_redacts_token() -> anyhow::Result<()> {
 #[test]
 fn load_diagnostics_config_loads_trimmed_file_token() -> anyhow::Result<()> {
     let config = DiagnosticsConfig::from_env(&Env::new(
-        |key| (key == "DIAGNOSTICS_AUTH_TOKEN_FILE").then(|| "/run/secrets/token".to_owned()),
+        |key| (key == "OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE").then(|| "/run/secrets/token".to_owned()),
         |path| {
             assert_eq!(path, Path::new("/run/secrets/token"));
             Ok(format!("  {TOKEN}\n"))
@@ -130,8 +130,8 @@ fn load_diagnostics_config_rejects_conflicting_sources_before_reading_file() {
     let read = Cell::new(false);
     let error = DiagnosticsConfig::from_env(&Env::new(
         |key| match key {
-            "DIAGNOSTICS_AUTH_TOKEN" => Some(TOKEN.to_owned()),
-            "DIAGNOSTICS_AUTH_TOKEN_FILE" => Some("/run/secrets/token".to_owned()),
+            "OSFU_DIAGNOSTICS_AUTH_TOKEN" => Some(TOKEN.to_owned()),
+            "OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE" => Some("/run/secrets/token".to_owned()),
             _ => None,
         },
         |_| {
@@ -143,7 +143,7 @@ fn load_diagnostics_config_rejects_conflicting_sources_before_reading_file() {
     .map(|error| error.to_string());
     assert_eq!(
         error.as_deref(),
-        Some("DIAGNOSTICS_AUTH_TOKEN conflicts with DIAGNOSTICS_AUTH_TOKEN_FILE")
+        Some("OSFU_DIAGNOSTICS_AUTH_TOKEN conflicts with OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE")
     );
     assert!(!read.get());
 }
@@ -153,19 +153,21 @@ fn load_diagnostics_config_preserves_file_errors_and_validation() {
     for (contents, expected) in [
         (
             "short-secret".to_owned(),
-            "DIAGNOSTICS_AUTH_TOKEN_FILE must contain at least 32 bytes",
+            "OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE must contain at least 32 bytes",
         ),
         (
             "   \n".to_owned(),
-            "DIAGNOSTICS_AUTH_TOKEN_FILE must not be empty",
+            "OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE must not be empty",
         ),
         (
             format!("{TOKEN}\0"),
-            "DIAGNOSTICS_AUTH_TOKEN_FILE contains invalid HTTP header-value characters",
+            "OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE contains invalid HTTP header-value characters",
         ),
     ] {
         let error = DiagnosticsConfig::from_env(&Env::new(
-            |key| (key == "DIAGNOSTICS_AUTH_TOKEN_FILE").then(|| "/run/secrets/token".to_owned()),
+            |key| {
+                (key == "OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE").then(|| "/run/secrets/token".to_owned())
+            },
             |_| Ok(contents.clone()),
         ))
         .err()
@@ -173,7 +175,7 @@ fn load_diagnostics_config_preserves_file_errors_and_validation() {
         assert_eq!(error.as_deref(), Some(expected));
     }
     let error = DiagnosticsConfig::from_env(&Env::new(
-        |key| (key == "DIAGNOSTICS_AUTH_TOKEN_FILE").then(|| "/run/secrets/token".to_owned()),
+        |key| (key == "OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE").then(|| "/run/secrets/token".to_owned()),
         |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
     ))
     .err()
@@ -181,7 +183,7 @@ fn load_diagnostics_config_preserves_file_errors_and_validation() {
     assert_eq!(
         error.as_deref(),
         Some(
-            "DIAGNOSTICS_AUTH_TOKEN_FILE points to \"/run/secrets/token\" which could not be read"
+            "OSFU_DIAGNOSTICS_AUTH_TOKEN_FILE points to \"/run/secrets/token\" which could not be read"
         )
     );
 }
