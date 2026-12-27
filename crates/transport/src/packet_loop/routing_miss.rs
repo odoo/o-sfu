@@ -141,13 +141,13 @@ impl PacketLoopRoutingMissCache {
 
     /// record a packet that failed fallback routing under the current topology
     ///
-    /// duplicate misses are ignored. a full cache reuses the oldest record so
-    /// sustained unknown-source traffic does not allocate a fresh boxed packet
-    /// for every retained negative decision
+    /// [`DemuxRecoveryState::should_skip_scan`] filters duplicate packets before
+    /// this call
     fn record(&mut self, key: PacketLoopRoutingMissKey, packet: &[u8]) {
-        if self.contains(key, packet) {
-            return;
-        }
+        debug_assert!(
+            !self.contains(key, packet),
+            "a cached miss must skip fallback routing"
+        );
         if self.entries.len() == RECENT_MISS_CACHE_LIMIT
             && let Some(mut record) = self.entries.pop_front()
         {
@@ -240,9 +240,10 @@ impl UnknownSourceRateLimiter {
     }
 
     fn forget_source(&mut self, source_addr: SocketAddr) {
-        self.entries.remove(&source_addr);
-        self.insertion_order
-            .retain(|candidate| *candidate != source_addr);
+        if self.entries.remove(&source_addr).is_some() {
+            self.insertion_order
+                .retain(|candidate| *candidate != source_addr);
+        }
     }
 
     /// return the mutable cooldown entry for one source
@@ -326,6 +327,9 @@ impl DemuxRecoveryState {
 
     /// record that fallback recovery found no session for this packet
     ///
+    /// requires a false [`Self::should_skip_scan`] result for this packet.
+    /// checking again here scans the cache twice
+    ///
     /// the exact miss cache handles repeated identical packets
     /// the source limiter handles varied packets from the same unresolved address
     pub(in super::super) fn record_miss(
@@ -354,6 +358,8 @@ impl DemuxRecoveryState {
     /// once fallback accepts a source, later packets should use the learned
     /// source pin or revalidate normally instead of inheriting old failures
     pub(in super::super) fn record_fallback_route_success(&mut self, source_addr: SocketAddr) {
+        // Clear the cache for sources missing from the limiter. Limiter eviction
+        // can keep cached packets.
         self.miss_cache.forget_source(source_addr);
         self.source_rate_limiter.forget_source(source_addr);
     }
