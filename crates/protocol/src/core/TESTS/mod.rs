@@ -72,9 +72,34 @@ pub(super) fn assert_sent_client_envelopes(commands: &[Command], expected: Vec<C
 }
 
 pub(super) fn encode_server_batch(envelope: ServerEnvelope) -> Result<String, String> {
-    let envelope = envelope
-        .into_envelope()
+    encode_server_frame(vec![envelope])
+}
+
+fn encode_server_frame(envelopes: Vec<ServerEnvelope>) -> Result<String, String> {
+    let batch = envelopes
+        .into_iter()
+        .map(ServerEnvelope::into_envelope)
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
-    serde_json::to_string(&[envelope]).map_err(|error| error.to_string())
+    serde_json::to_string(&batch).map_err(|error| error.to_string())
+}
+
+fn assert_rejected_unchanged(core: &ProtocolCore, frame: &str) {
+    let mut rejecting = core.clone();
+    assert_eq!(
+        rejecting.on_ws_message(frame),
+        [Command::CloseWebSocket { code: 1002 }]
+    );
+    assert_eq!(&rejecting, core);
+}
+
+fn server_offer(request_id: &str) -> ServerEnvelope {
+    ServerEnvelope::Request {
+        request_id: RequestId::new(request_id),
+        request: ServerRequest::Offer(SessionDescriptionPayload {
+            sdp: String::from("v=0\r\ns=offer\r\n"),
+            upload_slots: Vec::new(),
+        }),
+    }
 }
 use serde_json::json;

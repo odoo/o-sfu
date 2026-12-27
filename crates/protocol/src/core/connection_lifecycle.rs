@@ -97,6 +97,9 @@ impl ProtocolCore {
     /// - non-terminal closes without saved connect context fall back to
     ///   [`ConnectionState::Disconnected`], because there is nothing safe to reconnect to
     ///
+    /// [`ConnectionState::Recovering`] ignores additional non-terminal closes to prevent duplicate
+    /// [`RECOVERY_TIMER_ID`] scheduling and backoff increases.
+    ///
     /// Queue overflow uses [`WebSocketCloseCode::Overloaded`] so recovery retains
     /// publication and subscription intent after a temporary backlog.
     ///
@@ -134,6 +137,9 @@ impl ProtocolCore {
                 terminal_close_cause(terminal_code),
             ));
             return commands;
+        }
+        if self.state() == ConnectionState::Recovering {
+            return Vec::new();
         }
         if self.connect_context.is_none() {
             self.phase = ProtocolPhase::Disconnected;

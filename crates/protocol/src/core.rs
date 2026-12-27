@@ -67,6 +67,9 @@ pub enum Command {
         upload_slots: Vec<NegotiationUploadSlot>,
     },
     ClosePeerConnection,
+    /// Close the active WebSocket and report [`ProtocolCore::on_ws_close`].
+    ///
+    /// Without an active WebSocket, the host must not report a close.
     CloseWebSocket {
         code: u16,
     },
@@ -220,10 +223,6 @@ impl ProtocolPhase {
         }
     }
 
-    const fn is_awaiting_welcome(&self) -> bool {
-        matches!(self, Self::Connecting | Self::Recovering)
-    }
-
     const fn can_send_client_messages(&self) -> bool {
         matches!(self, Self::Authenticated(_) | Self::Connected(_))
     }
@@ -232,55 +231,48 @@ impl ProtocolPhase {
         matches!(self, Self::Authenticated(None))
     }
 
-    fn accept_negotiation(
-        &mut self,
-        request_id: &RequestId,
-        kind: NegotiationKind,
-    ) -> Result<(), NegotiationRejection> {
+    /// Pending negotiation request.
+    ///
+    /// Offers require [`Self::Authenticated`] and renegotiation requires
+    /// [`Self::Connected`].
+    const fn negotiation_slot(&mut self, kind: NegotiationKind) -> Option<&mut Option<RequestId>> {
         match (self, kind) {
-            (Self::Authenticated(pending), NegotiationKind::Offer)
-            | (Self::Connected(pending), NegotiationKind::Renegotiate) => {
-                if pending.is_some() {
-                    return Err(NegotiationRejection::ProtocolError);
-                }
-                *pending = Some(request_id.clone());
-                Ok(())
-            }
-            (Self::Authenticated(_), NegotiationKind::Renegotiate)
-            | (Self::Connected(_), NegotiationKind::Offer) => {
-                Err(NegotiationRejection::ProtocolError)
-            }
-            (
-                Self::Disconnected | Self::Connecting | Self::Recovering | Self::Closed,
-                NegotiationKind::Offer | NegotiationKind::Renegotiate,
-            ) => Err(NegotiationRejection::Ignored),
-        }
-    }
-
-    fn resolve_negotiation(&mut self, request_id: &RequestId, kind: NegotiationKind) -> bool {
-        let pending = match (self, kind) {
-            (Self::Authenticated(pending), NegotiationKind::Offer)
-            | (Self::Connected(pending), NegotiationKind::Renegotiate) => pending,
+            (Self::Authenticated(slot), NegotiationKind::Offer)
+            | (Self::Connected(slot), NegotiationKind::Renegotiate) => Some(slot),
             (Self::Authenticated(_), NegotiationKind::Renegotiate)
             | (Self::Connected(_), NegotiationKind::Offer)
             | (
                 Self::Disconnected | Self::Connecting | Self::Recovering | Self::Closed,
                 NegotiationKind::Offer | NegotiationKind::Renegotiate,
-            ) => return false,
-        };
-        if pending.as_ref() != Some(request_id) {
-            return false;
+            ) => None,
         }
-        *pending = None;
-        true
+    }
+
+    fn accept_negotiation(
+        &mut self,
+        request_id: &RequestId,
+        kind: NegotiationKind,
+    ) -> Result<(), ProtocolViolation> {
+        let slot = self
+            .negotiation_slot(kind)
+            .filter(|slot| slot.is_none())
+            .ok_or(ProtocolViolation)?;
+        *slot = Some(request_id.clone());
+        Ok(())
+    }
+
+    fn resolve_negotiation(&mut self, request_id: &RequestId, kind: NegotiationKind) -> bool {
+        self.negotiation_slot(kind)
+            .and_then(|slot| slot.take_if(|pending| pending == request_id))
+            .is_some()
     }
 }
 
+/// Server envelope not allowed in the current phase.
+///
+/// Returned before changing state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NegotiationRejection {
-    Ignored,
-    ProtocolError,
-}
+struct ProtocolViolation;
 
 /// The stored state falls into three groups:
 ///   - session state needed to interpret later protocol messages
@@ -362,10 +354,12 @@ impl ProtocolCore {
 
     /// Authenticates a newly opened socket with the stored connect context.
     ///
+    /// Returns no commands outside [`ConnectionState::Connecting`].
+    ///
     /// Recovery reuses the same JWT and optional room that [`ProtocolCore::connect`] captured,
     /// which keeps every socket attempt tied to one explicit admission context.
     pub fn on_ws_open(&mut self) -> Vec<Command> {
-        if !self.phase.is_awaiting_welcome() {
+        if self.phase != ProtocolPhase::Connecting {
             return Vec::new();
         }
         let Some(connect_context) = self.connect_context.as_ref() else {
@@ -385,11 +379,16 @@ impl ProtocolCore {
         )
     }
 
-    /// handle ws message
+    /// Processes server frames atomically.
     ///
-    /// Malformed batches or envelopes are treated as protocol violations.
-    /// The whole batch is decoded before any envelope is applied so partially
-    /// applied server state cannot survive after a later decode error.
+    /// Malformed frames and protocol violations return only
+    /// [`Command::CloseWebSocket`] with [`WebSocketCloseCode::ProtocolError`] and
+    /// preserve state until [`ProtocolCore::on_ws_close`].
+    ///
+    /// - [`ConnectionState::Connecting`] requires [`ServerMessage::Welcome`].
+    /// - [`ConnectionState::Recovering`] rejects all envelopes.
+    /// - [`ConnectionState::Disconnected`] and [`ConnectionState::Closed`] ignore
+    ///   valid envelopes.
     pub fn on_ws_message(&mut self, frame: &str) -> Vec<Command> {
         let Ok(batch) = decode_envelope_batch(frame, MAX_ENVELOPE_BATCH_LEN) else {
             return close_for_protocol_error();
@@ -401,42 +400,55 @@ impl ProtocolCore {
         else {
             return close_for_protocol_error();
         };
+        // Rejected envelopes change no state, so only batches need a copy to
+        // discard changes from previous envelopes.
+        let before_batch = (envelopes.len() > 1).then(|| self.clone());
         let mut commands = Vec::new();
         for envelope in envelopes {
-            match envelope {
-                ServerEnvelope::Message(message) => {
-                    if self.phase.is_awaiting_welcome()
-                        && !matches!(message, ServerMessage::Welcome(_))
-                    {
-                        return close_for_protocol_error();
-                    }
-                    commands.extend(server_events::handle_server_message(self, message));
+            let Ok(applied) = self.apply_server_envelope(envelope) else {
+                if let Some(before_batch) = before_batch {
+                    *self = before_batch;
                 }
-                ServerEnvelope::Request {
-                    request_id,
-                    request,
-                } => {
-                    commands.extend(request_flow::handle_server_request(
-                        self, request_id, request,
-                    ));
-                }
-                ServerEnvelope::Response {
-                    response_to,
-                    response,
-                } => {
-                    commands.extend(request_flow::handle_server_response(
-                        self,
-                        &response_to,
-                        response,
-                    ));
-                }
-            }
+                return close_for_protocol_error();
+            };
+            commands.extend(applied);
         }
         commands
     }
 
+    fn apply_server_envelope(
+        &mut self,
+        envelope: ServerEnvelope,
+    ) -> Result<Commands, ProtocolViolation> {
+        match (&self.phase, &envelope) {
+            (ProtocolPhase::Connecting, ServerEnvelope::Message(ServerMessage::Welcome(_)))
+            | (ProtocolPhase::Authenticated(_) | ProtocolPhase::Connected(_), _) => {}
+            (ProtocolPhase::Connecting | ProtocolPhase::Recovering, _) => {
+                return Err(ProtocolViolation);
+            }
+            (ProtocolPhase::Disconnected | ProtocolPhase::Closed, _) => return Ok(Vec::new()),
+        }
+        match envelope {
+            ServerEnvelope::Message(message) => {
+                Ok(server_events::handle_server_message(self, message))
+            }
+            ServerEnvelope::Request {
+                request_id,
+                request,
+            } => request_flow::handle_server_request(self, request_id, request),
+            ServerEnvelope::Response {
+                response_to,
+                response,
+            } => Ok(request_flow::handle_server_response(
+                self,
+                &response_to,
+                response,
+            )),
+        }
+    }
+
     fn accept_welcome(&mut self, payload: WelcomePayload) -> Commands {
-        if !self.phase.is_awaiting_welcome() {
+        if self.phase != ProtocolPhase::Connecting {
             return Vec::new();
         }
         let WelcomePayload {
