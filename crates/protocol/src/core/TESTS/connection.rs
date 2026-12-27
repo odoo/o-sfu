@@ -136,13 +136,24 @@ fn protocol_core_transport_ready_transitions_to_connected() {
 }
 
 #[test]
-fn protocol_core_rejects_illegal_authenticated_transition() {
-    let mut core = ProtocolCore::new();
-
-    let commands = core.accept_welcome(sample_welcome_payload());
-
-    assert!(commands.is_empty());
-    assert_eq!(core.state(), ConnectionState::Disconnected);
+fn protocol_core_ignores_server_envelopes_without_an_attempt() -> Result<(), String> {
+    let disconnected = ProtocolCore::new();
+    let mut closed = disconnected.clone();
+    let _ = closed.connect("wss://sfu.example.com/socket", "signed-token", None);
+    let _ = closed.on_ws_close(u16::from(WebSocketCloseCode::Kicked));
+    let frame = encode_server_frame(vec![
+        ServerEnvelope::Message(ServerMessage::Welcome(sample_welcome_payload())),
+        ServerEnvelope::Message(ServerMessage::PeerLeft(PeerLeftPayload {
+            user_id: 7.into(),
+        })),
+        server_offer("offer-1"),
+    ])?;
+    for core in [disconnected, closed] {
+        let mut stale = core.clone();
+        assert!(stale.on_ws_message(&frame).is_empty());
+        assert_eq!(stale, core);
+    }
+    Ok(())
 }
 
 #[test]

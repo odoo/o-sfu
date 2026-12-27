@@ -318,8 +318,8 @@ fn protocol_core_emits_state_updates_from_server_messages() -> Result<(), String
 }
 
 #[test]
-fn protocol_core_rejects_state_updates_before_welcome() -> serde_json::Result<()> {
-    let messages = vec![
+fn protocol_core_accepts_only_welcome_while_connecting() -> Result<(), String> {
+    let envelopes = [
         ServerMessage::Tracks(vec![]),
         ServerMessage::Sources(vec![]),
         ServerMessage::PeerInfo(PeerInfoPayload {
@@ -339,18 +339,20 @@ fn protocol_core_rejects_state_updates_before_welcome() -> serde_json::Result<()
             state: RecordingState::default(),
             stop_code: None,
         }),
-    ];
-    for message in messages {
-        let mut core = ProtocolCore::new();
-        let _ = core.connect("wss://sfu.example.com", "token", None);
-        let envelope = ServerEnvelope::Message(message).into_envelope()?;
-        let batch = serde_json::to_string(&[&envelope])?;
-        let commands = core.on_ws_message(&batch);
-        assert_eq!(
-            commands.as_slice(),
-            &[Command::CloseWebSocket { code: 1002 }]
-        );
-        assert_eq!(core.state(), ConnectionState::Connecting);
+    ]
+    .map(ServerEnvelope::Message)
+    .into_iter()
+    .chain([
+        server_offer("offer-1"),
+        ServerEnvelope::Response {
+            response_to: RequestId::new("0"),
+            response: ServerResponse::StopRecording(RecordingActionResult { ok: true }),
+        },
+    ]);
+    let mut core = ProtocolCore::new();
+    let _ = core.connect("wss://sfu.example.com", "token", None);
+    for envelope in envelopes {
+        assert_rejected_unchanged(&core, &encode_server_batch(envelope)?);
     }
     Ok(())
 }
@@ -389,20 +391,64 @@ fn protocol_core_accepts_state_updates_after_welcome_in_same_batch() -> serde_js
 }
 
 #[test]
-fn protocol_core_rejects_updates_during_recovery_phase() -> serde_json::Result<()> {
+fn protocol_core_rolls_back_batches_that_violate_the_protocol() -> Result<(), String> {
+    let mut connecting = ProtocolCore::new();
+    let _ = connecting.connect("wss://sfu.example.com/socket", "signed-token", None);
+    let mut authenticated = connecting.clone();
+    let _ = authenticated.accept_welcome(sample_welcome_payload());
+    let request = authenticated.stop_recording();
+    assert!(matches!(
+        request.first(),
+        Some(Command::BeginPendingRequest { .. })
+    ));
+    assert_rejected_unchanged(
+        &connecting,
+        &encode_server_frame(vec![
+            ServerEnvelope::Message(ServerMessage::Welcome(sample_welcome_payload())),
+            server_offer("offer-1"),
+            server_offer("offer-2"),
+        ])?,
+    );
+    assert_rejected_unchanged(
+        &authenticated,
+        &encode_server_frame(vec![
+            ServerEnvelope::Message(ServerMessage::Tracks(vec![TrackBinding {
+                mid: String::from("0"),
+                user_id: 1.into(),
+                stream_type: StreamType::Audio,
+                active: true,
+            }])),
+            ServerEnvelope::Response {
+                response_to: RequestId::new("0"),
+                response: ServerResponse::StopRecording(RecordingActionResult { ok: true }),
+            },
+            server_offer("offer-1"),
+            server_offer("offer-2"),
+        ])?,
+    );
+    Ok(())
+}
+
+#[test]
+fn protocol_core_recovering_ignores_socket_events_and_rejects_envelopes() -> Result<(), String> {
     let mut core = ProtocolCore::new();
     let _ = core.connect("wss://sfu.example.com", "token", None);
     let _ = core.accept_welcome(sample_welcome_payload());
     let _ = core.on_transport_ready();
-    // simulate a socket drop to trigger Recovery phase
     let _ = core.on_ws_close(1006);
     assert_eq!(core.state(), ConnectionState::Recovering);
-    // verify it rejects updates
-    let tracks_message = ServerEnvelope::Message(ServerMessage::Tracks(vec![])).into_envelope()?;
-    let batch = serde_json::to_string(&[&tracks_message])?;
-    assert_eq!(
-        core.on_ws_message(&batch).as_slice(),
-        &[Command::CloseWebSocket { code: 1002 }]
-    );
+    for message in [
+        ServerMessage::Tracks(vec![]),
+        ServerMessage::Welcome(sample_welcome_payload()),
+    ] {
+        assert_rejected_unchanged(
+            &core,
+            &encode_server_batch(ServerEnvelope::Message(message))?,
+        );
+    }
+    let recovering = core.clone();
+    assert!(core.on_ws_open().is_empty());
+    assert!(core.on_ws_close(1006).is_empty());
+    assert_eq!(core, recovering);
     Ok(())
 }

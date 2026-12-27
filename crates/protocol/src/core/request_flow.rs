@@ -1,6 +1,6 @@
 use super::{
-    Command, Commands, FlushMode, NegotiationKind, NegotiationRejection, PendingRequest,
-    PendingRequestKind, ProtocolCore, REQUEST_TIMEOUT_MS, close_for_protocol_error,
+    Command, Commands, FlushMode, NegotiationKind, PendingRequest, PendingRequestKind,
+    ProtocolCore, ProtocolViolation, REQUEST_TIMEOUT_MS,
 };
 use crate::signaling::{
     ClientEnvelope, ClientRequest, ClientResponse, RecordingOptions, RequestId, ServerRequest,
@@ -58,15 +58,18 @@ pub(super) fn handle_server_request(
     core: &mut ProtocolCore,
     request_id: RequestId,
     request: ServerRequest,
-) -> Commands {
-    match request {
-        ServerRequest::Offer(payload) => {
-            handle_negotiation_request(core, request_id, NegotiationKind::Offer, payload)
-        }
-        ServerRequest::Renegotiate(payload) => {
-            handle_negotiation_request(core, request_id, NegotiationKind::Renegotiate, payload)
-        }
-    }
+) -> Result<Commands, ProtocolViolation> {
+    let (kind, payload) = match request {
+        ServerRequest::Offer(payload) => (NegotiationKind::Offer, payload),
+        ServerRequest::Renegotiate(payload) => (NegotiationKind::Renegotiate, payload),
+    };
+    core.phase.accept_negotiation(&request_id, kind)?;
+    Ok(vec![Command::ApplyNegotiation {
+        request_id,
+        kind,
+        sdp: payload.sdp,
+        upload_slots: payload.upload_slots,
+    }])
 }
 
 pub(super) fn handle_server_response(
@@ -86,27 +89,6 @@ pub(super) fn handle_server_response(
             payload.ok,
         ),
     }
-}
-
-fn handle_negotiation_request(
-    core: &mut ProtocolCore,
-    request_id: RequestId,
-    kind: NegotiationKind,
-    payload: SessionDescriptionPayload,
-) -> Commands {
-    match core.phase.accept_negotiation(&request_id, kind) {
-        Ok(()) => {}
-        Err(NegotiationRejection::Ignored) => return Vec::new(),
-        Err(NegotiationRejection::ProtocolError) => {
-            return close_for_protocol_error();
-        }
-    }
-    vec![Command::ApplyNegotiation {
-        request_id,
-        kind,
-        sdp: payload.sdp,
-        upload_slots: payload.upload_slots,
-    }]
 }
 
 fn begin_request(core: &mut ProtocolCore, request: ClientRequest) -> Commands {

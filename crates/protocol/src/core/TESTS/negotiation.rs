@@ -36,42 +36,22 @@ fn protocol_core_rejects_overlapping_negotiation_requests() -> Result<(), String
     let first_offer = server_offer_frame("offer-1", "v=0\r\ns=offer-1\r\n")?;
     let second_offer = server_offer_frame("offer-2", "v=0\r\ns=offer-2\r\n")?;
     let _ = core.on_ws_message(&first_offer);
-    let commands = core.on_ws_message(&second_offer);
-    assert_eq!(
-        commands.as_slice(),
-        &[Command::CloseWebSocket {
-            code: u16::from(WebSocketCloseCode::ProtocolError),
-        }]
-    );
+    assert_rejected_unchanged(&core, &second_offer);
     Ok(())
 }
 
 #[test]
 fn protocol_core_rejects_initial_offer_after_transport_ready() -> Result<(), String> {
-    let mut core = connected_core();
     let late_offer = server_offer_frame("offer-1", "v=0\r\ns=late-offer\r\n")?;
-    let commands = core.on_ws_message(&late_offer);
-    assert_eq!(
-        commands.as_slice(),
-        &[Command::CloseWebSocket {
-            code: u16::from(WebSocketCloseCode::ProtocolError),
-        }]
-    );
+    assert_rejected_unchanged(&connected_core(), &late_offer);
     Ok(())
 }
 
 #[test]
 fn protocol_core_rejects_renegotiation_before_transport_ready() -> Result<(), String> {
-    let mut core = authenticated_core();
     let renegotiation_frame =
         server_renegotiation_frame("renegotiate-1", "v=0\r\ns=renegotiate\r\n")?;
-    let commands = core.on_ws_message(&renegotiation_frame);
-    assert_eq!(
-        commands.as_slice(),
-        &[Command::CloseWebSocket {
-            code: u16::from(WebSocketCloseCode::ProtocolError),
-        }]
-    );
+    assert_rejected_unchanged(&authenticated_core(), &renegotiation_frame);
     Ok(())
 }
 
