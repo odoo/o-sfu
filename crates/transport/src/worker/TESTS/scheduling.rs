@@ -355,17 +355,11 @@ async fn shutdown_during_checkpoint_yield_preserves_queued_inputs() -> Result<()
 
 #[tokio::test(flavor = "current_thread")]
 async fn observation_command_preserves_unknown_source_cooldown() -> Result<(), &'static str> {
-    use crate::packet_loop::routing_miss::PacketLoopRoutingMissKey;
     let mut harness = SchedulingHarness::new();
     let source_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 50_000));
-    let candidate_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 50_001));
-    let packet = [0x80, 0x60, 0, 1];
-    let miss_key = PacketLoopRoutingMissKey::new(source_addr, candidate_addr, &packet);
     let now = Instant::now();
     for _ in 0..4 {
-        harness
-            .demux
-            .record_miss(miss_key, &packet, source_addr, now);
+        harness.demux.record_incomplete_probe(source_addr, now);
     }
     assert!(harness.demux.is_source_blocked(source_addr, now));
     harness.queue_control(1);
