@@ -116,8 +116,10 @@ pub use options::{
     VideoCodecPreference,
 };
 pub use policy_invalidation::{SourcePolicySignal, SourcePolicyUpdateSubscription};
+pub(crate) use route_control::{
+    ConsumerFollowUp, ConsumerRouteControlFailure, ProducerRouteControl,
+};
 pub use route_control::{ConsumerRouteControl, ConsumerRouteControlOutcome, MediaControlPlan};
-pub(crate) use route_control::{ConsumerRouteControlFailure, ProducerRouteControl};
 pub(crate) use tcp_acceptor::TcpAcceptor;
 pub use teardown::{TransportTeardown, TransportTeardownAction};
 use tracing::warn;

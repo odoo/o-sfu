@@ -43,7 +43,7 @@ use super::{
     apply_route_control_request, worker_add_send_media, worker_remove_media,
 };
 use crate::{
-    Bitrate, CodecPreferences, ConsumerActivity, ConsumerRouteControl, ConsumerRouteControlOutcome,
+    Bitrate, CodecPreferences, ConsumerActivity, ConsumerFollowUp, ConsumerRouteControlOutcome,
     MediaCodecFlags, ProducerActivity, ProducerRouteControl, RtpProfile, SourceActivityRevision,
     SourceActivityUpdate, SourceSyncPolicy, TransportAdapterError, TransportConsumerRoute,
     TransportMediaId, TransportSessionKey, TransportSourceKey, VideoBitrateLimits, bootstrap,
@@ -207,7 +207,10 @@ fn consumer_inactive_invalidates_repair_cache() -> Result<(), &'static str> {
     let results = apply_consumer_follow_ups(
         &mut route.state,
         &route.worker_metrics,
-        vec![ConsumerRouteControl::new(consumer_route).activity(ConsumerActivity::Inactive)],
+        &[(
+            consumer_route,
+            ConsumerFollowUp::Activity(ConsumerActivity::Inactive),
+        )],
     );
 
     assert_eq!(results, [ConsumerRouteControlOutcome::default()]);
@@ -884,16 +887,18 @@ fn consumer_follow_up_failures_are_isolated_and_classified() {
     );
     let _ = drain_ready_sessions(&mut route.state);
 
-    let controls = vec![
-        ConsumerRouteControl::new(failed)
-            .activity(ConsumerActivity::Inactive)
-            .request_keyframe(true),
-        ConsumerRouteControl::new(missing).request_keyframe(true),
-        ConsumerRouteControl::new(sibling)
-            .activity(ConsumerActivity::Active)
-            .request_keyframe(true),
+    let updates = [
+        (
+            failed,
+            ConsumerFollowUp::ActivityAndKeyframe(ConsumerActivity::Inactive),
+        ),
+        (missing, ConsumerFollowUp::Keyframe),
+        (
+            sibling,
+            ConsumerFollowUp::ActivityAndKeyframe(ConsumerActivity::Active),
+        ),
     ];
-    let results = apply_consumer_follow_ups(&mut route.state, &route.worker_metrics, controls);
+    let results = apply_consumer_follow_ups(&mut route.state, &route.worker_metrics, &updates);
     let [activity_failed, keyframe_failed, sibling] = results.as_slice() else {
         panic!("consumer follow-up should preserve every result");
     };

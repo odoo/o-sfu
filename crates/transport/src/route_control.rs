@@ -35,16 +35,7 @@ impl<P, C> MediaControlPlan<P, C> {
             .push((ProducerRouteControl { source, update }, finish));
     }
 
-    /// Queues one consumer route operation.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `control` requests no packet gate, activity or keyframe change.
     pub fn push_consumer(&mut self, control: ConsumerRouteControl, finish: C) {
-        assert!(
-            control.packet_gate.is_some() || control.activity.is_some() || control.request_keyframe,
-            "consumer media control must contain an operation"
-        );
         self.consumers.push((control, finish));
     }
 
@@ -78,56 +69,100 @@ pub(crate) struct ProducerRouteControl {
 
 /// Packet gate, activity and keyframe steps for a consumer route.
 /// [`MediaTransport::apply_media_control`] applies these steps in that order.
-/// Packet gate rejection skips later steps.
+/// Failure skips subsequent steps.
 #[derive(Debug)]
 pub struct ConsumerRouteControl {
     /// Target route. Routes spanning two room instances are rejected before
     /// any step.
-    pub(crate) route: TransportConsumerRoute,
-    /// Source packets this route may forward.
-    packet_gate: Option<SourcePacketGate>,
+    route: TransportConsumerRoute,
+    steps: ConsumerSteps,
+}
+
+/// Workers receive gates in separate batches.
+#[derive(Debug)]
+enum ConsumerSteps {
+    Gate(SourcePacketGate, Option<ConsumerFollowUp>),
+    FollowUp(ConsumerFollowUp),
+}
+
+/// Activity and keyframe updates applied after packet gates.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ConsumerFollowUp {
     /// Pauses or resumes delivery without removing this route.
-    pub(crate) activity: Option<ConsumerActivity>,
+    Activity(ConsumerActivity),
     /// Requests keyframe from source publisher for this route.
-    pub(crate) request_keyframe: bool,
+    Keyframe,
+    ActivityAndKeyframe(ConsumerActivity),
 }
 
 impl ConsumerRouteControl {
-    /// Creates a control without steps. [`MediaControlPlan::push_consumer`]
-    /// panics unless a builder method adds steps.
+    /// Returns `None` without requested steps.
     #[must_use]
-    pub const fn new(route: TransportConsumerRoute) -> Self {
+    pub fn try_new(
+        route: TransportConsumerRoute,
+        packet_gate: Option<SourcePacketGate>,
+        activity: Option<ConsumerActivity>,
+        request_keyframe: bool,
+    ) -> Option<Self> {
+        let follow_up = match (activity, request_keyframe) {
+            (Some(activity), true) => Some(ConsumerFollowUp::ActivityAndKeyframe(activity)),
+            (Some(activity), false) => Some(ConsumerFollowUp::Activity(activity)),
+            (None, true) => Some(ConsumerFollowUp::Keyframe),
+            (None, false) => None,
+        };
+        let steps = match (packet_gate, follow_up) {
+            (Some(gate), follow_up) => ConsumerSteps::Gate(gate, follow_up),
+            (None, Some(follow_up)) => ConsumerSteps::FollowUp(follow_up),
+            (None, None) => return None,
+        };
+        Some(Self { route, steps })
+    }
+
+    #[must_use]
+    pub const fn activity(
+        route: TransportConsumerRoute,
+        activity: ConsumerActivity,
+        request_keyframe: bool,
+    ) -> Self {
+        let follow_up = if request_keyframe {
+            ConsumerFollowUp::ActivityAndKeyframe(activity)
+        } else {
+            ConsumerFollowUp::Activity(activity)
+        };
         Self {
             route,
-            packet_gate: None,
-            activity: None,
-            request_keyframe: false,
+            steps: ConsumerSteps::FollowUp(follow_up),
         }
     }
 
     #[must_use]
-    pub fn packet_gate(mut self, packet_gate: SourcePacketGate) -> Self {
-        self.packet_gate = Some(packet_gate);
-        self
+    pub const fn keyframe(route: TransportConsumerRoute) -> Self {
+        Self {
+            route,
+            steps: ConsumerSteps::FollowUp(ConsumerFollowUp::Keyframe),
+        }
     }
+}
 
-    #[must_use]
-    pub const fn activity(mut self, activity: ConsumerActivity) -> Self {
-        self.activity = Some(activity);
-        self
+impl ConsumerSteps {
+    /// Assigns transport errors to the first requested step.
+    const fn failure(&self, error: TransportAdapterError) -> ConsumerRouteControlOutcome {
+        match self {
+            Self::Gate(..) => {
+                ConsumerRouteControlOutcome(Some(ConsumerRouteControlFailure::PacketGate(error)))
+            }
+            Self::FollowUp(follow_up) => follow_up.failure(error),
+        }
     }
+}
 
-    #[must_use]
-    pub const fn request_keyframe(mut self, request: bool) -> Self {
-        self.request_keyframe = request;
-        self
-    }
-
-    fn failure(&self, error: TransportAdapterError) -> ConsumerRouteControlOutcome {
-        let failure = match (self.packet_gate.is_some(), self.activity.is_some()) {
-            (true, _) => ConsumerRouteControlFailure::PacketGate(error),
-            (false, true) => ConsumerRouteControlFailure::Activity(error),
-            (false, false) => ConsumerRouteControlFailure::Keyframe(error),
+impl ConsumerFollowUp {
+    const fn failure(self, error: TransportAdapterError) -> ConsumerRouteControlOutcome {
+        let failure = match self {
+            Self::Activity(_) | Self::ActivityAndKeyframe(_) => {
+                ConsumerRouteControlFailure::Activity(error)
+            }
+            Self::Keyframe => ConsumerRouteControlFailure::Keyframe(error),
         };
         ConsumerRouteControlOutcome(Some(failure))
     }
@@ -194,6 +229,7 @@ pub(super) fn reconcile<T>(
 /// Items by worker, each with its position in the plan's result list.
 type WorkerBatches<T> = BTreeMap<usize, Vec<(usize, T)>>;
 type GateUpdate = (TransportConsumerRoute, PacketLayerGate);
+type FollowUpUpdate = (TransportConsumerRoute, ConsumerFollowUp);
 
 fn push<K: Ord, T>(batches: &mut BTreeMap<K, Vec<T>>, key: K, item: T) {
     batches.entry(key).or_default().push(item);
@@ -216,7 +252,7 @@ struct MediaControlExecution<P, C> {
     producers: WorkerBatches<ProducerRouteControl>,
     producer_results: Vec<(P, TransportResult<()>)>,
     gates: BTreeMap<(usize, TransportSourceKey), Vec<(usize, GateUpdate)>>,
-    consumers: WorkerBatches<ConsumerRouteControl>,
+    follow_ups: WorkerBatches<FollowUpUpdate>,
     consumer_results: Vec<(C, ConsumerRouteControlOutcome)>,
 }
 
@@ -236,7 +272,7 @@ impl<P, C> MediaControlExecution<P, C> {
             producers: BTreeMap::new(),
             producer_results: Vec::with_capacity(producers.len()),
             gates: BTreeMap::new(),
-            consumers: BTreeMap::new(),
+            follow_ups: BTreeMap::new(),
             consumer_results: Vec::with_capacity(consumers.len()),
         };
         for update in receiver_bwe_targets {
@@ -248,36 +284,41 @@ impl<P, C> MediaControlExecution<P, C> {
             execution.producer_results.push((finish, Err(UNAVAILABLE)));
             push(&mut execution.producers, worker, (index, control));
         }
-        for (index, (mut control, finish)) in consumers.into_iter().enumerate() {
+        for (index, (control, finish)) in consumers.into_iter().enumerate() {
+            let ConsumerRouteControl { route, steps } = control;
             // Worker placement is not room authority. Reject cross-room controls
             // before translating them into worker-local mutations.
-            if !control.route.is_single_room() {
+            if !route.is_single_room() {
                 execution
                     .consumer_results
-                    .push((finish, control.failure(TransportAdapterError::InvalidInput)));
+                    .push((finish, steps.failure(TransportAdapterError::InvalidInput)));
                 continue;
             }
             execution
                 .consumer_results
                 .push((finish, ConsumerRouteControlOutcome::default()));
-            let worker = control
-                .route
-                .consumer_session_key()
-                .media_worker_id()
-                .as_usize();
-            if let Some(gate) = control.packet_gate.take() {
-                let gate = match gate {
-                    SourcePacketGate::Open => PacketLayerGate::Open,
-                    SourcePacketGate::Rid(rid) => PacketLayerGate::Rid(rid.as_str().into()),
-                };
+            let worker = route.consumer_session_key().media_worker_id().as_usize();
+            let follow_up = match steps {
+                ConsumerSteps::Gate(gate, follow_up) => {
+                    let gate = match gate {
+                        SourcePacketGate::Open => PacketLayerGate::Open,
+                        SourcePacketGate::Rid(rid) => PacketLayerGate::Rid(rid.as_str().into()),
+                    };
+                    push(
+                        &mut execution.gates,
+                        (worker, route.source().clone()),
+                        (index, (route.clone(), gate)),
+                    );
+                    follow_up
+                }
+                ConsumerSteps::FollowUp(follow_up) => Some(follow_up),
+            };
+            if let Some(follow_up) = follow_up {
                 push(
-                    &mut execution.gates,
-                    (worker, control.route.source().clone()),
-                    (index, (control.route.clone(), gate)),
+                    &mut execution.follow_ups,
+                    worker,
+                    (index, (route, follow_up)),
                 );
-            }
-            if control.activity.is_some() || control.request_keyframe {
-                push(&mut execution.consumers, worker, (index, control));
             }
         }
         execution
@@ -340,41 +381,34 @@ impl<P, C> MediaControlExecution<P, C> {
         }
     }
 
-    async fn apply_consumers(&mut self, transport: &MediaTransport) {
+    async fn apply_follow_ups(&mut self, transport: &MediaTransport) {
         let results = &self.consumer_results;
         // Room policy cannot commit a selection whose gate was rejected. Skip its
         // dependent activity and keyframe phases.
-        for controls in self.consumers.values_mut() {
-            controls.retain(
+        for updates in self.follow_ups.values_mut() {
+            updates.retain(
                 |(index, _)| matches!(results.get(*index), Some((_, result)) if result.error().is_none()),
             );
         }
-        for (worker, controls) in take(&mut self.consumers) {
-            for controls in into_batches(controls) {
-                let indexes: Vec<_> = controls
+        for (worker, updates) in take(&mut self.follow_ups) {
+            for updates in into_batches(updates) {
+                let details: Vec<_> = updates
                     .iter()
-                    .map(|(index, control)| (*index, control.activity.is_some()))
+                    .map(|(index, (_, follow_up))| (*index, *follow_up))
                     .collect();
-                let controls = controls.into_iter().map(|(_, control)| control).collect();
+                let updates = updates.into_iter().map(|(_, update)| update).collect();
                 let results = transport
-                    .request_batch(worker, indexes.len(), |response| {
-                        RtcWorkerCommand::ApplyConsumerFollowUps { controls, response }
+                    .request_batch(worker, details.len(), |response| {
+                        RtcWorkerCommand::ApplyConsumerFollowUps { updates, response }
                     })
                     .await
                     .unwrap_or_else(|error| {
-                        indexes
+                        details
                             .iter()
-                            .map(|(_, has_activity)| {
-                                let failure = if *has_activity {
-                                    ConsumerRouteControlFailure::Activity(error)
-                                } else {
-                                    ConsumerRouteControlFailure::Keyframe(error)
-                                };
-                                ConsumerRouteControlOutcome(Some(failure))
-                            })
+                            .map(|(_, follow_up)| follow_up.failure(error))
                             .collect()
                     });
-                for ((index, _), result) in indexes.into_iter().zip(results) {
+                for ((index, _), result) in details.into_iter().zip(results) {
                     self.consumer_results[index].1 = result;
                 }
             }
@@ -417,7 +451,7 @@ impl MediaTransport {
         // Room policy may commit only a selection whose gate and activity reached
         // worker state. Apply gates before their dependent activity and keyframe work.
         execution.apply_gates(self).await;
-        execution.apply_consumers(self).await;
+        execution.apply_follow_ups(self).await;
         MediaControlOutcome {
             producers: execution.producer_results,
             consumers: execution.consumer_results,

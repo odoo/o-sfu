@@ -4,7 +4,7 @@ use o_sfu_telemetry::metrics::RtcRouteControlOutcome;
 use str0m::media::{Mid, Rid};
 
 use super::{
-    ConsumerActivity, ConsumerRouteControl, ConsumerRouteControlOutcome, KeyframeRequestKind,
+    ConsumerActivity, ConsumerFollowUp, ConsumerRouteControlOutcome, KeyframeRequestKind,
     ProducerActivity, SourceActivityRevision, SourceActivityUpdate, SourceKeyframeRequest,
     TransportConsumerRoute, TransportSourceKey, apply_consumer_follow_ups, apply_source_activity,
     arm_route_repair, assert_consumer_packet_gate, drain_ready_sessions,
@@ -120,7 +120,10 @@ fn inactive_selection_does_not_request_fallback_refresh() -> Result<(), &'static
     let _ = apply_consumer_follow_ups(
         &mut route.state,
         &route.worker_metrics,
-        vec![ConsumerRouteControl::new(consumer).activity(ConsumerActivity::Inactive)],
+        &[(
+            consumer,
+            ConsumerFollowUp::Activity(ConsumerActivity::Inactive),
+        )],
     );
     assert!(!route.observe_rid_ready(route.fallback_rid, false, now));
     assert!(drain_ready_sessions(&mut route.state).is_empty());
@@ -170,7 +173,7 @@ fn selected_keyframe_suppresses_sibling_fallback_for_that_packet() -> Result<(),
         let results = apply_consumer_follow_ups(
             &mut route.state,
             &route.worker_metrics,
-            vec![ConsumerRouteControl::new(selected_route).activity(activity)],
+            &[(selected_route, ConsumerFollowUp::Activity(activity))],
         );
         assert_eq!(results, [ConsumerRouteControlOutcome::default()]);
         assert!(route.observe_rid_ready(route.selected_rid, true, now));

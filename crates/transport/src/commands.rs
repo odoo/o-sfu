@@ -31,7 +31,7 @@ use super::{
     },
 };
 use crate::{
-    ActiveSpeakerSource, AppliedSessionAnswer, ConsumerRouteControl, ConsumerRouteControlOutcome,
+    ActiveSpeakerSource, AppliedSessionAnswer, ConsumerFollowUp, ConsumerRouteControlOutcome,
     ProducerRouteControl, ReceiverBweTargetUpdate, SessionOffer, SessionUploadSlot,
     SourceActivityUpdate, SourceSyncPolicy, TransportAdapterError, TransportConsumerRoute,
     TransportMediaId, TransportResult, TransportSessionKey, TransportSourceDiagnosticsSnapshot,
@@ -419,11 +419,11 @@ pub enum RtcWorkerCommand {
         batch: WorkerMediaControlBatch,
         response: RtcWorkerResponse<Vec<TransportResult<()>>>,
     },
-    /// apply activity then keyframe steps to consumer routes
+    /// apply consumer activity before keyframe requests
     ///
-    /// the reply holds one outcome per control, in input order
+    /// response order matches `updates`
     ApplyConsumerFollowUps {
-        controls: Vec<ConsumerRouteControl>,
+        updates: Vec<(TransportConsumerRoute, ConsumerFollowUp)>,
         response: RtcWorkerResponse<Vec<ConsumerRouteControlOutcome>>,
     },
     RouteControl(RouteControlRequest),

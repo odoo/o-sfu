@@ -195,12 +195,12 @@ impl SourcePolicyTransaction {
                 .map(|receiver| receiver.allocation.budget)
                 .unwrap_or_default();
             let connection = view.route.consumer_session_key().connection_id();
-            match ConsumerPacketSelectionUpdate::new(view, planned, budget) {
-                Some(update) if update.requires_media_transport_effect() => {
+            match ConsumerPacketSelectionUpdate::try_new(view, planned, budget) {
+                Some((update, Some(control))) => {
                     self.expect_route_update(connection);
-                    self.route_effects.source_policy_update(update);
+                    self.route_effects.source_policy_update(control, update);
                 }
-                Some(update) => self.state_updates.push(update),
+                Some((update, None)) => self.state_updates.push(update),
                 // An encoding without a negotiated RID fails like a rejected control.
                 None => self.expect_route_update(connection),
             }

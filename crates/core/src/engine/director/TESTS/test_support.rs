@@ -22,7 +22,7 @@ impl SourcePolicyTransaction {
 }
 
 impl ConsumerPacketSelectionUpdate {
-    /// Activity control that pauses an open consumer for `reason`.
+    /// Room state update pausing the open route with `reason`.
     pub(in crate::engine) fn pause(
         key: SubscriptionKey,
         source_id: PublishedSourceId,
@@ -42,9 +42,7 @@ impl ConsumerPacketSelectionUpdate {
             selected_estimated_bitrate: None,
             upgrade: UpgradeChange::Unchanged,
             interrupts_upgrade: false,
-            packet_gate: None,
-            route_activity_changed: true,
-            request_keyframe: false,
+            selector_changed: false,
         }
     }
 }

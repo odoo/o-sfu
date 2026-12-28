@@ -97,7 +97,7 @@ async fn set_consumer_active(
     );
     let mut plan: MediaControlPlan<(), ()> = MediaControlPlan::default();
     plan.push_consumer(
-        ConsumerRouteControl::new(route).activity(ConsumerActivity::from_active(active)),
+        ConsumerRouteControl::activity(route, ConsumerActivity::from_active(active), false),
         (),
     );
     let outcome = adapter.apply_media_control(plan).await;
@@ -249,7 +249,7 @@ async fn assert_media_control_batch_bound(
             index,
         );
         bounded.push_consumer(
-            ConsumerRouteControl::new(route.clone()).activity(ConsumerActivity::Active),
+            ConsumerRouteControl::activity(route.clone(), ConsumerActivity::Active, false),
             index,
         );
     }
@@ -389,24 +389,28 @@ async fn media_transport_plan_updates_source_route() {
         SourceActivityUpdate::new(ProducerActivity::Inactive, first_revision),
         4,
     );
+    assert!(ConsumerRouteControl::try_new(route.clone(), None, None, false).is_none());
     let follow_up = |route, rid: Option<&str>, active| {
         let packet_gate = rid.map_or(SourcePacketGate::Open, |rid| {
             SourcePacketGate::Rid(rid.into())
         });
-        ConsumerRouteControl::new(route)
-            .packet_gate(packet_gate)
-            .activity(ConsumerActivity::from_active(active))
-            .request_keyframe(true)
+        let activity = ConsumerActivity::from_active(active);
+        ConsumerRouteControl::try_new(route, Some(packet_gate), Some(activity), true)
+            .expect("control should hold every step")
     };
     plan.push_consumer(
-        ConsumerRouteControl::new(cross_room_route).packet_gate(SourcePacketGate::Rid("hi".into())),
+        ConsumerRouteControl::try_new(
+            cross_room_route,
+            Some(SourcePacketGate::Rid("hi".into())),
+            None,
+            false,
+        )
+        .expect("control should hold a packet gate"),
         0,
     );
     plan.push_consumer(follow_up(missing_route.clone(), Some("hi"), false), 1);
     plan.push_consumer(
-        ConsumerRouteControl::new(missing_route)
-            .activity(ConsumerActivity::Inactive)
-            .request_keyframe(true),
+        ConsumerRouteControl::activity(missing_route, ConsumerActivity::Inactive, true),
         2,
     );
     plan.push_consumer(follow_up(misaddressed_route, Some("hi"), false), 3);
@@ -1084,10 +1088,12 @@ async fn closed_relay_target_worker_is_removed_from_healthy_source() {
     );
     // Two gates detect worker failures reported for only the first update.
     for _ in 0..2 {
-        let gate = ConsumerRouteControl::new(route.clone()).packet_gate(SourcePacketGate::Open);
-        plan.push_consumer(gate, ());
+        let gate = Some(SourcePacketGate::Open);
+        let control = ConsumerRouteControl::try_new(route.clone(), gate, None, false)
+            .expect("control should hold a packet gate");
+        plan.push_consumer(control, ());
     }
-    let activity = ConsumerRouteControl::new(route).activity(ConsumerActivity::Active);
+    let activity = ConsumerRouteControl::activity(route, ConsumerActivity::Active, false);
     plan.push_consumer(activity, ());
     let outcome = adapter.apply_media_control(plan).await;
     assert!(matches!(outcome.producers.as_slice(), [((), Ok(()))]));

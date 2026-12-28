@@ -190,12 +190,12 @@ pub fn handle_worker_command(
                 batch,
             )),
         ),
-        RtcWorkerCommand::ApplyConsumerFollowUps { controls, response } => respond(
+        RtcWorkerCommand::ApplyConsumerFollowUps { updates, response } => respond(
             response,
             Ok(media::apply_consumer_follow_ups(
                 state,
                 context.worker_metrics,
-                controls,
+                &updates,
             )),
         ),
         RtcWorkerCommand::RouteControl(request) => {

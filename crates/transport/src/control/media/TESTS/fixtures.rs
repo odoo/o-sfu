@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::super::{apply_consumer_follow_ups, apply_media_control_batch};
 use crate::{
-    Bitrate, ConsumerRouteControl, ConsumerRouteControlOutcome, ProducerActivity,
+    Bitrate, ConsumerFollowUp, ConsumerRouteControlOutcome, ProducerActivity,
     SourceActivityRevision, SourceActivityUpdate, TransportConsumerRoute, TransportMediaId,
     TransportSessionKey, TransportSourceKey,
     commands::{RtcWorkerCommand, WorkerMediaControlBatch},
@@ -106,7 +106,7 @@ impl LocalVideoRoute {
         let _ = apply_consumer_follow_ups(
             &mut self.state,
             &self.worker_metrics,
-            vec![ConsumerRouteControl::new(route).request_keyframe(true)],
+            &[(route, ConsumerFollowUp::Keyframe)],
         );
     }
 
@@ -239,7 +239,7 @@ impl RemoteVideoRoute {
         apply_consumer_follow_ups(
             &mut self.state,
             &self.worker_metrics,
-            vec![ConsumerRouteControl::new(route).request_keyframe(true)],
+            &[(route, ConsumerFollowUp::Keyframe)],
         )
     }
 }

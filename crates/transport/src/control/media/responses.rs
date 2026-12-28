@@ -5,8 +5,8 @@ use std::time::Instant;
 use o_sfu_telemetry::metrics::WorkerMetrics;
 
 use crate::{
-    Bitrate, ConsumerRouteControl, ConsumerRouteControlFailure, ConsumerRouteControlOutcome,
-    TransportResult, TransportSourceKey,
+    Bitrate, ConsumerFollowUp, ConsumerRouteControlFailure, ConsumerRouteControlOutcome,
+    TransportConsumerRoute, TransportResult, TransportSourceKey,
     commands::{RouteControlRequest, WorkerMediaControlBatch},
     control::bwe,
     recovery::{
@@ -96,12 +96,13 @@ pub fn apply_media_control_batch(
 pub fn apply_consumer_follow_ups(
     state: &mut PacketLoopState,
     metrics: &WorkerMetrics,
-    controls: Vec<ConsumerRouteControl>,
+    updates: &[(TransportConsumerRoute, ConsumerFollowUp)],
 ) -> Vec<ConsumerRouteControlOutcome> {
-    controls
-        .into_iter()
-        .map(|control| {
-            ConsumerRouteControlOutcome(apply_consumer_follow_up(state, metrics, &control).err())
+    updates
+        .iter()
+        .map(|(route, follow_up)| {
+            let result = apply_consumer_follow_up(state, metrics, route, *follow_up);
+            ConsumerRouteControlOutcome(result.err())
         })
         .collect()
 }
@@ -109,18 +110,22 @@ pub fn apply_consumer_follow_ups(
 fn apply_consumer_follow_up(
     state: &mut PacketLoopState,
     metrics: &WorkerMetrics,
-    control: &ConsumerRouteControl,
+    route: &TransportConsumerRoute,
+    follow_up: ConsumerFollowUp,
 ) -> Result<(), ConsumerRouteControlFailure> {
-    if let Some(activity) = control.activity {
-        state
-            .set_consumer_active(&control.route, activity.is_active())
-            .map_err(ConsumerRouteControlFailure::Activity)?;
+    use ConsumerFollowUp::{Activity, ActivityAndKeyframe, Keyframe};
+
+    match follow_up {
+        Activity(activity) => state
+            .set_consumer_active(route, activity.is_active())
+            .map_err(ConsumerRouteControlFailure::Activity),
+        Keyframe => worker_request_consumer_kf(state, metrics, route)
+            .map_err(ConsumerRouteControlFailure::Keyframe),
+        ActivityAndKeyframe(activity) => {
+            apply_consumer_follow_up(state, metrics, route, Activity(activity))?;
+            apply_consumer_follow_up(state, metrics, route, Keyframe)
+        }
     }
-    if control.request_keyframe {
-        worker_request_consumer_kf(state, metrics, &control.route)
-            .map_err(ConsumerRouteControlFailure::Keyframe)?;
-    }
-    Ok(())
 }
 
 /// Relay control from consumer workers can lag producer removal. Commands for
