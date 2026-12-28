@@ -152,17 +152,12 @@ const RTP_PADDING_MASK: u8 = 0b0010_0000;
 const RTP_EXTENSION_MASK: u8 = 0b0001_0000;
 const RTP_CSRC_COUNT_MASK: u8 = 0b0000_1111;
 const RTP_MARKER_MASK: u8 = 0b1000_0000;
-const RTP_SEQUENCE_NUMBER_OFFSET: usize = 2;
-const RTP_TIMESTAMP_OFFSET: usize = 4;
-const RTP_SSRC_OFFSET: usize = 8;
 const RTP_CSRC_BYTES: usize = 4;
 
 // RTCP header fields from RFC 3550 section 6.4.1:
 // <https://www.rfc-editor.org/rfc/rfc3550.html#section-6.4.1>
 /// RTCP common-header length in bytes.
 const RTCP_COMMON_HEADER_BYTES: usize = 4;
-/// RTCP length field follows the flags/count and packet-type octets.
-const RTCP_LENGTH_OFFSET: usize = 2;
 /// SSRC field length in an RTCP packet.
 const RTCP_SSRC_BYTES: usize = 4;
 
@@ -306,6 +301,33 @@ pub struct RtpFixedHeader {
 }
 
 impl RtpFixedHeader {
+    const fn decode(bytes: &[u8; RTP_FIXED_HEADER_BYTES]) -> Self {
+        let &[
+            first,
+            second,
+            seq_0,
+            seq_1,
+            ts_0,
+            ts_1,
+            ts_2,
+            ts_3,
+            ssrc_0,
+            ssrc_1,
+            ssrc_2,
+            ssrc_3,
+        ] = bytes;
+        Self {
+            payload_type: second & RTP_PAYLOAD_TYPE_MASK,
+            sequence_number: u16::from_be_bytes([seq_0, seq_1]),
+            timestamp: u32::from_be_bytes([ts_0, ts_1, ts_2, ts_3]),
+            ssrc: Ssrc::new(u32::from_be_bytes([ssrc_0, ssrc_1, ssrc_2, ssrc_3])),
+            marker: second & RTP_MARKER_MASK != 0,
+            has_padding: first & RTP_PADDING_MASK != 0,
+            has_extension: first & RTP_EXTENSION_MASK != 0,
+            csrc_count: first & RTP_CSRC_COUNT_MASK,
+        }
+    }
+
     #[must_use]
     pub const fn payload_type(self) -> u8 {
         self.payload_type
@@ -1607,34 +1629,22 @@ pub fn parse_muxed_rtp_fixed_header(packet: &[u8]) -> Option<RtpFixedHeader> {
 }
 
 fn parse_rtp_fixed_header(packet: &[u8]) -> Option<RtpFixedHeader> {
-    let first = *packet.first()?;
-    let second = *packet.get(1)?;
-    let header = RtpFixedHeader {
-        payload_type: second & RTP_PAYLOAD_TYPE_MASK,
-        sequence_number: read_u16(packet, RTP_SEQUENCE_NUMBER_OFFSET)?,
-        timestamp: read_u32(packet, RTP_TIMESTAMP_OFFSET)?,
-        ssrc: Ssrc::new(read_u32(packet, RTP_SSRC_OFFSET)?),
-        marker: second & RTP_MARKER_MASK != 0,
-        has_padding: first & RTP_PADDING_MASK != 0,
-        has_extension: first & RTP_EXTENSION_MASK != 0,
-        csrc_count: first & RTP_CSRC_COUNT_MASK,
-    };
-    packet.get(..header.extension_offset())?;
-    Some(header)
+    let header = RtpFixedHeader::decode(packet.first_chunk::<RTP_FIXED_HEADER_BYTES>()?);
+    (packet.len() >= header.extension_offset()).then_some(header)
 }
 
 pub(crate) fn classify_datagram(packet: &[u8]) -> Option<RtpRtcpMuxPacketKind> {
-    let first = *packet.first()?;
+    // RTP headers are longer than RTCP common headers.
+    let &[first, second, rtcp_length @ ..] = packet.first_chunk::<RTCP_COMMON_HEADER_BYTES>()?;
     if first & RTP_VERSION_MASK != RTP_VERSION_HEADER_BITS {
         return None;
     }
-    let second = *packet.get(1)?;
     // Inspect the full octet here. The looser ingress candidate helper also
     // reserves unmarked payload types 64..=95 and has a different contract.
     let rtcp_start = RTP_MARKER_MASK | RTP_RTCP_MUX_FORBIDDEN_PAYLOAD_TYPE_START;
     let rtcp_end = RTP_MARKER_MASK | RTP_RTCP_MUX_FORBIDDEN_PAYLOAD_TYPE_END;
     if (rtcp_start..=rtcp_end).contains(&second) {
-        let words = read_u16(packet, RTCP_LENGTH_OFFSET)?;
+        let words = u16::from_be_bytes(rtcp_length);
         let bytes = (usize::from(words) + 1) * mem::size_of::<u32>();
         // SRTCP encrypts after the sender SSRC and adds a trailer, so only
         // the initial RTCP packet can be sized without the security context.
@@ -1668,7 +1678,10 @@ pub fn generic_nack_sequence_numbers(pid: u16, blp: u16) -> impl Iterator<Item =
 /// Reference: <https://www.rfc-editor.org/rfc/rfc4588.html#section-4>
 #[must_use]
 pub fn rtx_original_sequence_number(payload: &[u8]) -> Option<u16> {
-    read_u16(payload, 0)
+    payload
+        .first_chunk::<RTX_ORIGINAL_SEQUENCE_NUMBER_BYTES>()
+        .copied()
+        .map(u16::from_be_bytes)
 }
 
 /// Builds an RTCP Receiver Report with no reception report blocks.
@@ -1691,22 +1704,6 @@ pub fn rtcp_receiver_report_without_report_blocks(
         ssrc_2,
         ssrc_3,
     ]
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    bytes
-        .get(offset..offset.checked_add(mem::size_of::<u16>())?)?
-        .try_into()
-        .ok()
-        .map(u16::from_be_bytes)
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    bytes
-        .get(offset..offset.checked_add(mem::size_of::<u32>())?)?
-        .try_into()
-        .ok()
-        .map(u32::from_be_bytes)
 }
 
 /// rtcp common-header `PT` value namespace
@@ -1906,12 +1903,11 @@ pub mod header_extension {
     }
 
     pub(super) fn block(packet: &[u8], offset: usize) -> Option<(u16, &[u8])> {
-        let profile = super::read_u16(packet, offset)?;
-        let word_count =
-            super::read_u16(packet, offset.checked_add(super::mem::size_of::<u16>())?)?;
-        let elements_offset = offset.checked_add(HEADER_BYTES)?;
-        let elements_bytes = usize::from(word_count).checked_mul(WORD_BYTES)?;
-        let elements = packet.get(elements_offset..elements_offset.checked_add(elements_bytes)?)?;
+        let (&[profile_high, profile_low, words_high, words_low], rest) =
+            packet.get(offset..)?.split_first_chunk::<HEADER_BYTES>()?;
+        let profile = u16::from_be_bytes([profile_high, profile_low]);
+        let word_count = u16::from_be_bytes([words_high, words_low]);
+        let elements = rest.get(..usize::from(word_count).checked_mul(WORD_BYTES)?)?;
         Some((profile, elements))
     }
 }
