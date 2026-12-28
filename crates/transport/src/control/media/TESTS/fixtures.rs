@@ -9,11 +9,12 @@ use o_sfu_telemetry::metrics::{RuntimeMetrics, WorkerMetrics};
 use str0m::media::{Mid, Rid};
 use tokio::sync::mpsc;
 
-use super::super::apply_media_control_batch;
+use super::super::{apply_consumer_follow_ups, apply_media_control_batch};
 use crate::{
-    Bitrate, ConsumerRouteControl, ProducerActivity, SourceActivityRevision, SourceActivityUpdate,
-    TransportConsumerRoute, TransportMediaId, TransportSessionKey, TransportSourceKey,
-    commands::{RtcWorkerCommand, WorkerMediaControlBatch, WorkerMediaControlBatchOutcome},
+    Bitrate, ConsumerRouteControl, ConsumerRouteControlOutcome, ProducerActivity,
+    SourceActivityRevision, SourceActivityUpdate, TransportConsumerRoute, TransportMediaId,
+    TransportSessionKey, TransportSourceKey,
+    commands::{RtcWorkerCommand, WorkerMediaControlBatch},
     recovery::test_support::observe_src_rid_ready,
     state::{PacketLoopState, relay_registry::RelayTargetId, route_control::PacketLayerGate},
     test_support::{
@@ -102,14 +103,10 @@ impl LocalVideoRoute {
 
     pub fn request_kf(&mut self) {
         let route = self.consumer_route();
-        let _ = apply_media_control_batch(
+        let _ = apply_consumer_follow_ups(
             &mut self.state,
             &self.worker_metrics,
-            Bitrate::from_mbps(10),
-            Instant::now(),
-            WorkerMediaControlBatch::ConsumerFollowUp(vec![
-                ConsumerRouteControl::new(route).request_keyframe(true),
-            ]),
+            vec![ConsumerRouteControl::new(route).request_keyframe(true)],
         );
     }
 
@@ -233,20 +230,16 @@ impl RemoteVideoRoute {
         }
     }
 
-    pub fn request_kf(&mut self) -> WorkerMediaControlBatchOutcome {
+    pub fn request_kf(&mut self) -> Vec<ConsumerRouteControlOutcome> {
         let route = TransportConsumerRoute::new(
             self.consumer_session.clone(),
             self.consumer_media,
             TransportSourceKey::new(self.source_session.clone(), self.src_media),
         );
-        apply_media_control_batch(
+        apply_consumer_follow_ups(
             &mut self.state,
             &self.worker_metrics,
-            Bitrate::from_mbps(10),
-            Instant::now(),
-            WorkerMediaControlBatch::ConsumerFollowUp(vec![
-                ConsumerRouteControl::new(route).request_keyframe(true),
-            ]),
+            vec![ConsumerRouteControl::new(route).request_keyframe(true)],
         )
     }
 }

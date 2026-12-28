@@ -5,8 +5,9 @@ use std::time::Instant;
 use o_sfu_telemetry::metrics::WorkerMetrics;
 
 use crate::{
-    Bitrate, ConsumerRouteControlFailure, ConsumerRouteControlOutcome, TransportSourceKey,
-    commands::{RouteControlRequest, WorkerMediaControlBatch, WorkerMediaControlBatchOutcome},
+    Bitrate, ConsumerRouteControl, ConsumerRouteControlFailure, ConsumerRouteControlOutcome,
+    TransportResult, TransportSourceKey,
+    commands::{RouteControlRequest, WorkerMediaControlBatch},
     control::bwe,
     recovery::{
         worker_request_consumer_kf, worker_request_remote_kf, worker_request_resumed_video_kf,
@@ -70,60 +71,56 @@ pub fn apply_media_control_batch(
     max_bitrate_out: Bitrate,
     now: Instant,
     batch: WorkerMediaControlBatch,
-) -> WorkerMediaControlBatchOutcome {
-    use WorkerMediaControlBatch::{ConsumerFollowUp, ConsumerGates, ProducerActivity, ReceiverBwe};
-    use WorkerMediaControlBatchOutcome::{Applied, Consumers};
-
+) -> Vec<TransportResult<()>> {
     match batch {
-        ReceiverBwe(updates) => Applied(
-            updates
-                .iter()
-                .map(|update| {
-                    bwe::apply_receiver_bwe_target(&mut state.users, max_bitrate_out, update)
-                })
-                .collect(),
-        ),
-        ProducerActivity(updates) => Applied(
-            updates
-                .into_iter()
-                .map(|control| {
-                    let accepted =
-                        state.apply_producer_activity(&control.source, control.update)?;
-                    if accepted && control.update.activity().is_active() {
-                        worker_request_resumed_video_kf(state, metrics, &control.source, now);
-                    }
-                    Ok(())
-                })
-                .collect(),
-        ),
-        ConsumerGates { source, updates } => {
-            Applied(state.set_consumer_packet_gates(&source, updates.into_iter()))
+        WorkerMediaControlBatch::ReceiverBwe(updates) => updates
+            .iter()
+            .map(|update| bwe::apply_receiver_bwe_target(&mut state.users, max_bitrate_out, update))
+            .collect(),
+        WorkerMediaControlBatch::ProducerActivity(updates) => updates
+            .into_iter()
+            .map(|control| {
+                let accepted = state.apply_producer_activity(&control.source, control.update)?;
+                if accepted && control.update.activity().is_active() {
+                    worker_request_resumed_video_kf(state, metrics, &control.source, now);
+                }
+                Ok(())
+            })
+            .collect(),
+        WorkerMediaControlBatch::ConsumerGates { source, updates } => {
+            state.set_consumer_packet_gates(&source, updates.into_iter())
         }
-        ConsumerFollowUp(updates) => Consumers(
-            updates
-                .iter()
-                .map(|control| {
-                    if let Some(activity) = control.activity
-                        && let Err(error) =
-                            state.set_consumer_active(&control.route, activity.is_active())
-                    {
-                        return ConsumerRouteControlOutcome(Some(
-                            ConsumerRouteControlFailure::Activity(error),
-                        ));
-                    }
-                    if control.request_keyframe
-                        && let Err(error) =
-                            worker_request_consumer_kf(state, metrics, &control.route)
-                    {
-                        return ConsumerRouteControlOutcome(Some(
-                            ConsumerRouteControlFailure::Keyframe(error),
-                        ));
-                    }
-                    ConsumerRouteControlOutcome::default()
-                })
-                .collect(),
-        ),
     }
+}
+
+pub fn apply_consumer_follow_ups(
+    state: &mut PacketLoopState,
+    metrics: &WorkerMetrics,
+    controls: Vec<ConsumerRouteControl>,
+) -> Vec<ConsumerRouteControlOutcome> {
+    controls
+        .into_iter()
+        .map(|control| {
+            ConsumerRouteControlOutcome(apply_consumer_follow_up(state, metrics, &control).err())
+        })
+        .collect()
+}
+
+fn apply_consumer_follow_up(
+    state: &mut PacketLoopState,
+    metrics: &WorkerMetrics,
+    control: &ConsumerRouteControl,
+) -> Result<(), ConsumerRouteControlFailure> {
+    if let Some(activity) = control.activity {
+        state
+            .set_consumer_active(&control.route, activity.is_active())
+            .map_err(ConsumerRouteControlFailure::Activity)?;
+    }
+    if control.request_keyframe {
+        worker_request_consumer_kf(state, metrics, &control.route)
+            .map_err(ConsumerRouteControlFailure::Keyframe)?;
+    }
+    Ok(())
 }
 
 /// Relay control from consumer workers can lag producer removal. Commands for

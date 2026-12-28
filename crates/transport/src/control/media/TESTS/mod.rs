@@ -39,8 +39,8 @@ use self::fixtures::{
     set_consumer_packet_gate_at,
 };
 use super::{
-    AddSendMediaRequest, apply_media_control_batch, apply_route_control_request,
-    worker_add_send_media, worker_remove_media,
+    AddSendMediaRequest, apply_consumer_follow_ups, apply_media_control_batch,
+    apply_route_control_request, worker_add_send_media, worker_remove_media,
 };
 use crate::{
     Bitrate, CodecPreferences, ConsumerActivity, ConsumerRouteControl, ConsumerRouteControlOutcome,
@@ -50,7 +50,7 @@ use crate::{
     codec,
     commands::{
         RelayTarget, RemoteSourceControl, RouteControlRequest, RtcWorkerCommand,
-        WorkerMediaControlBatch, WorkerMediaControlBatchOutcome,
+        WorkerMediaControlBatch,
     },
     consumer_egress::test_support::{SourceRtpIdentity, project_identity, queue_repairable_write},
     negotiator,
@@ -90,16 +90,13 @@ fn apply_source_activity(
     update: SourceActivityUpdate,
     now: Instant,
 ) {
-    let outcome = apply_media_control_batch(
+    let results = apply_media_control_batch(
         state,
         worker_metrics,
         Bitrate::from_mbps(10),
         now,
         WorkerMediaControlBatch::ProducerActivity(vec![ProducerRouteControl { source, update }]),
     );
-    let WorkerMediaControlBatchOutcome::Applied(results) = outcome else {
-        panic!("producer activity should return applied results");
-    };
     assert_eq!(results, vec![Ok(())]);
 }
 
@@ -207,20 +204,13 @@ fn consumer_inactive_invalidates_repair_cache() -> Result<(), &'static str> {
     let mut route = LocalVideoRoute::new(93, 93_000);
     let stream = arm_route_repair(&mut route, Instant::now())?;
     let consumer_route = route.consumer_route();
-    let outcome = apply_media_control_batch(
+    let results = apply_consumer_follow_ups(
         &mut route.state,
         &route.worker_metrics,
-        Bitrate::from_mbps(10),
-        Instant::now(),
-        WorkerMediaControlBatch::ConsumerFollowUp(vec![
-            ConsumerRouteControl::new(consumer_route).activity(ConsumerActivity::Inactive),
-        ]),
+        vec![ConsumerRouteControl::new(consumer_route).activity(ConsumerActivity::Inactive)],
     );
 
-    assert!(matches!(
-        outcome,
-        WorkerMediaControlBatchOutcome::Consumers(_)
-    ));
+    assert_eq!(results, [ConsumerRouteControlOutcome::default()]);
     assert!(!route_repair_is_armed(&mut route, stream));
     Ok(())
 }
@@ -243,7 +233,7 @@ fn consumer_gate_batch_isolates_failures_and_invalidates_repair() -> Result<(), 
             TransportMediaId::new(u64::MAX),
         ),
     );
-    let WorkerMediaControlBatchOutcome::Applied(results) = apply_media_control_batch(
+    let results = apply_media_control_batch(
         &mut route.state,
         &route.worker_metrics,
         Bitrate::from_mbps(10),
@@ -256,9 +246,7 @@ fn consumer_gate_batch_isolates_failures_and_invalidates_repair() -> Result<(), 
                 (consumer_route, PacketLayerGate::Block),
             ],
         },
-    ) else {
-        panic!("consumer gate batch should return applied results");
-    };
+    );
     assert_eq!(
         results,
         vec![
@@ -661,10 +649,7 @@ fn remote_source_activity_gates_feedback_and_rejects_stale_reconciliation() {
         .routes
         .drain_due_kf_reqs(now + Duration::from_secs(2), &mut retries);
     assert!(retries.is_empty());
-    let WorkerMediaControlBatchOutcome::Consumers(results) = route.request_kf() else {
-        panic!("inactive source feedback should return a consumer result");
-    };
-    assert_eq!(results, [ConsumerRouteControlOutcome::default()]);
+    assert_eq!(route.request_kf(), [ConsumerRouteControlOutcome::default()]);
     assert!(route.control_rx.try_recv().is_err());
 
     apply_route_control_request(
@@ -899,7 +884,7 @@ fn consumer_follow_up_failures_are_isolated_and_classified() {
     );
     let _ = drain_ready_sessions(&mut route.state);
 
-    let controls = [
+    let controls = vec![
         ConsumerRouteControl::new(failed)
             .activity(ConsumerActivity::Inactive)
             .request_keyframe(true),
@@ -907,17 +892,8 @@ fn consumer_follow_up_failures_are_isolated_and_classified() {
         ConsumerRouteControl::new(sibling)
             .activity(ConsumerActivity::Active)
             .request_keyframe(true),
-    ]
-    .into();
-    let WorkerMediaControlBatchOutcome::Consumers(results) = apply_media_control_batch(
-        &mut route.state,
-        &route.worker_metrics,
-        Bitrate::from_mbps(10),
-        Instant::now(),
-        WorkerMediaControlBatch::ConsumerFollowUp(controls),
-    ) else {
-        panic!("consumer follow-up should return consumer outcomes");
-    };
+    ];
+    let results = apply_consumer_follow_ups(&mut route.state, &route.worker_metrics, controls);
     let [activity_failed, keyframe_failed, sibling] = results.as_slice() else {
         panic!("consumer follow-up should preserve every result");
     };
@@ -1730,7 +1706,7 @@ fn batched_consumer_packet_gates_keep_remote_relay_open_during_rid_bootstrap() {
         )
     };
 
-    let outcome = apply_media_control_batch(
+    let results = apply_media_control_batch(
         &mut state,
         &worker_metrics,
         Bitrate::from_mbps(10),
@@ -1743,9 +1719,6 @@ fn batched_consumer_packet_gates_keep_remote_relay_open_during_rid_bootstrap() {
             ],
         },
     );
-    let WorkerMediaControlBatchOutcome::Applied(results) = outcome else {
-        panic!("consumer gate batch should return applied results");
-    };
     assert_eq!(results, vec![Ok(()), Ok(())]);
     let mut open_gate_commands = 0;
     loop {

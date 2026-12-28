@@ -21,10 +21,7 @@ use str0m::media::{Frequency, Mid};
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::{
-    commands::{
-        RelayTarget, RouteControlRequest, RtcWorkerCommand, WorkerMediaControlBatch,
-        WorkerMediaControlBatchOutcome,
-    },
+    commands::{RelayTarget, RouteControlRequest, RtcWorkerCommand, WorkerMediaControlBatch},
     control::{WorkerCommandContext, handle_worker_command},
     packet_loop::forwarded_packet::ForwardedPacket,
     state::{
@@ -58,7 +55,7 @@ const PAYLOAD: &[u8] = b"relay-activity";
 /// Packets observed by one sequential packet and command sample.
 pub const INTERLEAVED_RELAY_PACKETS: usize = ROUNDS * 2 * PACKETS_PER_PHASE;
 
-type ActivityResponse = oneshot::Receiver<TransportResult<WorkerMediaControlBatchOutcome>>;
+type ActivityResponse = oneshot::Receiver<TransportResult<Vec<TransportResult<()>>>>;
 
 /// Fixed source-activity updates and local RTP batches on one worker state.
 ///
@@ -176,8 +173,7 @@ impl InterleavedRelayActivityBenchFixture {
                 fixture.state.routes.source_is_active(source_media_id),
                 activity.is_active()
             );
-            let Ok(Ok(WorkerMediaControlBatchOutcome::Applied(results))) = response.try_recv()
-            else {
+            let Ok(Ok(results)) = response.try_recv() else {
                 panic!("benchmark warm-up activity update failed");
             };
             assert!(matches!(results.as_slice(), [Ok(())]));
@@ -287,8 +283,7 @@ impl InterleavedRelayActivityBenchFixture {
         }
         assert!(self.state.routes.source_is_active(self.source_media_id));
         for response in &mut self.responses {
-            let Ok(Ok(WorkerMediaControlBatchOutcome::Applied(results))) = response.try_recv()
-            else {
+            let Ok(Ok(results)) = response.try_recv() else {
                 panic!("benchmark command did not return an applied outcome");
             };
             assert!(
