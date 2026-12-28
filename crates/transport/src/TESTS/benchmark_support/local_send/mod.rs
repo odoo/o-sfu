@@ -20,7 +20,7 @@ use super::super::{
         PacketLoopState,
         bitrate::{BitrateRegistry, MediaBitrateCounter},
         route_control::PacketLayerGate,
-        source_route::{DecoderDelivery, MediaRouteDestination},
+        source_route::{BoundEgress, DecoderDelivery, MediaRouteDestination},
     },
     test_support::{sample_forwarded_packet, test_transport_session_key},
 };
@@ -77,8 +77,7 @@ impl LocalSendBenchFixture {
             MediaRouteDestination {
                 dest_session: consumer.clone(),
                 dest_transport_media_id: dst_media,
-                dest_stream: stream,
-                dest_mid: Some(mid),
+                egress: Some(BoundEgress { mid, stream }),
                 dest_payload_type: None,
                 repair_enabled: false,
                 active: true,

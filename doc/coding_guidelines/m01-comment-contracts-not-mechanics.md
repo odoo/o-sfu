@@ -18,24 +18,25 @@ Omit empty sections and prose that merely repeats the return type.
 > [pedantic::missing_panics_doc](https://rust-lang.github.io/rust-clippy/rust-1.96.0/index.html#missing_panics_doc)
 > and [style::missing_safety_doc](https://rust-lang.github.io/rust-clippy/rust-1.96.0/index.html#missing_safety_doc).
 
-**Example:** The comment on `next_generation` explains the reserved value that
-requires `.max(1)` after wraparound.
+**Example:** The comment in the worker dispatcher's `respond` explains why a
+failed send needs no handling.
 
 **Avoid**
 
 ```rust
-fn next_generation(generation: u64) -> u64 {
-    // Increment the generation and keep it non-zero.
-    generation.wrapping_add(1).max(1)
+fn respond<T>(response: oneshot::Sender<TransportResult<T>>, result: TransportResult<T>) {
+    // Send the result and ignore the error.
+    let _ = response.send(result);
 }
 ```
 
 **Prefer**
 
 ```rust
-fn next_generation(generation: u64) -> u64 {
-    // Keep generation 0 reserved for invalid handles after wraparound.
-    generation.wrapping_add(1).max(1)
+fn respond<T>(response: oneshot::Sender<TransportResult<T>>, result: TransportResult<T>) {
+    // Handler completion is independent of result delivery. A dropped request
+    // future only makes this send fail.
+    let _ = response.send(result);
 }
 ```
 

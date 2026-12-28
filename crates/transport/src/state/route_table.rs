@@ -35,7 +35,7 @@ use std::{
 use itertools::Itertools;
 use o_sfu_router::rtp::MediaStream;
 use o_sfu_telemetry::metrics::WorkerMetrics;
-use str0m::media::{KeyframeRequestKind, Mid, Pt, Rid};
+use str0m::media::{KeyframeRequestKind, Pt, Rid};
 use tracing::debug;
 
 use self::{
@@ -59,8 +59,8 @@ use super::{
     },
     relay_registry::{ActiveRelayTarget, RelayTargetId},
     route_control::PacketLayerGate,
-    slots::{ConsumerStreamHandle, RouteDestinationHandle},
-    source_route::{MediaRouteDestination, MediaRouteEntry},
+    slots::RouteDestinationHandle,
+    source_route::{BoundEgress, MediaRouteDestination, MediaRouteEntry},
 };
 
 #[derive(Clone, Copy)]
@@ -327,11 +327,10 @@ impl RouteTable {
         source_id: TransportMediaId,
         destination: RouteDestinationHandle,
         media_id: TransportMediaId,
-        mid: Mid,
-        stream: ConsumerStreamHandle,
+        egress: BoundEgress,
     ) {
         if let Some(source) = self.sources.get_mut(&source_id) {
-            source.bind_consumer_egress(destination, media_id, mid, stream);
+            source.bind_consumer_egress(destination, media_id, egress);
         }
     }
 

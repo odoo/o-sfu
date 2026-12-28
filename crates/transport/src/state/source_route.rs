@@ -17,6 +17,19 @@ use super::{
 };
 use crate::{TransportMediaId, TransportSessionKey};
 
+/// local egress identity assigned during MID binding
+#[derive(Debug, Clone, Copy)]
+pub(in super::super) struct BoundEgress {
+    /// consumer MID used when rewriting the packet for local egress
+    pub(in super::super) mid: Mid,
+    /// destination-owned RTP rewrite handle for this consumer route
+    ///
+    /// the counters live in the destination session
+    /// this handle lets a route destination reach them without keying local
+    /// RTP projection by sparse transport media ids on the hot path
+    pub(in super::super) stream: ConsumerStreamHandle,
+}
+
 /// forwarding destination selected for one source media route
 ///
 /// one producer media id can fan out to many consumer transports
@@ -29,18 +42,9 @@ pub(in super::super) struct MediaRouteDestination {
     pub(in super::super) dest_session: TransportSessionKey,
     /// consumer media id used by the destination session state
     pub(in super::super) dest_transport_media_id: TransportMediaId,
-    /// destination-owned RTP rewrite handle for this consumer route
-    ///
-    /// the counters live in the destination session
-    /// this handle lets a route destination reach them without keying local
-    /// RTP projection by sparse transport media ids on the hot path
-    /// it names no stream while `dest_mid` is `None`
-    pub(in super::super) dest_stream: ConsumerStreamHandle,
-    /// consumer MID used when rewriting the packet for local egress
-    ///
-    /// `None` until the offer that adds the consumer media binds it, so the
+    /// `None` until the offer that adds the consumer media binds its MID, so the
     /// destination takes route controls but sends nothing before that offer
-    pub(in super::super) dest_mid: Option<Mid>,
+    pub(in super::super) egress: Option<BoundEgress>,
     /// payload type negotiated for this consumer stream
     ///
     /// source payload types can differ from consumer payload types after router

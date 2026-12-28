@@ -4,7 +4,7 @@ use std::{
 };
 
 use o_sfu_telemetry::metrics::{RtcRemoteControlDropKind, WorkerMetrics};
-use str0m::media::{Mid, Rid};
+use str0m::media::Rid;
 use tracing::debug;
 
 use super::{
@@ -14,8 +14,8 @@ use super::{
         route_control::{
             PacketLayerGate, SourceAudioPolicyState, aggregate_packet_gates, intersect_packet_gates,
         },
-        slots::{ConsumerStreamHandle, RouteDestinationHandle},
-        source_route::{MediaRouteDestination, MediaRouteEntry, SelectedRefresh},
+        slots::RouteDestinationHandle,
+        source_route::{BoundEgress, MediaRouteDestination, MediaRouteEntry, SelectedRefresh},
     },
     ConsumerRouteUpdate, RelayForwardView, RidReadinessScratch,
 };
@@ -242,16 +242,14 @@ impl RouteSource {
         &mut self,
         destination: RouteDestinationHandle,
         media_id: TransportMediaId,
-        mid: Mid,
-        stream: ConsumerStreamHandle,
+        egress: BoundEgress,
     ) {
         if let Some(dst) = self
             .local_route
             .as_mut()
             .and_then(|route| route.destination_mut(destination, media_id))
         {
-            dst.dest_mid = Some(mid);
-            dst.dest_stream = stream;
+            dst.egress = Some(egress);
         }
     }
 

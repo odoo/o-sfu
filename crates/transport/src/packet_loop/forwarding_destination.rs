@@ -129,15 +129,16 @@ impl LocalRtcPacketDestination {
                 .routes
                 .local_route(self.src_media)
                 .and_then(|route_entry| route_entry.destinations().get(self.dst_idx))?;
+            let egress = route_destination.egress?;
             let session_handle = state
                 .users
                 .handle_for_key(&route_destination.dest_session)?;
             let session_state = state.users.get_mut_by_handle(session_handle)?;
             let sender = LocalPacketDestination::new(
                 route_destination.dest_transport_media_id,
-                route_destination.dest_stream,
+                egress.stream,
                 route_destination.delivery.generation(),
-                route_destination.dest_mid?,
+                egress.mid,
                 route_destination.dest_payload_type,
                 route_destination.repair_enabled,
             );

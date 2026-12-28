@@ -63,7 +63,7 @@ use crate::{
         PacketLoopState, RtcSnapshotState, muxed_rtp_ssrc,
         route_control::PacketLayerGate,
         slots::ConsumerStreamHandle,
-        source_route::{DecoderDelivery, MediaRouteDestination},
+        source_route::{BoundEgress, DecoderDelivery, MediaRouteDestination},
     },
     test_support::{
         sample_forwarded_packet, sample_forwarded_packet_without_mid, test_transport_session_key,
@@ -320,8 +320,7 @@ impl LocalWriteDrainFixture {
             MediaRouteDestination {
                 dest_session: consumer.clone(),
                 dest_transport_media_id: TransportMediaId::new(11),
-                dest_stream: stream,
-                dest_mid: Some(mid),
+                egress: Some(BoundEgress { mid, stream }),
                 dest_payload_type: Some(payload_type),
                 repair_enabled,
                 active: true,
