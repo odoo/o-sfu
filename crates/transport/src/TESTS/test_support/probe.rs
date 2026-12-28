@@ -434,7 +434,7 @@ fn debug_route_entry(
                 .map(|destination| DebugRouteDestination {
                     dest_session: destination.dest_session.clone(),
                     dest_transport_media_id: destination.dest_transport_media_id,
-                    dest_mid: destination.dest_mid,
+                    dest_mid: destination.egress.map(|egress| egress.mid),
                     active: destination.active,
                 })
                 .collect(),

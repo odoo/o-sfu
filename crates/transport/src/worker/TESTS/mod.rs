@@ -82,7 +82,7 @@ use super::{
             route_control::{PacketLayerGate, active_speaker},
             session,
             slots::ConsumerStreamHandle,
-            source_route::{DecoderDelivery, MediaRouteDestination},
+            source_route::{BoundEgress, DecoderDelivery, MediaRouteDestination},
         },
         test_support::{
             DebugProbe, DebugProbeRequest, collect_ready_session_keys,
@@ -456,8 +456,10 @@ fn insert_open_route(
         MediaRouteDestination {
             dest_session: consumer_session.clone(),
             dest_transport_media_id: consumer_media,
-            dest_stream: consumer_stream,
-            dest_mid: Some(consumer_mid),
+            egress: Some(BoundEgress {
+                mid: consumer_mid,
+                stream: consumer_stream,
+            }),
             dest_payload_type: None,
             repair_enabled: false,
             active: true,
@@ -490,8 +492,10 @@ fn register_consumer_route_fixture(
     state.register_consumer_destination(src_media, |consumer_media| MediaRouteDestination {
         dest_session: consumer_session.clone(),
         dest_transport_media_id: consumer_media,
-        dest_stream: ConsumerStreamHandle::default(),
-        dest_mid: Some(consumer_mid),
+        egress: Some(BoundEgress {
+            mid: consumer_mid,
+            stream: ConsumerStreamHandle::unissued(),
+        }),
         dest_payload_type: None,
         repair_enabled: false,
         active,
@@ -1716,7 +1720,7 @@ fn flush_packet_forwards_drops_stale_local_consumer_stream_handle() -> Result<()
         src_media,
         &consumer_session,
         TransportMediaId::new(224),
-        ConsumerStreamHandle::default(),
+        ConsumerStreamHandle::unissued(),
         consumer_mid,
     );
     harness.add_local(src_media, 0);

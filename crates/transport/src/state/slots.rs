@@ -27,10 +27,14 @@
 //! type namespaces even though every handle is represented by the same compact
 //! index plus generation pair
 
-use std::{collections::BTreeMap, marker::PhantomData};
+use std::{collections::BTreeMap, marker::PhantomData, num::NonZeroU64};
 
 use super::RtcSessionState;
 use crate::TransportSessionKey;
+
+#[cfg(any(test, feature = "internal-benchmarks"))]
+#[path = "slots/TESTS/test_support.rs"]
+mod test_support;
 
 /// handle namespace for live `RtcSessionState` entries
 ///
@@ -71,10 +75,11 @@ pub(in super::super) type SessionStore =
 /// an access token
 /// every read, write or removal must still go through the owning store so stale
 /// generations are rejected at the point where state would be touched
+/// `NonZeroU64` generations give `Option<SlotHandle>` identical size
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in super::super) struct SlotHandle<Tag> {
     index: usize,
-    generation: u64,
+    generation: NonZeroU64,
     _tag: PhantomData<fn() -> Tag>,
 }
 
@@ -85,17 +90,6 @@ impl<Tag> Clone for SlotHandle<Tag> {
 }
 
 impl<Tag> Copy for SlotHandle<Tag> {}
-
-impl<Tag> Default for SlotHandle<Tag> {
-    /// create an invalid handle that cannot match a live generation
-    fn default() -> Self {
-        Self {
-            index: usize::MAX,
-            generation: 0,
-            _tag: PhantomData,
-        }
-    }
-}
 
 /// dense reusable storage for one worker-local identity class
 ///
@@ -111,7 +105,7 @@ impl<Tag> Default for SlotHandle<Tag> {
 /// that recycled the same index (the classic ABA problem).
 ///
 /// `SlotStore` uses these checks during one slot's generation cycle:
-/// 1. Each slot tracks an independent `generation: u64` counter alongside `value: Option<T>`.
+/// 1. Each slot tracks an independent `generation: NonZeroU64` counter alongside `value: Option<T>`.
 /// 2. `insert` assigns the slot's current generation to the returned `SlotHandle`.
 /// 3. `get` / `get_mut` validate `handle.generation == entry.generation` before granting access.
 /// 4. `remove` takes the value, advances the slot's generation, and returns the index to the LIFO `free` list.
@@ -119,7 +113,7 @@ impl<Tag> Default for SlotHandle<Tag> {
 ///    and evaluates to `None`, safely turning stale queue items into no-ops.
 ///
 /// A generation value may be shared by separate slot indices. For one slot index, a
-/// generation can repeat only after its `u64` counter wraps.
+/// generation can repeat only after its counter wraps past `u64::MAX` to 1.
 ///
 /// # Type-Safe Tagging
 ///
@@ -183,28 +177,29 @@ impl<T, Tag> Default for SlotStore<T, Tag> {
 
 #[derive(Debug)]
 struct SlotEntry<T> {
-    generation: u64,
+    generation: NonZeroU64,
     value: Option<T>,
 }
 
 impl<T, Tag> SlotStore<T, Tag> {
     /// allocate or reuse a slot and return the generation that names this value
     pub(in super::super) fn insert(&mut self, value: T) -> SlotHandle<Tag> {
-        let index = self.free.pop().unwrap_or_else(|| {
-            let index = self.entries.len();
+        let (index, generation) = if let Some(index) = self.free.pop()
+            && let Some(entry) = self.entries.get_mut(index)
+        {
+            entry.value = Some(value);
+            (index, entry.generation)
+        } else {
+            let generation = NonZeroU64::MIN;
             self.entries.push(SlotEntry {
-                generation: 1,
-                value: None,
+                generation,
+                value: Some(value),
             });
-            index
-        });
-        let Some(entry) = self.entries.get_mut(index) else {
-            return SlotHandle::default();
+            (self.entries.len() - 1, generation)
         };
-        entry.value = Some(value);
         SlotHandle {
             index,
-            generation: entry.generation,
+            generation,
             _tag: PhantomData,
         }
     }
@@ -240,7 +235,7 @@ impl<T, Tag> SlotStore<T, Tag> {
             return None;
         }
         let value = entry.value.take()?;
-        entry.generation = next_generation(entry.generation);
+        entry.generation = entry.generation.checked_add(1).unwrap_or(NonZeroU64::MIN);
         self.free.push(handle.index);
         Some(value)
     }
@@ -363,9 +358,4 @@ impl<K: Ord + Clone, V, Tag> KeyedSlotStore<K, V, Tag> {
             .get_mut(handle)
             .map(|entry| (&entry.key, &mut entry.value))
     }
-}
-
-fn next_generation(generation: u64) -> u64 {
-    // keep generation 0 reserved for invalid handles after wraparound
-    generation.wrapping_add(1).max(1)
 }

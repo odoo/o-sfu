@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use o_sfu_model::UserId;
-use str0m::media::{KeyframeRequestKind, Mid, Rid};
+use str0m::media::{KeyframeRequestKind, Rid};
 
 use super::super::{
     state::{
@@ -12,7 +12,7 @@ use super::super::{
         relay_registry::{RelayPacketMailbox, RelayTargetId},
         route_control::{PacketLayerGate, active_speaker},
         route_table::{RidReadinessScratch, RouteTable},
-        slots::{ConsumerStreamHandle, RouteDestinationHandle},
+        slots::RouteDestinationHandle,
         source_route::{DecoderDelivery, MediaRouteDestination},
     },
     test_support::{observe_speech, test_transport_session_key},
@@ -72,8 +72,7 @@ fn video_route_resumes_only_from_its_selected_rid_keyframe() {
         MediaRouteDestination {
             dest_session: consumer_session,
             dest_transport_media_id: consumer_media,
-            dest_stream: ConsumerStreamHandle::default(),
-            dest_mid: Some(Mid::from("cam-down")),
+            egress: None,
             dest_payload_type: None,
             repair_enabled: false,
             active: true,
@@ -422,8 +421,7 @@ fn route_control_refreshes_source_gate_after_relay_gate_removal() {
         MediaRouteDestination {
             dest_session: consumer_session,
             dest_transport_media_id: consumer_media,
-            dest_stream: ConsumerStreamHandle::default(),
-            dest_mid: Some(Mid::from("cam-down")),
+            egress: None,
             dest_payload_type: None,
             repair_enabled: false,
             active: true,
@@ -492,8 +490,7 @@ fn route_control_removing_last_consumer_route_preserves_producer_packet_state() 
         MediaRouteDestination {
             dest_session: consumer_session.clone(),
             dest_transport_media_id: consumer_media,
-            dest_stream: ConsumerStreamHandle::default(),
-            dest_mid: Some(Mid::from("cam-down")),
+            egress: None,
             dest_payload_type: None,
             repair_enabled: false,
             active: true,

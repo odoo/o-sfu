@@ -7,6 +7,8 @@ use str0m::media::Rid;
 use super::{
     PacketLoopState,
     route_table::{RidReadinessRouteUpdate, RidReadinessScratch},
+    slots::SessionStore,
+    source_route::MediaRouteDestination,
 };
 use crate::{SourceActivityUpdate, TransportAdapterError, TransportMediaId, TransportSourceKey};
 
@@ -91,11 +93,7 @@ impl PacketLoopState {
             incoming_rid,
             is_keyframe,
             scratch,
-            |destination| {
-                if let Some(session_state) = users.get_mut(&destination.dest_session) {
-                    session_state.invalidate_rtx_stream(destination.dest_stream);
-                }
-            },
+            |destination| invalidate_repair(users, destination),
         )
     }
 
@@ -105,11 +103,18 @@ impl PacketLoopState {
             return;
         };
         for destination in route.destinations() {
-            if destination.repair_enabled
-                && let Some(session_state) = users.get_mut(&destination.dest_session)
-            {
-                session_state.invalidate_rtx_stream(destination.dest_stream);
+            if destination.repair_enabled {
+                invalidate_repair(users, destination);
             }
         }
+    }
+}
+
+/// Invalidates cached receiver repair for bound egress.
+pub(super) fn invalidate_repair(users: &mut SessionStore, destination: &MediaRouteDestination) {
+    if let Some(egress) = destination.egress
+        && let Some(session_state) = users.get_mut(&destination.dest_session)
+    {
+        session_state.invalidate_rtx_stream(egress.stream);
     }
 }

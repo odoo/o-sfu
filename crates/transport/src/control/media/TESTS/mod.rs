@@ -70,6 +70,7 @@ use crate::{
         route_control::PacketLayerGate,
         route_table::RemoteSourceRegistration,
         slots::{ConsumerStreamHandle, RouteDestinationHandle},
+        source_route::BoundEgress,
     },
     test_support::{
         MediaWorkerScenario, add_source_rid_stream, assert_consumer_packet_gate,
@@ -119,9 +120,10 @@ fn arm_destination_repair(
         })
         .cloned()
         .ok_or("local route should have one destination")?;
-    let dest_mid = destination
-        .dest_mid
-        .ok_or("local route destination should have a MID")?;
+    let mid = destination
+        .egress
+        .ok_or("local route destination should have a MID")?
+        .mid;
     bootstrap::test_support::ensure_session_rtc_state(
         &mut state.users,
         &destination.dest_session,
@@ -129,12 +131,12 @@ fn arm_destination_repair(
         Bitrate::from_mbps(10),
     )
     .map_err(|_error| "consumer session should bootstrap")?;
-    let dest_stream = state
+    let stream = state
         .users
         .get_mut(&destination.dest_session)
         .ok_or("consumer session should exist")?
         .consumer_streams
-        .allocate(dest_mid);
+        .allocate(mid);
     let removed = state
         .routes
         .remove_consumer_route(
@@ -144,33 +146,33 @@ fn arm_destination_repair(
         )
         .ok_or("local route destination should remain registered")?;
     let mut removed = removed.destination;
-    removed.dest_stream = dest_stream;
+    removed.egress = Some(BoundEgress { mid, stream });
     removed.repair_enabled = true;
     state.routes.add_consumer_route(src_media, removed);
     let session = state
         .users
         .get_mut(&destination.dest_session)
         .ok_or("consumer session should exist")?;
-    if session.rtc.media(dest_mid).is_none() {
+    if session.rtc.media(mid).is_none() {
         session
             .rtc
             .direct_api()
-            .declare_media(dest_mid, MediaKind::Video);
+            .declare_media(mid, MediaKind::Video);
     }
     let primary_ssrc = {
         let mut api = session.rtc.direct_api();
         let primary_ssrc = api.new_ssrc();
         let repair_ssrc = api.new_ssrc();
-        api.declare_stream_tx(primary_ssrc, Some(repair_ssrc), dest_mid, None);
+        api.declare_stream_tx(primary_ssrc, Some(repair_ssrc), mid, None);
         primary_ssrc
     };
-    queue_repairable_write(&mut session.consumer_streams, dest_stream, primary_ssrc);
+    queue_repairable_write(&mut session.consumer_streams, stream, primary_ssrc);
     let packet = sample_rtp_packet(0, *primary_ssrc);
     session.note_repairable_transmit(&packet, now);
-    if !session.consumer_streams.rtx_cache_is_armed(dest_stream) {
+    if !session.consumer_streams.rtx_cache_is_armed(stream) {
         return Err("repair cache should be armed");
     }
-    Ok(dest_stream)
+    Ok(stream)
 }
 
 fn destination_repair_is_armed(
@@ -485,7 +487,7 @@ fn register_routeless_consumer(
         session_key: session_key.clone(),
         mid: Some(mid),
         src_media,
-        destination: RouteDestinationHandle::default(),
+        destination: RouteDestinationHandle::unissued(),
     })
 }
 

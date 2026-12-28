@@ -7,7 +7,7 @@ use super::{
     PacketLoopState,
     media_registry::RegisteredMediaHandle,
     route_control::PacketLayerGate,
-    slots::ConsumerStreamHandle,
+    route_delivery,
     source_route::{DecoderDelivery, MediaRouteDestination},
 };
 use crate::{
@@ -18,8 +18,8 @@ use crate::{
 impl PacketLoopState {
     /// Registers a consumer identity and its source route destination together.
     ///
-    /// MID and stream handles stay unbound until [`Self::bind_mid`] attaches
-    /// the section created by direct declaration or an offer.
+    /// Egress stays unbound until [`Self::bind_mid`] attaches the section
+    /// created by direct declaration or an offer.
     pub fn register_consumer_route(
         &mut self,
         consumer_key: &TransportSessionKey,
@@ -43,8 +43,7 @@ impl PacketLoopState {
         self.register_consumer_destination(src_media, |consumer_media| MediaRouteDestination {
             dest_session: consumer_key.clone(),
             dest_transport_media_id: consumer_media,
-            dest_stream: ConsumerStreamHandle::default(),
-            dest_mid: None,
+            egress: None,
             dest_payload_type,
             repair_enabled,
             active,
@@ -171,17 +170,18 @@ impl PacketLoopState {
             if let Some(destination) = routes
                 .local_route(src_media)
                 .and_then(|route| route.destination(destination, consumer_media))
-                && let Some(session_state) = users.get_mut(consumer_key)
             {
-                session_state.invalidate_rtx_stream(destination.dest_stream);
+                route_delivery::invalidate_repair(users, destination);
             }
         }
         Ok(update.route_changed)
     }
 
     fn release_destination_stream(&mut self, destination: &MediaRouteDestination) {
-        if let Some(session_state) = self.users.get_mut(&destination.dest_session) {
-            session_state.release_consumer_stream(destination.dest_stream);
+        if let Some(egress) = destination.egress
+            && let Some(session_state) = self.users.get_mut(&destination.dest_session)
+        {
+            session_state.release_consumer_stream(egress.stream);
         }
     }
 }

@@ -21,7 +21,7 @@ use super::{
     super::{negotiator, packet_loop::forwarded_packet::ForwardedPacketSource},
     PacketLoopState,
     slots::{RouteDestinationHandle, SessionHandle},
-    source_route::{DestinationKeyframeTarget, MediaRouteDestination},
+    source_route::{BoundEgress, DestinationKeyframeTarget, MediaRouteDestination},
 };
 use crate::{RoomInstanceId, TransportMediaId, TransportSessionKey};
 
@@ -409,7 +409,7 @@ impl PacketLoopState {
         let destination = destination(consumer_media);
         let handle = RegisteredMediaHandle::Consumer {
             session_key: destination.dest_session.clone(),
-            mid: destination.dest_mid,
+            mid: destination.egress.map(|egress| egress.mid),
             src_media,
             destination: self.routes.add_consumer_route(src_media, destination),
         };
@@ -497,12 +497,12 @@ impl PacketLoopState {
         } = &handle
             && let Some(session_state) = self.users.get_mut(session_key)
         {
+            let stream = session_state.consumer_streams.allocate(mid);
             self.routes.bind_consumer_egress(
                 *src_media,
                 *destination,
                 transport_media_id,
-                mid,
-                session_state.consumer_streams.allocate(mid),
+                BoundEgress { mid, stream },
             );
         }
         self.index_media_handle(transport_media_id, &handle);

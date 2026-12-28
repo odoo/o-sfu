@@ -13,7 +13,7 @@ use super::super::{
         media_registry::RegisteredMediaHandle,
         route_control::PacketLayerGate,
         slots::{ConsumerStreamHandle, RouteDestinationHandle},
-        source_route::{DecoderDelivery, MediaRouteDestination},
+        source_route::{BoundEgress, DecoderDelivery, MediaRouteDestination},
     },
 };
 use crate::{Bitrate, TransportMediaId, TransportSessionKey};
@@ -125,8 +125,10 @@ impl<'a> MediaWorkerScenario<'a> {
             .register_consumer_destination(src_media, |consumer_media| MediaRouteDestination {
                 dest_session: session_key,
                 dest_transport_media_id: consumer_media,
-                dest_stream: ConsumerStreamHandle::default(),
-                dest_mid: Some(mid),
+                egress: Some(BoundEgress {
+                    mid,
+                    stream: ConsumerStreamHandle::unissued(),
+                }),
                 dest_payload_type: None,
                 repair_enabled: false,
                 active: true,

@@ -123,7 +123,7 @@ use super::super::{
         relay_registry::{RelayPacketMailbox, RelayTargetId},
         route_control::{PacketLayerGate, active_speaker},
         slots::{RouteDestinationHandle, SessionHandle},
-        source_route::{DecoderDelivery, MediaRouteDestination},
+        source_route::{BoundEgress, DecoderDelivery, MediaRouteDestination},
     },
     test_support::{
         BenchmarkPacketStaging, BenchmarkStreamIdentity, restage_packet_for_benchmark,
@@ -1543,7 +1543,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             .users
             .get_mut(&session_key)
             .expect("meeting benchmark receiver session should exist");
-        let dest_stream = session.consumer_streams.allocate(mid);
+        let stream = session.consumer_streams.allocate(mid);
         let egress_bitrate = Arc::clone(&session.egress_bitrate);
         let mut direct_api = session.rtc.direct_api();
         direct_api.declare_media(mid, kind);
@@ -1574,8 +1574,7 @@ impl<const SAMPLED: bool> MeetingFlowBenchFixture<SAMPLED> {
             .register_consumer_destination(src_media, |consumer_media| MediaRouteDestination {
                 dest_session: session_key,
                 dest_transport_media_id: consumer_media,
-                dest_stream,
-                dest_mid: Some(mid),
+                egress: Some(BoundEgress { mid, stream }),
                 dest_payload_type,
                 repair_enabled: false,
                 active: true,
