@@ -13,6 +13,7 @@
 //!
 //! | Chapter | Target | Guarantee | Verification class |
 //! | --- | --- | --- | --- |
+//! | [`protocol`] | [`o_sfu_protocol::host::ProtocolCore`] | Requires open sockets for messages, cleans up timers and pending requests after connection loss and replays client intent after reconnecting. | Exhaustive finite-model proof (2 requests, 2 queued envelopes, unbounded reconnects) |
 //! | [`rfc::h264`] | [`o_sfu_rfc::rtp::h264::ProfileLevelId::parse_ascii_bytes`] | Parses all six-byte lowercase hex tokens per RFC 6184 Table 5 and section 8.1 Level 1b rules. | Kani symbolic exhaustive-input proof (`2^24` lowercase hex tokens) |
 //! | [`rfc::vp8`] | [`o_sfu_rfc::rtp::vp8::payload_starts_keyframe`] | Matches RFC 7741 descriptor parsing and RFC 6386 10-byte keyframe prefix checks across lengths `0..=16`. | Kani symbolic exhaustive-input proof (`0..=16` byte window) |
 //! | [VP8 identity projection](../o_sfu_transport/codec/vp8/proofs/index.html) | `o_sfu_transport::codec::vp8::Projection` | Preserves 15-bit `PictureID` and 8-bit `TL0PICIDX` modular deltas, steps previously observed counters by 1 after reanchor (seeding unseen ones from input) and maintains `last == dst_anchor`. | Kani 1-step symbolic inductive proof |
@@ -26,7 +27,7 @@
 //!
 //! 1. Module rationale (`//!`) with ASCII diagrams, assumptions and exclusions.
 //! 2. Independent reference `Model` types and pure specification functions.
-//! 3. An explicit `snapshot` mapping from production types into the `Model`.
+//! 3. An explicit `snapshot` mapping between production types and the `Model`.
 //! 4. Machine-checked theorems stating their verification class.
 //!
 //! # Verification classes
@@ -53,5 +54,7 @@
 #[doc(hidden)]
 mod kani_stub;
 
+#[cfg(any(test, doc))]
+pub mod protocol;
 #[cfg(any(kani, doc, specs))]
 pub mod rfc;

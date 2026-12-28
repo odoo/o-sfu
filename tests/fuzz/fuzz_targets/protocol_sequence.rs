@@ -2,18 +2,12 @@
 
 //! Fuzz target for `ProtocolCore`'s stateful sequencing surface.
 //!
-//! directly interact with the core so the fuzzer can reach authenticated,
-//! connected, recovery, negotiation, and pending-request paths
+//! Runs start with a connect, open and welcome handshake, followed by server
+//! batches, client calls and host events, including recovery. `VirtualHost`
+//! executes all command batches and reports resource violations.
 //!
-//! this target does not fuzz arbitrary JSON framing. That boundary is
-//! already covered by `protocol_decode.rs`.
-//!
-//!  guarantees:
-//!
-//! 1. every run starts with a valid-enough connect/open/welcome handshake;
-//! 2. server frames are encoded through the real protocol envelope types; and
-//! 3. emitted commands may be followed up with negotiation answers or request
-//!    responses so multi-step flows keep progressing.
+//! Server frames use protocol envelope types. See `protocol_decode.rs` for
+//! arbitrary JSON and `o_sfu_specs::protocol` for exhaustive verification.
 
 use libfuzzer_sys::{
     arbitrary,
@@ -21,7 +15,10 @@ use libfuzzer_sys::{
     fuzz_target,
 };
 use o_sfu_protocol::{
-    host::{Command, ConnectionState, ProtocolCore, RECOVERY_TIMER_ID},
+    host::{
+        Command, ProtocolCore, RECOVERY_TIMER_ID,
+        test_support::{Socket, VirtualHost, encode_server_frame},
+    },
     wire::{
         AvailableFeatures, PeerInfoPayload, PeerLeftPayload, PeerSnapshot, RecordingActionResult,
         RecordingOptions, RecordingState, RecordingStateUpdate, RequestId, ServerBroadcastPayload,
@@ -38,18 +35,11 @@ const MAX_PEERS: usize = 3;
 const MAX_TRACK_BINDINGS: usize = 3;
 const MAX_LABEL_LEN: usize = 16;
 const TIMER_ID_BATCH_FLUSH: u32 = 2;
-const TIMER_ID_REQUEST_TIMEOUT_BASE: u32 = 10_000;
 const INVALID_TIMER_ID: u32 = 65_535;
 const CHANNEL_PATH: &str = "/socket";
 const ANSWER_SDP: &str = "v=0\r\ns=answer-seq\r\n";
-const REQUEST_ID_SEED: &str = "req-seq";
+const UNKNOWN_REQUEST_ID: &str = "unknown";
 const ALPHANUMERIC: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-
-#[derive(Debug, Clone, Copy)]
-enum PendingRequestKind {
-    StartRecording,
-    StopRecording,
-}
 
 #[derive(Debug)]
 struct Scenario {
@@ -94,6 +84,7 @@ impl<'a> Arbitrary<'a> for HandshakeInput {
 
 #[derive(Debug, Arbitrary)]
 enum Step {
+    WsOpen,
     ServerBatch {
         batch: BatchInput,
         negotiation_followup: NegotiationFollowup,
@@ -145,7 +136,8 @@ enum PendingRequestFollowup {
 enum TimerInput {
     Recovery,
     BatchFlush,
-    RequestTimeout,
+    /// Pending request index.
+    RequestTimeout(u8),
     Invalid,
 }
 
@@ -161,8 +153,9 @@ enum CloseInput {
     RoomFull,
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 enum ServerEventInput {
+    Welcome(WelcomeInput),
     Tracks(TrackBindingsInput),
     PeerInfo(PeerInfoInput),
     PeerJoined(PeerInfoInput),
@@ -170,10 +163,14 @@ enum ServerEventInput {
     Broadcast(BroadcastInput),
     RecordingChange(RecordingStateUpdateInput),
     Request(ServerRequestInput),
-    Response(ServerResponseInput),
+    Response {
+        /// Pending request index.
+        request: u8,
+        response: ServerResponseInput,
+    },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct WelcomeInput {
     features: FeatureFlagsInput,
     recording: RecordingStateInput,
@@ -190,7 +187,7 @@ impl<'a> Arbitrary<'a> for WelcomeInput {
     }
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 struct FeatureFlagsInput {
     rtc: bool,
     transcription: bool,
@@ -198,13 +195,13 @@ struct FeatureFlagsInput {
     video_recording: bool,
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 struct PeerSnapshotInput {
     user_id: SessionIdInput,
     info: SessionInfoInput,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct TrackBindingsInput {
     bindings: Vec<TrackBindingInput>,
 }
@@ -217,7 +214,7 @@ impl<'a> Arbitrary<'a> for TrackBindingsInput {
     }
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 struct TrackBindingInput {
     mid: Label,
     user_id: SessionIdInput,
@@ -225,50 +222,50 @@ struct TrackBindingInput {
     active: bool,
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 struct PeerInfoInput {
     user_id: SessionIdInput,
     info: SessionInfoInput,
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 struct BroadcastInput {
     sender_id: SessionIdInput,
     message: JsonPayloadInput,
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 struct RecordingStateUpdateInput {
     state: RecordingStateInput,
     stop_code: Option<StopCodeInput>,
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 enum ServerRequestInput {
     Offer(Label),
     Renegotiate(Label),
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 enum ServerResponseInput {
     StartRecording { ok: bool },
     StopRecording { ok: bool },
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 enum SessionIdInput {
     Integer(i16),
     String(Label),
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 enum StreamTypeInput {
     Audio,
     Camera,
     Screen,
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 struct SessionInfoInput {
     is_talking: Option<bool>,
     is_featured: Option<bool>,
@@ -279,7 +276,7 @@ struct SessionInfoInput {
     is_raising_hand: Option<bool>,
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 struct RecordingStateInput {
     recording: Option<bool>,
     audio: Option<bool>,
@@ -296,7 +293,7 @@ enum StopCodeInput {
     DiskSpaceExhausted,
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 enum JsonPayloadInput {
     Bool(bool),
     Number(u8),
@@ -304,14 +301,14 @@ enum JsonPayloadInput {
     Tagged { kind: Label, value: u8 },
 }
 
-#[derive(Debug, Clone, Arbitrary)]
+#[derive(Debug, Arbitrary)]
 struct RecordingOptionsInput {
     audio: Option<bool>,
     video: Option<bool>,
     transcription: Option<bool>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Label(String);
 
 impl<'a> Arbitrary<'a> for Label {
@@ -327,66 +324,198 @@ impl<'a> Arbitrary<'a> for Label {
 }
 
 fuzz_target!(|scenario: Scenario| {
-    let mut core = ProtocolCore::new();
+    let mut session = Session::default();
+    let HandshakeInput {
+        welcome,
+        extra_events,
+        negotiation_followup,
+    } = scenario.handshake;
+    let mut events = vec![ServerEventInput::Welcome(welcome)];
+    events.extend(extra_events);
 
-    connect_core(&mut core, &scenario.connect);
-
-    if let Some(frame) = initial_handshake_frame(&scenario.handshake) {
-        let commands = core.on_ws_message(&frame);
-        process_negotiation_followup(
-            &mut core,
-            &commands,
-            scenario.handshake.negotiation_followup,
-        );
-    }
+    session.connect(&scenario.connect);
+    session.open_socket();
+    session.receive(events, negotiation_followup);
 
     for step in scenario.steps {
         match step {
+            Step::WsOpen => session.open_socket(),
             Step::ServerBatch {
                 batch,
                 negotiation_followup,
-            } => {
-                if let Some(frame) = batch.frame_for_state(core.state()) {
-                    let commands = core.on_ws_message(&frame);
-                    process_negotiation_followup(&mut core, &commands, negotiation_followup);
-                }
-            }
+            } => session.receive(batch.events, negotiation_followup),
             Step::TransportReady => {
-                let _ = core.on_transport_ready();
+                let commands = session.host.on_transport_ready(&mut session.core);
+                session.settle(&commands);
             }
             Step::Timer(timer) => {
-                let _ = core.on_timer(timer.id());
+                let id = session.timer_id(timer);
+                let commands = session.host.on_timer(&mut session.core, id);
+                session.settle(&commands);
             }
-            Step::WsClose(close_code) => {
-                let _ = core.on_ws_close(close_code.code());
+            Step::WsClose(close) => {
+                let commands = session.host.on_ws_close(&mut session.core, close.code());
+                session.settle(&commands);
             }
             Step::Disconnect => {
-                let _ = core.disconnect();
+                let commands = session.core.disconnect();
+                session.settle(&commands);
             }
             Step::StartRecording { options, followup } => {
-                let commands = core.start_recording(options.into_protocol());
-                process_pending_request_followup(
-                    &mut core,
-                    commands.as_slice(),
-                    PendingRequestKind::StartRecording,
-                    followup,
-                );
+                let commands = session.core.start_recording(options.into_protocol());
+                session.settle_request(&commands, ServerResponse::StartRecording, followup);
             }
             Step::StopRecording { followup } => {
-                let commands = core.stop_recording();
-                process_pending_request_followup(
-                    &mut core,
-                    commands.as_slice(),
-                    PendingRequestKind::StopRecording,
-                    followup,
-                );
+                let commands = session.core.stop_recording();
+                session.settle_request(&commands, ServerResponse::StopRecording, followup);
             }
-            Step::Connect(connect) => {
-                connect_core(&mut core, &connect);
-            }
+            Step::Connect(connect) => session.connect(&connect),
         }
     }
 });
+
+/// Protocol core and virtual host.
+#[derive(Default)]
+struct Session {
+    core: ProtocolCore,
+    host: VirtualHost,
+    /// Counter for unique server request identifiers.
+    server_requests: u32,
+}
+
+impl Session {
+    fn settle(&mut self, commands: &[Command]) {
+        assert_eq!(self.host.settle(&mut self.core, commands), Ok(()));
+    }
+
+    fn connect(&mut self, connect: &ConnectInput) {
+        let commands = self.core.connect(
+            format!(
+                "wss://{}.example.test{CHANNEL_PATH}",
+                connect.url_room.prefixed("room-")
+            ),
+            connect.jwt.prefixed("jwt-"),
+            connect
+                .auth_room
+                .as_ref()
+                .map(|room| room.prefixed("room-")),
+        );
+        self.settle(&commands);
+    }
+
+    fn open_socket(&mut self) {
+        let commands = self.host.on_ws_open(&mut self.core);
+        self.settle(&commands);
+    }
+
+    fn receive(&mut self, events: Vec<ServerEventInput>, followup: NegotiationFollowup) {
+        let envelopes = events
+            .into_iter()
+            .map(|event| self.envelope(event))
+            .collect();
+        let commands = self.deliver(envelopes);
+        if matches!(followup, NegotiationFollowup::Ignore) {
+            return;
+        }
+        for command in &commands {
+            if let Command::ApplyNegotiation {
+                request_id, kind, ..
+            } = command
+            {
+                let answer = self
+                    .core
+                    .submit_negotiation_answer(request_id, *kind, ANSWER_SDP);
+                self.settle(&answer);
+            }
+        }
+    }
+
+    fn settle_request(
+        &mut self,
+        commands: &[Command],
+        response: fn(RecordingActionResult) -> ServerResponse,
+        followup: PendingRequestFollowup,
+    ) {
+        self.settle(commands);
+        let Some(Command::BeginPendingRequest { request }) = commands.first() else {
+            return;
+        };
+        let ok = match followup {
+            PendingRequestFollowup::Ignore => return,
+            PendingRequestFollowup::ResolveFailure => false,
+            PendingRequestFollowup::ResolveSuccess => true,
+        };
+        self.deliver(vec![ServerEnvelope::Response {
+            response_to: request.request_id.clone(),
+            response: response(RecordingActionResult { ok }),
+        }]);
+    }
+
+    /// Sends a server message batch. Ignored for connecting sockets.
+    fn deliver(&mut self, envelopes: Vec<ServerEnvelope>) -> Vec<Command> {
+        if self.host.socket == Socket::Connecting {
+            return Vec::new();
+        }
+        let Ok(frame) = encode_server_frame(envelopes) else {
+            return Vec::new();
+        };
+        let commands = self.core.on_ws_message(&frame);
+        self.settle(&commands);
+        commands
+    }
+
+    fn envelope(&mut self, event: ServerEventInput) -> ServerEnvelope {
+        ServerEnvelope::Message(match event {
+            ServerEventInput::Welcome(welcome) => ServerMessage::Welcome(welcome.into_protocol()),
+            ServerEventInput::Tracks(bindings) => ServerMessage::Tracks(bindings.into_protocol()),
+            ServerEventInput::PeerInfo(info) => ServerMessage::PeerInfo(info.into_protocol()),
+            ServerEventInput::PeerJoined(info) => ServerMessage::PeerJoined(info.into_protocol()),
+            ServerEventInput::PeerLeft(user_id) => ServerMessage::PeerLeft(PeerLeftPayload {
+                user_id: user_id.into_protocol("peer-"),
+            }),
+            ServerEventInput::Broadcast(broadcast) => {
+                ServerMessage::Broadcast(broadcast.into_protocol())
+            }
+            ServerEventInput::RecordingChange(update) => {
+                ServerMessage::RecordingChange(update.into_protocol())
+            }
+            ServerEventInput::Request(request) => {
+                self.server_requests += 1;
+                return ServerEnvelope::Request {
+                    request_id: RequestId::new(self.server_requests.to_string()),
+                    request: request.into_protocol(),
+                };
+            }
+            ServerEventInput::Response { request, response } => {
+                return ServerEnvelope::Response {
+                    response_to: self.pending_request(request).map_or_else(
+                        || RequestId::new(UNKNOWN_REQUEST_ID),
+                        |(request_id, _)| request_id.clone(),
+                    ),
+                    response: response.into_protocol(),
+                };
+            }
+        })
+    }
+
+    fn timer_id(&self, timer: TimerInput) -> u32 {
+        match timer {
+            TimerInput::Recovery => RECOVERY_TIMER_ID,
+            TimerInput::BatchFlush => TIMER_ID_BATCH_FLUSH,
+            TimerInput::RequestTimeout(index) => self
+                .pending_request(index)
+                .map_or(INVALID_TIMER_ID, |(_, timer)| *timer),
+            TimerInput::Invalid => INVALID_TIMER_ID,
+        }
+    }
+
+    fn pending_request(&self, index: u8) -> Option<(&RequestId, &u32)> {
+        let pending = &self.host.pending_requests;
+        pending
+            .iter()
+            .nth(usize::from(index).checked_rem(pending.len())?)
+    }
+}
 
 fn arbitrary_vec<'a, T: Arbitrary<'a>>(
     u: &mut Unstructured<'a>,
@@ -398,129 +527,6 @@ fn arbitrary_vec<'a, T: Arbitrary<'a>>(
         values.push(u.arbitrary()?);
     }
     Ok(values)
-}
-
-fn connect_core(core: &mut ProtocolCore, connect: &ConnectInput) {
-    let _ = core.connect(
-        format!(
-            "wss://{}.example.test{CHANNEL_PATH}",
-            connect.url_room.prefixed("room-")
-        ),
-        connect.jwt.prefixed("jwt-"),
-        connect
-            .auth_room
-            .as_ref()
-            .map(|room| room.prefixed("room-")),
-    );
-    let _ = core.on_ws_open();
-}
-
-fn initial_handshake_frame(handshake: &HandshakeInput) -> Option<String> {
-    let mut batch = vec![
-        ServerMessage::Welcome(handshake.welcome.clone().into_protocol())
-            .into_envelope()
-            .ok()?,
-    ];
-    for event in &handshake.extra_events {
-        batch.push(
-            event
-                .clone()
-                .into_envelope(ConnectionState::Authenticated)?
-                .into_envelope()
-                .ok()?,
-        );
-    }
-    serde_json::to_string(&batch).ok()
-}
-
-impl BatchInput {
-    fn frame_for_state(&self, state: ConnectionState) -> Option<String> {
-        let mut batch = Vec::new();
-        for event in &self.events {
-            batch.push(event.clone().into_envelope(state)?.into_envelope().ok()?);
-        }
-        if batch.is_empty() {
-            return None;
-        }
-        serde_json::to_string(&batch).ok()
-    }
-}
-
-impl ServerEventInput {
-    fn into_envelope(self, state: ConnectionState) -> Option<ServerEnvelope> {
-        match self {
-            Self::Tracks(bindings) => Some(ServerEnvelope::Message(ServerMessage::Tracks(
-                bindings.into_protocol(),
-            ))),
-            Self::PeerInfo(info)
-                if matches!(
-                    state,
-                    ConnectionState::Connecting
-                        | ConnectionState::Recovering
-                        | ConnectionState::Authenticated
-                        | ConnectionState::Connected
-                ) =>
-            {
-                Some(ServerEnvelope::Message(ServerMessage::PeerInfo(
-                    info.into_protocol(),
-                )))
-            }
-            Self::PeerJoined(info)
-                if matches!(
-                    state,
-                    ConnectionState::Authenticated | ConnectionState::Connected
-                ) =>
-            {
-                Some(ServerEnvelope::Message(ServerMessage::PeerJoined(
-                    info.into_protocol(),
-                )))
-            }
-            Self::PeerLeft(user_id)
-                if matches!(
-                    state,
-                    ConnectionState::Connecting
-                        | ConnectionState::Recovering
-                        | ConnectionState::Authenticated
-                        | ConnectionState::Connected
-                ) =>
-            {
-                Some(ServerEnvelope::Message(ServerMessage::PeerLeft(
-                    PeerLeftPayload {
-                        user_id: user_id.into_protocol("peer-"),
-                    },
-                )))
-            }
-            Self::Broadcast(broadcast) => Some(ServerEnvelope::Message(ServerMessage::Broadcast(
-                broadcast.into_protocol(),
-            ))),
-            Self::RecordingChange(update) => Some(ServerEnvelope::Message(
-                ServerMessage::RecordingChange(update.into_protocol()),
-            )),
-            Self::Request(request)
-                if matches!(
-                    state,
-                    ConnectionState::Authenticated | ConnectionState::Connected
-                ) =>
-            {
-                Some(ServerEnvelope::Request {
-                    request_id: RequestId::new(String::from(REQUEST_ID_SEED)),
-                    request: request.into_protocol(),
-                })
-            }
-            Self::Response(response)
-                if matches!(
-                    state,
-                    ConnectionState::Authenticated | ConnectionState::Connected
-                ) =>
-            {
-                Some(ServerEnvelope::Response {
-                    response_to: RequestId::new(String::from(REQUEST_ID_SEED)),
-                    response: response.into_protocol(),
-                })
-            }
-            _ => None,
-        }
-    }
 }
 
 impl WelcomeInput {
@@ -722,17 +728,6 @@ impl Label {
     }
 }
 
-impl TimerInput {
-    fn id(self) -> u32 {
-        match self {
-            Self::Recovery => RECOVERY_TIMER_ID,
-            Self::BatchFlush => TIMER_ID_BATCH_FLUSH,
-            Self::RequestTimeout => TIMER_ID_REQUEST_TIMEOUT_BASE,
-            Self::Invalid => INVALID_TIMER_ID,
-        }
-    }
-}
-
 impl CloseInput {
     fn code(self) -> u16 {
         match self {
@@ -746,66 +741,4 @@ impl CloseInput {
             Self::RoomFull => u16::from(WebSocketCloseCode::RoomFull),
         }
     }
-}
-
-fn process_negotiation_followup(
-    core: &mut ProtocolCore,
-    commands: &[Command],
-    followup: NegotiationFollowup,
-) {
-    if !matches!(followup, NegotiationFollowup::Answer) {
-        return;
-    }
-    for command in commands {
-        if let Command::ApplyNegotiation {
-            request_id, kind, ..
-        } = command
-        {
-            let _ = core.submit_negotiation_answer(request_id, *kind, ANSWER_SDP);
-        }
-    }
-}
-
-fn process_pending_request_followup(
-    core: &mut ProtocolCore,
-    commands: &[Command],
-    kind: PendingRequestKind,
-    followup: PendingRequestFollowup,
-) {
-    let Some(Command::BeginPendingRequest { request }) = commands.first() else {
-        return;
-    };
-    if let Some(frame) = pending_request_response_frame(&request.request_id, kind, followup) {
-        let _ = core.on_ws_message(&frame);
-    }
-}
-
-fn pending_request_response_frame(
-    request_id: &RequestId,
-    kind: PendingRequestKind,
-    followup: PendingRequestFollowup,
-) -> Option<String> {
-    let ok = match followup {
-        PendingRequestFollowup::Ignore => return None,
-        PendingRequestFollowup::ResolveFailure => false,
-        PendingRequestFollowup::ResolveSuccess => true,
-    };
-
-    let response = match kind {
-        PendingRequestKind::StartRecording => {
-            ServerResponse::StartRecording(RecordingActionResult { ok })
-        }
-        PendingRequestKind::StopRecording => {
-            ServerResponse::StopRecording(RecordingActionResult { ok })
-        }
-    };
-
-    let envelope = ServerEnvelope::Response {
-        response_to: request_id.clone(),
-        response,
-    }
-    .into_envelope()
-    .ok()?;
-
-    serde_json::to_string(&vec![envelope]).ok()
 }

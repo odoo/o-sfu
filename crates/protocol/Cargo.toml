@@ -15,6 +15,8 @@ version.workspace = true
 [features]
 default = ["client"]
 client = []
+# `host::test_support` requires client authentication encoding.
+test-support = ["client"]
 
 [dependencies]
 o-sfu-model.workspace = true
