@@ -18,8 +18,7 @@ use crate::{
     SessionOffer, SourceActivityRevision, SourceActivityUpdate, SourcePacketGate, SourceSyncPolicy,
     TransportAdapterError, TransportConsumerRoute, TransportMediaId, TransportResult,
     TransportSessionHealth, TransportSessionKey, TransportSourceKey, TransportTeardown,
-    WorkerMediaControlBatchOutcome,
-    route_control::reconcile_applied,
+    route_control::reconcile,
     sync::lock_unpoisoned,
     test_support::{
         DebugPacketGate, WorkerCommandLog, test_media_transport, test_media_transport_config,
@@ -502,10 +501,11 @@ async fn media_transport_plan_updates_source_route() {
 
 #[test]
 fn media_control_reconciliation_rejects_short_worker_results() {
-    let results = reconcile_applied(Ok(WorkerMediaControlBatchOutcome::Applied(vec![Ok(())])), 2);
+    let applied = vec![TransportResult::Ok(())];
+    assert_eq!(reconcile(Ok(applied.clone()), 1), Ok(applied.clone()));
     assert_eq!(
-        results,
-        vec![Err(TransportAdapterError::TransportUnavailable); 2]
+        reconcile(Ok(applied), 2),
+        Err(TransportAdapterError::TransportUnavailable)
     );
 }
 
@@ -1056,7 +1056,7 @@ async fn closed_relay_target_worker_is_removed_from_healthy_source() {
         &sample_rtp_parameters("relay-source", 64_000),
     )
     .await;
-    let _ = consume_audio(
+    let target_media_id = consume_audio(
         &adapter,
         &target_session,
         &source_session,
@@ -1071,17 +1071,33 @@ async fn closed_relay_target_worker_is_removed_from_healthy_source() {
     target_worker.wait_for_shutdown().await;
 
     // Forwarding the next activity revision finds the target queue closed.
+    let source = TransportSourceKey::new(source_session.clone(), source_media_id);
+    let route = TransportConsumerRoute::new(target_session, target_media_id, source.clone());
     let mut plan: MediaControlPlan<(), ()> = MediaControlPlan::default();
     plan.push_producer(
-        TransportSourceKey::new(source_session.clone(), source_media_id),
+        source,
         SourceActivityUpdate::new(
             ProducerActivity::Inactive,
             SourceActivityRevision::default().next(),
         ),
         (),
     );
+    // Two gates detect worker failures reported for only the first update.
+    for _ in 0..2 {
+        let gate = ConsumerRouteControl::new(route.clone()).packet_gate(SourcePacketGate::Open);
+        plan.push_consumer(gate, ());
+    }
+    let activity = ConsumerRouteControl::new(route).activity(ConsumerActivity::Active);
+    plan.push_consumer(activity, ());
     let outcome = adapter.apply_media_control(plan).await;
     assert!(matches!(outcome.producers.as_slice(), [((), Ok(()))]));
+    assert!(matches!(
+        outcome.consumers.as_slice(),
+        [((), first), ((), second), ((), third)]
+            if first.packet_gate_failed()
+                && second.packet_gate_failed()
+                && third.activity_failed()
+    ));
 
     assert_relay_target_counts(source_worker, source_media_id, 0, 0).await;
     assert!(

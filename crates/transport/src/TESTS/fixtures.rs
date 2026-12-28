@@ -22,7 +22,7 @@ pub(super) use crate::{
     ActiveSpeakerSource, Bitrate, CodecPreferences, MediaCodecFlags, ReceiverBweTargetUpdate,
     SessionBitrateLimits, SessionOffer, TransportAdapterError, TransportConsumerRoute,
     TransportMediaId, TransportResult, TransportSessionKey, TransportSourceKey,
-    commands::{RtcWorkerCommand, WorkerMediaControlBatch, WorkerMediaControlBatchOutcome},
+    commands::{RtcWorkerCommand, WorkerMediaControlBatch},
     test_support::{
         DebugPacketGate, test_media_transport_config, test_rtc_port_range,
         test_transport_session_key,
@@ -136,7 +136,7 @@ pub(super) async fn expect_initial_offer(
 pub(super) async fn apply_worker_media_control(
     adapter: &RtcWorker,
     batch: WorkerMediaControlBatch,
-) -> WorkerMediaControlBatchOutcome {
+) -> Vec<TransportResult<()>> {
     adapter
         .request_worker(|response| RtcWorkerCommand::ApplyMediaControlBatch { batch, response })
         .await
@@ -147,13 +147,9 @@ pub(super) async fn apply_receiver_bwe_batch(
     adapter: &RtcWorker,
     updates: impl IntoIterator<Item = ReceiverBweTargetUpdate>,
 ) -> Vec<TransportResult<()>> {
-    let outcome = apply_worker_media_control(
+    apply_worker_media_control(
         adapter,
         WorkerMediaControlBatch::ReceiverBwe(updates.into_iter().collect()),
     )
-    .await;
-    let WorkerMediaControlBatchOutcome::Applied(results) = outcome else {
-        panic!("receiver BWE batch should return applied results");
-    };
-    results
+    .await
 }

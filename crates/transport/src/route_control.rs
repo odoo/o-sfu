@@ -4,9 +4,9 @@ use tracing::{debug, warn};
 
 use super::{
     ConsumerActivity, MediaTransport, PacketLayerGate, ReceiverBweTargetUpdate, RtcWorkerCommand,
-    SourceActivityUpdate, SourcePacketGate, TransportAdapterError, TransportConsumerRoute,
-    TransportResult, TransportSourceKey, WorkerMediaControlBatch as WorkerBatch,
-    WorkerMediaControlBatchOutcome as WorkerBatchOutcome,
+    RtcWorkerResponse, SourceActivityUpdate, SourcePacketGate, TransportAdapterError,
+    TransportConsumerRoute, TransportResult, TransportSourceKey,
+    WorkerMediaControlBatch as WorkerBatch,
 };
 
 /// Maximum mutations in one synchronous worker command.
@@ -179,16 +179,15 @@ impl ConsumerRouteControlOutcome {
 
 /// Returns one result per planned item or fails the whole batch.
 ///
-/// A mismatched response shape has no safe positional mapping back to room
+/// Mismatched lengths have no safe positional mapping back to room
 /// completions.
-pub(super) fn reconcile_applied(
-    response: TransportResult<WorkerBatchOutcome>,
+pub(super) fn reconcile<T>(
+    response: TransportResult<Vec<T>>,
     expected: usize,
-) -> Vec<TransportResult<()>> {
+) -> TransportResult<Vec<T>> {
     match response {
-        Ok(WorkerBatchOutcome::Applied(results)) if results.len() == expected => results,
-        Err(error) => vec![Err(error); expected],
-        _ => vec![Err(UNAVAILABLE); expected],
+        Ok(results) if results.len() != expected => Err(UNAVAILABLE),
+        response => response,
     }
 }
 
@@ -291,10 +290,9 @@ impl<P, C> MediaControlExecution<P, C> {
                     .iter()
                     .map(|update| (update.session_key().clone(), update.target()))
                     .collect();
-                let response = transport
-                    .execute_batch(worker, WorkerBatch::ReceiverBwe(updates))
+                let results = transport
+                    .apply_batch(worker, details.len(), WorkerBatch::ReceiverBwe(updates))
                     .await;
-                let results = reconcile_applied(response, details.len());
                 for ((session_key, target), result) in details.into_iter().zip(results) {
                     match result {
                         Ok(()) => {}
@@ -319,10 +317,8 @@ impl<P, C> MediaControlExecution<P, C> {
         for (worker, controls) in take(&mut self.producers) {
             for controls in into_batches(controls) {
                 let (indexes, controls): (Vec<_>, Vec<_>) = controls.into_iter().unzip();
-                let response = transport
-                    .execute_batch(worker, WorkerBatch::ProducerActivity(controls))
-                    .await;
-                let results = reconcile_applied(response, indexes.len());
+                let batch = WorkerBatch::ProducerActivity(controls);
+                let results = transport.apply_batch(worker, indexes.len(), batch).await;
                 for (index, result) in indexes.into_iter().zip(results) {
                     self.producer_results[index].1 = result;
                 }
@@ -333,10 +329,8 @@ impl<P, C> MediaControlExecution<P, C> {
     async fn apply_gates(&mut self, transport: &MediaTransport) {
         for ((worker, source), updates) in take(&mut self.gates) {
             let (indexes, updates): (Vec<_>, Vec<_>) = updates.into_iter().unzip();
-            let response = transport
-                .execute_batch(worker, WorkerBatch::ConsumerGates { source, updates })
-                .await;
-            let results = reconcile_applied(response, indexes.len());
+            let batch = WorkerBatch::ConsumerGates { source, updates };
+            let results = transport.apply_batch(worker, indexes.len(), batch).await;
             for (index, result) in indexes.into_iter().zip(results) {
                 if let Err(error) = result {
                     let failure = ConsumerRouteControlFailure::PacketGate(error);
@@ -362,17 +356,12 @@ impl<P, C> MediaControlExecution<P, C> {
                     .map(|(index, control)| (*index, control.activity.is_some()))
                     .collect();
                 let controls = controls.into_iter().map(|(_, control)| control).collect();
-                let response = transport
-                    .execute_batch(worker, WorkerBatch::ConsumerFollowUp(controls))
-                    .await;
-                let results = match response {
-                    Ok(WorkerBatchOutcome::Consumers(results))
-                        if results.len() == indexes.len() =>
-                    {
-                        results
-                    }
-                    response => {
-                        let error = response.err().unwrap_or(UNAVAILABLE);
+                let results = transport
+                    .request_batch(worker, indexes.len(), |response| {
+                        RtcWorkerCommand::ApplyConsumerFollowUps { controls, response }
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
                         indexes
                             .iter()
                             .map(|(_, has_activity)| {
@@ -384,8 +373,7 @@ impl<P, C> MediaControlExecution<P, C> {
                                 ConsumerRouteControlOutcome(Some(failure))
                             })
                             .collect()
-                    }
-                };
+                    });
                 for ((index, _), result) in indexes.into_iter().zip(results) {
                     self.consumer_results[index].1 = result;
                 }
@@ -395,15 +383,27 @@ impl<P, C> MediaControlExecution<P, C> {
 }
 
 impl MediaTransport {
-    async fn execute_batch(
+    async fn request_batch<T>(
         &self,
         worker_index: usize,
-        batch: WorkerBatch,
-    ) -> TransportResult<WorkerBatchOutcome> {
+        expected: usize,
+        command: impl FnOnce(RtcWorkerResponse<Vec<T>>) -> RtcWorkerCommand,
+    ) -> TransportResult<Vec<T>> {
         let worker = self.worker_for_index(worker_index).ok_or(UNAVAILABLE)?;
-        worker
-            .request_worker(|response| RtcWorkerCommand::ApplyMediaControlBatch { batch, response })
-            .await
+        reconcile(worker.request_worker(command).await, expected)
+    }
+
+    async fn apply_batch(
+        &self,
+        worker_index: usize,
+        expected: usize,
+        batch: WorkerBatch,
+    ) -> Vec<TransportResult<()>> {
+        self.request_batch(worker_index, expected, |response| {
+            RtcWorkerCommand::ApplyMediaControlBatch { batch, response }
+        })
+        .await
+        .unwrap_or_else(|error| vec![Err(error); expected])
     }
 
     /// Applies a media-control plan and returns completions in insertion order.

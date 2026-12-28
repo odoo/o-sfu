@@ -7,13 +7,6 @@ use super::{
     fixtures::*,
 };
 
-fn assert_applied(outcome: WorkerMediaControlBatchOutcome) {
-    let WorkerMediaControlBatchOutcome::Applied(results) = outcome else {
-        panic!("worker media control should return applied results");
-    };
-    assert_eq!(results, [Ok(())]);
-}
-
 #[tokio::test]
 async fn rtc_metrics_track_live_transport_users_without_double_counting() {
     let adapter = TestRtcWorker::default();
@@ -358,7 +351,7 @@ async fn rtc_consumer_packet_gate_update_waits_for_live_rid_before_strict_aggreg
         &producer_session_key,
         source_media_id,
     );
-    assert_applied(
+    assert_eq!(
         apply_worker_media_control(
             &adapter,
             WorkerMediaControlBatch::ConsumerGates {
@@ -367,6 +360,7 @@ async fn rtc_consumer_packet_gate_update_waits_for_live_rid_before_strict_aggreg
             },
         )
         .await,
+        [Ok(())]
     );
 
     let route_entry = adapter
@@ -376,7 +370,7 @@ async fn rtc_consumer_packet_gate_update_waits_for_live_rid_before_strict_aggreg
         .expect("route entry should still exist after consumer gate update");
     assert_eq!(route_entry.effective_packet_gate, DebugPacketGate::Block);
 
-    assert_applied(
+    assert_eq!(
         apply_worker_media_control(
             &adapter,
             WorkerMediaControlBatch::ConsumerGates {
@@ -385,6 +379,7 @@ async fn rtc_consumer_packet_gate_update_waits_for_live_rid_before_strict_aggreg
             },
         )
         .await,
+        [Ok(())]
     );
 
     let route_entry = adapter

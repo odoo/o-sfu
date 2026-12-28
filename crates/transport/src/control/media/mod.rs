@@ -35,5 +35,5 @@ pub(super) struct AddSendMediaRequest<'a> {
 pub(super) use self::lifecycle::{
     worker_add_recv_media, worker_add_send_media, worker_remove_media,
 };
-pub use self::responses::apply_media_control_batch;
 pub(crate) use self::responses::apply_route_control_request;
+pub use self::responses::{apply_consumer_follow_ups, apply_media_control_batch};

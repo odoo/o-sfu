@@ -4,11 +4,10 @@ use o_sfu_telemetry::metrics::RtcRouteControlOutcome;
 use str0m::media::{Mid, Rid};
 
 use super::{
-    Bitrate, ConsumerActivity, ConsumerRouteControl, KeyframeRequestKind, ProducerActivity,
-    SourceActivityRevision, SourceActivityUpdate, SourceKeyframeRequest, TransportConsumerRoute,
-    TransportSourceKey, WorkerMediaControlBatch, WorkerMediaControlBatchOutcome,
-    apply_media_control_batch, apply_source_activity, arm_route_repair,
-    assert_consumer_packet_gate, drain_ready_sessions,
+    ConsumerActivity, ConsumerRouteControl, ConsumerRouteControlOutcome, KeyframeRequestKind,
+    ProducerActivity, SourceActivityRevision, SourceActivityUpdate, SourceKeyframeRequest,
+    TransportConsumerRoute, TransportSourceKey, apply_consumer_follow_ups, apply_source_activity,
+    arm_route_repair, assert_consumer_packet_gate, drain_ready_sessions,
     fixtures::{LocalVideoRoute, prepare_pending_selected_rid_route, set_consumer_packet_gate_at},
     install_video_route_with_gate, retry_source_kf, route_repair_is_armed,
     test_consumer_session_key,
@@ -118,14 +117,10 @@ fn inactive_selection_does_not_request_fallback_refresh() -> Result<(), &'static
         TransportSourceKey::new(route.source_session.clone(), route.src_media),
     );
     let now = Instant::now();
-    let _ = apply_media_control_batch(
+    let _ = apply_consumer_follow_ups(
         &mut route.state,
         &route.worker_metrics,
-        Bitrate::from_mbps(10),
-        now,
-        WorkerMediaControlBatch::ConsumerFollowUp(vec![
-            ConsumerRouteControl::new(consumer).activity(ConsumerActivity::Inactive),
-        ]),
+        vec![ConsumerRouteControl::new(consumer).activity(ConsumerActivity::Inactive)],
     );
     assert!(!route.observe_rid_ready(route.fallback_rid, false, now));
     assert!(drain_ready_sessions(&mut route.state).is_empty());
@@ -172,19 +167,12 @@ fn selected_keyframe_suppresses_sibling_fallback_for_that_packet() -> Result<(),
             PacketLayerGate::Rid(route.fallback_rid),
             now,
         );
-        let WorkerMediaControlBatchOutcome::Consumers(results) = apply_media_control_batch(
+        let results = apply_consumer_follow_ups(
             &mut route.state,
             &route.worker_metrics,
-            Bitrate::from_mbps(10),
-            now,
-            WorkerMediaControlBatch::ConsumerFollowUp(vec![
-                ConsumerRouteControl::new(selected_route).activity(activity),
-            ]),
-        ) else {
-            return Err("consumer activity should return consumer outcomes");
-        };
-        assert_eq!(results.len(), 1);
-        assert!(results.iter().all(|result| result.error().is_none()));
+            vec![ConsumerRouteControl::new(selected_route).activity(activity)],
+        );
+        assert_eq!(results, [ConsumerRouteControlOutcome::default()]);
         assert!(route.observe_rid_ready(route.selected_rid, true, now));
         route.assert_packet_gate(PacketLayerGate::Rid(route.selected_rid), None);
         assert_consumer_packet_gate(

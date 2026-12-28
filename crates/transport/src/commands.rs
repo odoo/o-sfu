@@ -268,7 +268,7 @@ impl RtcSessionOffer {
 
 /// Media-control items for one worker.
 ///
-/// The outcome holds one result per item, in item order.
+/// Responses contain one result per item in input order.
 #[derive(Debug)]
 pub enum WorkerMediaControlBatch {
     ReceiverBwe(Vec<ReceiverBweTargetUpdate>),
@@ -277,13 +277,6 @@ pub enum WorkerMediaControlBatch {
         source: TransportSourceKey,
         updates: Vec<(TransportConsumerRoute, PacketLayerGate)>,
     },
-    ConsumerFollowUp(Vec<ConsumerRouteControl>),
-}
-
-#[derive(Debug)]
-pub enum WorkerMediaControlBatchOutcome {
-    Applied(Vec<TransportResult<()>>),
-    Consumers(Vec<ConsumerRouteControlOutcome>),
 }
 
 /// Fire-and-forget control between the workers of one relay.
@@ -424,7 +417,14 @@ pub enum RtcWorkerCommand {
     },
     ApplyMediaControlBatch {
         batch: WorkerMediaControlBatch,
-        response: RtcWorkerResponse<WorkerMediaControlBatchOutcome>,
+        response: RtcWorkerResponse<Vec<TransportResult<()>>>,
+    },
+    /// apply activity then keyframe steps to consumer routes
+    ///
+    /// the reply holds one outcome per control, in input order
+    ApplyConsumerFollowUps {
+        controls: Vec<ConsumerRouteControl>,
+        response: RtcWorkerResponse<Vec<ConsumerRouteControlOutcome>>,
     },
     RouteControl(RouteControlRequest),
     RegisterTcpOutbox {
@@ -456,6 +456,7 @@ impl RtcWorkerCommand {
             | Self::AddRecvMedia { .. }
             | Self::AddSendMedia { .. }
             | Self::ApplyMediaControlBatch { .. }
+            | Self::ApplyConsumerFollowUps { .. }
             | Self::RouteControl(_)
             | Self::RegisterTcpOutbox { .. } => None,
             #[cfg(any(test, feature = "test-support"))]
@@ -475,6 +476,7 @@ impl RtcWorkerCommand {
             | Self::AddRecvMedia { .. }
             | Self::AddSendMedia { .. }
             | Self::ApplyMediaControlBatch { .. }
+            | Self::ApplyConsumerFollowUps { .. }
             | Self::RouteControl(_)
             | Self::RegisterTcpOutbox { .. } => false,
             // A probe may seed session or remote-address indexes.

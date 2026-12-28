@@ -99,7 +99,7 @@ use std::{ptr, sync::Arc, time::Duration};
 pub use build::MediaTransportBuildError;
 pub(crate) use commands::{
     ParsedSessionAnswer, RtcSessionOffer, RtcWorkerCommand, RtcWorkerResponse,
-    WorkerMediaControlBatch, WorkerMediaControlBatchOutcome,
+    WorkerMediaControlBatch,
 };
 pub use config::{MediaTransportConfig, MediaTransportDeps};
 pub(crate) use negotiator::RtpProfile;

@@ -67,15 +67,17 @@ impl MediaTransport {
 
 #[cfg(test)]
 fn command_items(command: &RtcWorkerCommand) -> Option<(&'static str, usize)> {
-    use WorkerMediaControlBatch::{ConsumerFollowUp, ConsumerGates, ProducerActivity, ReceiverBwe};
+    use WorkerMediaControlBatch::{ConsumerGates, ProducerActivity, ReceiverBwe};
 
     match command {
         RtcWorkerCommand::ApplyMediaControlBatch { batch, .. } => Some(match batch {
             ReceiverBwe(updates) => ("bwe", updates.len()),
             ProducerActivity(controls) => ("producer", controls.len()),
             ConsumerGates { updates, .. } => ("gates", updates.len()),
-            ConsumerFollowUp(controls) => ("consumer", controls.len()),
         }),
+        RtcWorkerCommand::ApplyConsumerFollowUps { controls, .. } => {
+            Some(("consumer", controls.len()))
+        }
         RtcWorkerCommand::SourceDiagnosticsSnapshot {
             transport_media_ids,
             ..
