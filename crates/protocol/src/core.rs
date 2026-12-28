@@ -665,6 +665,11 @@ fn next_recovery_delay(current_delay_ms: u32) -> u32 {
     (current_delay_ms.saturating_mul(3) / 2).min(MAX_RECOVERY_DELAY_MS)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[path = "core/TESTS/test_support.rs"]
+pub mod test_support;
+
 #[cfg(test)]
 #[path = "core/TESTS/mod.rs"]
 mod tests;

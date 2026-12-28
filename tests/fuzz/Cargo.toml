@@ -19,6 +19,7 @@ fuzz-targets = [
     "dep:o-sfu",
     "dep:o-sfu-core",
     "dep:o-sfu-protocol",
+    "o-sfu-protocol/test-support",
     "dep:serde_json",
 ]
 

@@ -10,6 +10,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+o-sfu-protocol = { path = "../../crates/protocol", default-features = false, features = ["test-support"] }
 o-sfu-rfc.workspace = true
 
 [lints]

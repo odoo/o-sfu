@@ -1,6 +1,6 @@
 pub(super) use super::{
     BATCH_FLUSH_TIMER_ID, Command, ConnectionState, NegotiationKind, ProtocolCore, ProtocolEvent,
-    RECOVERY_TIMER_ID, REQUEST_TIMEOUT_MS, StickyReplayState,
+    RECOVERY_TIMER_ID, REQUEST_TIMEOUT_MS, StickyReplayState, test_support::encode_server_frame,
 };
 pub(super) use crate::{
     shared::{
@@ -23,6 +23,7 @@ mod negotiation;
 mod recovery;
 mod requests;
 mod server_messages;
+mod virtual_host;
 
 pub(super) fn sample_welcome_payload() -> WelcomePayload {
     WelcomePayload {
@@ -73,15 +74,6 @@ pub(super) fn assert_sent_client_envelopes(commands: &[Command], expected: Vec<C
 
 pub(super) fn encode_server_batch(envelope: ServerEnvelope) -> Result<String, String> {
     encode_server_frame(vec![envelope])
-}
-
-fn encode_server_frame(envelopes: Vec<ServerEnvelope>) -> Result<String, String> {
-    let batch = envelopes
-        .into_iter()
-        .map(ServerEnvelope::into_envelope)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    serde_json::to_string(&batch).map_err(|error| error.to_string())
 }
 
 fn assert_rejected_unchanged(core: &ProtocolCore, frame: &str) {
