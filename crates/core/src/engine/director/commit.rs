@@ -262,7 +262,7 @@ pub(super) fn record_committed_selection_updates(
     updates: &[ConsumerPacketSelectionUpdate],
 ) {
     for update in updates {
-        if update.packet_gate.is_some() {
+        if update.selector_changed {
             let selector = observability::source_selection_kind(update.allocation.selector());
             room.metrics.room().source_selection_updates[selector].increment();
         }

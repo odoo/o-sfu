@@ -86,28 +86,37 @@ pub(in crate::engine) struct ConsumerPacketSelectionUpdate {
     pub(super) selected_estimated_bitrate: Option<Bitrate>,
     pub(super) upgrade: UpgradeChange,
     pub(super) interrupts_upgrade: bool,
-    pub(super) packet_gate: Option<SourcePacketGate>,
-    pub(super) route_activity_changed: bool,
-    pub(super) request_keyframe: bool,
+    pub(super) selector_changed: bool,
 }
 
 impl ConsumerPacketSelectionUpdate {
+    /// Returns room state changes with optional transport operations.
+    ///
     /// Returns `None` when the planned encoding has no negotiated RID.
-    pub(super) fn new(
+    pub(super) fn try_new(
         view: &ConsumerRouteView<'_>,
         plan: &RoutePlan,
         budget: ReceiverVideoBudgetDiagnostics,
-    ) -> Option<Self> {
+    ) -> Option<(Self, Option<ConsumerRouteControl>)> {
         let captured = view.allocation;
-        let packet_gate = if plan.allocation.selector() == captured.selector() {
-            None
-        } else {
+        let selector_changed = plan.allocation.selector() != captured.selector();
+        let packet_gate = if selector_changed {
             Some(packet_gate(
                 &view.source.descriptor,
                 plan.allocation.selector(),
             )?)
+        } else {
+            None
         };
-        Some(Self {
+        let activity = (plan.allocation.pause_reason() != captured.pause_reason())
+            .then(|| ConsumerActivity::from_active(plan.allocation.allows_delivery()));
+        let control = ConsumerRouteControl::try_new(
+            view.route.clone(),
+            packet_gate,
+            activity,
+            plan.request_keyframe,
+        );
+        let update = Self {
             key: view.key.clone(),
             source_id: view.source.descriptor.source_id(),
             route: view.route.clone(),
@@ -121,26 +130,9 @@ impl ConsumerPacketSelectionUpdate {
                 UpgradeChange::Set(plan.pending_upgrade)
             },
             interrupts_upgrade: plan.interrupts_upgrade,
-            packet_gate,
-            route_activity_changed: plan.allocation.pause_reason() != captured.pause_reason(),
-            request_keyframe: plan.request_keyframe,
-        })
-    }
-
-    pub(super) const fn requires_media_transport_effect(&self) -> bool {
-        self.packet_gate.is_some() || self.route_activity_changed || self.request_keyframe
-    }
-
-    pub(in crate::engine) fn route_control(&self) -> ConsumerRouteControl {
-        let mut control =
-            ConsumerRouteControl::new(self.route.clone()).request_keyframe(self.request_keyframe);
-        if self.route_activity_changed {
-            control = control.activity(ConsumerActivity::from_active(self.route_active()));
-        }
-        if let Some(packet_gate) = &self.packet_gate {
-            control = control.packet_gate(packet_gate.clone());
-        }
-        control
+            selector_changed,
+        };
+        Some((update, control))
     }
 
     pub(in crate::engine) const fn route_active(&self) -> bool {

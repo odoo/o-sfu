@@ -169,9 +169,11 @@ impl RoomRouteEffects {
         let target = activity.target();
         let active = activity.active();
         self.0.push_consumer(
-            ConsumerRouteControl::new(target.transport_route().clone())
-                .activity(ConsumerActivity::from_active(active))
-                .request_keyframe(target.request_keyframe_after_activity(active)),
+            ConsumerRouteControl::activity(
+                target.transport_route().clone(),
+                ConsumerActivity::from_active(active),
+                target.request_keyframe_after_activity(active),
+            ),
             ConsumerRouteFinish::Activity(activity),
         );
     }
@@ -183,28 +185,29 @@ impl RoomRouteEffects {
         active: bool,
     ) {
         self.0.push_consumer(
-            ConsumerRouteControl::new(route.clone())
-                .activity(ConsumerActivity::from_active(active))
-                .request_keyframe(active && kind == MediaKind::Video),
+            ConsumerRouteControl::activity(
+                route.clone(),
+                ConsumerActivity::from_active(active),
+                active && kind == MediaKind::Video,
+            ),
             ConsumerRouteFinish::SetupActivity(route, active),
         );
     }
 
     pub(super) fn keyframe(&mut self, target: ConsumerRouteTarget) {
         self.0.push_consumer(
-            ConsumerRouteControl::new(target.transport_route().clone()).request_keyframe(true),
+            ConsumerRouteControl::keyframe(target.transport_route().clone()),
             ConsumerRouteFinish::Keyframe(target),
         );
     }
 
     pub(in crate::engine) fn source_policy_update(
         &mut self,
+        control: ConsumerRouteControl,
         update: ConsumerPacketSelectionUpdate,
     ) {
-        self.0.push_consumer(
-            update.route_control(),
-            ConsumerRouteFinish::SourcePolicy(update),
-        );
+        self.0
+            .push_consumer(control, ConsumerRouteFinish::SourcePolicy(update));
     }
 
     pub(in crate::engine) fn set_receiver_bwe_targets(

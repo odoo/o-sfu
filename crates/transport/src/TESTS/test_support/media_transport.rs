@@ -75,8 +75,8 @@ fn command_items(command: &RtcWorkerCommand) -> Option<(&'static str, usize)> {
             ProducerActivity(controls) => ("producer", controls.len()),
             ConsumerGates { updates, .. } => ("gates", updates.len()),
         }),
-        RtcWorkerCommand::ApplyConsumerFollowUps { controls, .. } => {
-            Some(("consumer", controls.len()))
+        RtcWorkerCommand::ApplyConsumerFollowUps { updates, .. } => {
+            Some(("consumer", updates.len()))
         }
         RtcWorkerCommand::SourceDiagnosticsSnapshot {
             transport_media_ids,
