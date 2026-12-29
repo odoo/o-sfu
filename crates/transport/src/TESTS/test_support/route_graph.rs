@@ -113,7 +113,7 @@ impl<'a> MediaWorkerScenario<'a> {
         )
     }
 
-    fn install_destination(
+    pub fn install_destination(
         &mut self,
         src_media: TransportMediaId,
         session_key: TransportSessionKey,

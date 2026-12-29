@@ -6,6 +6,11 @@
 use std::time::Instant;
 
 use o_sfu_model::UserId;
+use o_sfu_rfc::rtp::CodecName;
+use o_sfu_router::{
+    MediaKind,
+    rtp::{MediaFormat, MediaStream, PayloadType},
+};
 use str0m::{
     media::{KeyframeRequestKind, Mid, Rid},
     rtp::Ssrc,
@@ -18,7 +23,7 @@ use super::{
         state::{PacketLoopState, relay_registry::RelayTargetId, route_control::PacketLayerGate},
     },
     collect_ready_session_keys,
-    route_graph::MediaWorkerScenario,
+    route_graph::{MediaWorkerScenario, prepare_source_session_with_rid},
     test_transport_session_key,
 };
 use crate::{TransportMediaId, TransportSessionKey};
@@ -68,6 +73,34 @@ pub fn install_video_route_with_gate(
 ) -> TransportMediaId {
     let mut scenario = MediaWorkerScenario::new(state);
     scenario.destination_with_gate(src_media, dst_key.clone(), dst_mid, packet_gate)
+}
+
+/// Registers VP8 `cam-up` and `cam-down` media waiting for `rid` keyframes.
+pub fn install_vp8_route_awaiting_keyframe(
+    state: &mut PacketLoopState,
+    src_key: &TransportSessionKey,
+    dst_key: TransportSessionKey,
+    rid: Rid,
+) -> TransportMediaId {
+    let src_mid = Mid::from("cam-up");
+    let src_media = prepare_source_session_with_rid(state, src_key, src_mid, 4_321, Some(rid));
+    let format = MediaFormat::new(
+        MediaKind::Video,
+        CodecName::Vp8,
+        PayloadType::new(111),
+        90_000,
+    );
+    state
+        .routes
+        .refresh_packet_inspector(src_media, &MediaStream::new(vec![format], vec![], vec![]));
+    MediaWorkerScenario::new(state).install_destination(
+        src_media,
+        dst_key,
+        Mid::from("cam-down"),
+        PacketLayerGate::Block,
+        Some(PacketLayerGate::Rid(rid)),
+    );
+    src_media
 }
 
 pub fn assert_remote_keyframe_command(
