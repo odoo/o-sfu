@@ -7,7 +7,7 @@
 use std::{
     any::Any,
     cell::Cell,
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, PoisonError,
@@ -18,7 +18,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use o_sfu_rfc::tcp_framing::TcpFrame;
 use o_sfu_telemetry::metrics::WorkerMetrics;
 use tokio::{
     runtime::Builder as TokioRuntimeBuilder,
@@ -48,6 +47,7 @@ use crate::{
     TransportQualitySnapshot, TransportSessionHealth, TransportSessionKey,
     TransportSourceDiagnosticsSnapshot, TransportWorkerPressureSnapshot, UfragWorkerMap,
     packet_loop::{IngressPacket, RtcIngress},
+    state::demux::RemoteTransportAddr,
 };
 
 /// Values that differ per worker. Everything else passed to [`RtcWorker::start`] is
@@ -414,23 +414,24 @@ impl RtcWorker {
         !self.handle.terminal.load(Ordering::Acquire)
     }
 
-    /// Registers a TCP stream to this worker. The `outbox_tx` used to relay outgoing packets
+    /// Registers a connection that owns its socket to this worker, for the client seen at
+    /// `remote_addr`. The `outbox_tx` used to relay outgoing packets
     /// is handed over to the session identified by `ufrag`, which owns it from then on: the
-    /// stream ends when the session is dropped. The `ingress_tx` used to pass incoming
+    /// connection ends when the session is dropped. The `ingress_tx` used to pass incoming
     /// packets to the packet loop is returned.
     ///
     /// # Errors
     ///
     /// Returns [`TransportAdapterError::TransportUnavailable`] when no session of this worker
     /// uses `ufrag` (anymore), or when the worker can't be reached.
-    pub(crate) async fn register_tcp_stream(
+    pub(crate) async fn register_connection(
         &self,
-        peer_addr: SocketAddr,
+        remote_addr: RemoteTransportAddr,
         ufrag: String,
-        outbox_tx: mpsc::Sender<TcpFrame>,
+        outbox_tx: mpsc::Sender<Vec<u8>>,
     ) -> Result<mpsc::Sender<IngressPacket>, TransportAdapterError> {
-        self.request_worker(|response| RtcWorkerCommand::RegisterTcpOutbox {
-            peer_addr,
+        self.request_worker(|response| RtcWorkerCommand::RegisterOutbox {
+            remote_addr,
             ufrag,
             outbox_tx,
             response,

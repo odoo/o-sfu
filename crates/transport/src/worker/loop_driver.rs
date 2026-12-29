@@ -46,7 +46,7 @@ use super::{
         RtcWorkerConfig,
         commands::RtcWorkerCommand,
         control::{WorkerCommandContext, handle_worker_command},
-        egress::{RtcEgress, TcpEgress},
+        egress::{OutboxEgress, RtcEgress},
         packet_loop::{
             ForwardingEffects, IngressPacket, PacketForwarder, RtcIngress, drain_relay_packets,
             forwarded_packet::ForwardedPacket, ingress_routing::route_pkt_to_session_at,
@@ -123,7 +123,7 @@ pub(crate) struct PacketLoopApplyContext<'a> {
     pub config: &'a PacketLoopConfig,
     pub demux: &'a mut DemuxRecoveryState,
     pub ingress: &'a RtcIngress,
-    pub tcp_egress: &'a mut TcpEgress,
+    pub outboxes: &'a mut OutboxEgress,
 }
 
 impl<C: Str0mCalls> PacketLoopTurn<C> {
@@ -331,7 +331,7 @@ impl<C: Str0mCalls> PacketLoopTurn<C> {
                 let topology_may_change = command.may_change_demux_topology();
                 handle_worker_command(
                     context.packet_loop_state,
-                    context.tcp_egress,
+                    context.outboxes,
                     &WorkerCommandContext {
                         bitrate_registry: context.bitrate_registry,
                         snapshot_state: context.snapshot_state,
@@ -468,7 +468,7 @@ pub async fn run_packet_loop(
                     config: &config,
                     demux: &mut demux,
                     ingress: &shared_socket.ingress,
-                    tcp_egress: &mut shared_socket.egress.tcp,
+                    outboxes: &mut shared_socket.egress.outboxes,
                 },
                 input,
             );

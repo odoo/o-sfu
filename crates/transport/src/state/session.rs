@@ -1,8 +1,8 @@
 //! Session-local str0m state, queued negotiation and ingress accounting.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Instant};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
-use o_sfu_rfc::{rtp, tcp_framing::TcpFrame};
+use o_sfu_rfc::rtp;
 use str0m::{
     Rtc,
     media::{Mid, Rid},
@@ -14,7 +14,7 @@ use super::{
     super::{consumer_egress::ConsumerStreamStore, negotiator::SessionSdpNegotiationState},
     bitrate::MediaBitrateCounter,
 };
-use crate::Bitrate;
+use crate::{Bitrate, state::demux::RemoteTransportAddr};
 
 // Across str0m's three-second resend-cache window the local rate permits
 // 20_000 bytes. A maximally dense Generic NACK can therefore reference
@@ -52,10 +52,10 @@ pub(in super::super) struct RtcSessionState {
     pub(in super::super) egress_bitrate: Arc<MediaBitrateCounter>,
     /// local ICE fragment registered in demux recovery hints
     pub(in super::super) local_ice_ufrag: String,
-    /// Strong senders of the outboxes of the TCP streams serving this session. The egress
+    /// Strong senders of the outboxes of the connections serving this session. The egress
     /// only keeps weak handles, so dropping the session drops the senders, which closes
-    /// the channels and ends the streams.
-    pub(in super::super) tcp_outbox_tx_by_peer: HashMap<SocketAddr, mpsc::Sender<TcpFrame>>,
+    /// the channels and ends the connections.
+    pub(in super::super) outbox_tx_by_remote: HashMap<RemoteTransportAddr, mpsc::Sender<Vec<u8>>>,
     /// last desired receiver-side send bitrate for str0m BWE, retained to skip
     /// duplicate updates
     pub(in super::super) receiver_bwe_target: Option<Bitrate>,
@@ -76,15 +76,15 @@ pub(in super::super) struct RtcSessionState {
 }
 
 impl RtcSessionState {
-    /// Makes this session the owner of the outbox of the TCP stream of `peer_addr`.
-    pub(in super::super) fn attach_tcp_outbox(
+    /// Makes this session the owner of the outbox of the connection serving `remote_addr`.
+    pub(in super::super) fn attach_outbox(
         &mut self,
-        peer_addr: SocketAddr,
-        outbox_tx: mpsc::Sender<TcpFrame>,
+        remote_addr: RemoteTransportAddr,
+        outbox_tx: mpsc::Sender<Vec<u8>>,
     ) {
-        self.tcp_outbox_tx_by_peer
+        self.outbox_tx_by_remote
             .retain(|_, outbox_tx| !outbox_tx.is_closed());
-        self.tcp_outbox_tx_by_peer.insert(peer_addr, outbox_tx);
+        self.outbox_tx_by_remote.insert(remote_addr, outbox_tx);
     }
 
     pub(in super::super) fn prepare_rtp_input(&mut self, packet: &[u8]) {

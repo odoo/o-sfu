@@ -9,6 +9,7 @@ use std::{
 use o_sfu_telemetry::metrics::{RtcTransportIoFailure, RuntimeMetrics};
 use serde_json::Value;
 use str0m::net::{Protocol, Transmit};
+use tokio::sync::mpsc;
 #[cfg(target_os = "linux")]
 use tokio::{
     task::{coop::has_budget_remaining, yield_now},
@@ -17,7 +18,7 @@ use tokio::{
 use tracing::instrument::WithSubscriber;
 
 use super::RtcEgress;
-use crate::{RtcUdpIoBackend, packet_loop::RtcUdpSocket};
+use crate::{RtcUdpIoBackend, packet_loop::RtcUdpSocket, state::demux::RemoteTransportAddr};
 #[cfg(target_os = "linux")]
 use crate::{packet_loop::RtcIngress, packet_loop::UdpReceiveTask};
 
@@ -121,6 +122,26 @@ async fn flush_preserves_order_and_capacity(
         metrics.worker_totals().transport_io_failures[RtcTransportIoFailure::SendOther],
         0
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn flush_hands_udp_output_to_the_outbox_of_its_destination() -> Result<(), Box<dyn Error>> {
+    let (mut egress, receiver, candidate, destination, _metrics) = sockets(RtcUdpIoBackend::Tokio)?;
+    let bound_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, candidate.port()));
+    // Nothing listens there: only the outbox can deliver.
+    let served = SocketAddr::from(([192, 0, 2, 1], 50_000));
+    let (outbox_tx, mut outbox_rx) = mpsc::channel(1);
+    egress
+        .outboxes
+        .register(RemoteTransportAddr::new(served, Protocol::Udp), &outbox_tx);
+    let mut staged = vec![
+        transmit(Protocol::Udp, candidate, served, b"outbox".to_vec()),
+        transmit(Protocol::Udp, candidate, destination, b"socket".to_vec()),
+    ];
+    egress.flush(&mut staged).await;
+    assert_eq!(outbox_rx.try_recv()?, b"outbox");
+    receive(&receiver, bound_addr, b"socket")?;
     Ok(())
 }
 

@@ -3,10 +3,14 @@ use std::net::SocketAddr;
 use str0m::net::{Protocol, Transmit};
 use tokio::sync::{mpsc, mpsc::error::TryRecvError};
 
-use super::TcpEgress;
+use super::{OutboxEgress, RemoteTransportAddr};
 
 fn local_addr(port: u16) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], port))
+}
+
+fn tcp(addr: SocketAddr) -> RemoteTransportAddr {
+    RemoteTransportAddr::new(addr, Protocol::Tcp)
 }
 
 fn tcp_transmit(destination: SocketAddr, payload: &[u8]) -> Transmit {
@@ -20,20 +24,20 @@ fn tcp_transmit(destination: SocketAddr, payload: &[u8]) -> Transmit {
 
 #[test]
 fn enqueue_delivers_to_registered_peer() {
-    let mut egress = TcpEgress::default();
+    let mut egress = OutboxEgress::default();
     let (p1_tx, mut p1_rx) = mpsc::channel(1);
     let (p2_tx, mut p2_rx) = mpsc::channel(1);
     let p1_addr = local_addr(8888);
     let p2_addr = local_addr(9999);
-    egress.register(p1_addr, &p1_tx);
-    egress.register(p2_addr, &p2_tx);
+    egress.register(tcp(p1_addr), &p1_tx);
+    egress.register(tcp(p2_addr), &p2_tx);
     egress.enqueue(tcp_transmit(p1_addr, b"for_peer_1"));
     egress.enqueue(tcp_transmit(p2_addr, b"for_peer_2"));
     assert_eq!(
         p1_rx
             .try_recv()
             .expect("p1 message was enqueued and should thus be received")
-            .payload(),
+            .as_slice(),
         b"for_peer_1"
     );
     assert_eq!(p1_rx.try_recv(), Err(TryRecvError::Empty));
@@ -41,7 +45,7 @@ fn enqueue_delivers_to_registered_peer() {
         p2_rx
             .try_recv()
             .expect("p2 message was enqueued and should thus be received")
-            .payload(),
+            .as_slice(),
         b"for_peer_2"
     );
     assert_eq!(p2_rx.try_recv(), Err(TryRecvError::Empty));
@@ -49,75 +53,62 @@ fn enqueue_delivers_to_registered_peer() {
 
 #[test]
 fn enqueue_drops_transmit_when_outbox_is_full() {
-    let mut egress = TcpEgress::default();
+    let mut egress = OutboxEgress::default();
     let (tx, mut rx) = mpsc::channel(1);
     let peer_addr = local_addr(8888);
-    egress.register(peer_addr, &tx);
+    egress.register(tcp(peer_addr), &tx);
     egress.enqueue(tcp_transmit(peer_addr, b"1"));
     egress.enqueue(tcp_transmit(peer_addr, b"2"));
     assert_eq!(
         rx.try_recv()
             .expect("message was enqueued and should thus be received")
-            .payload(),
+            .as_slice(),
         b"1"
     );
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
-    assert!(egress.outbox_tx_by_peer.contains_key(&peer_addr));
-}
-
-#[test]
-fn enqueue_reaps_peer_on_try_send_closed_error() {
-    let mut egress = TcpEgress::default();
-    let (tx, mut rx) = mpsc::channel(1);
-    let peer_addr = local_addr(8888);
-    egress.register(peer_addr, &tx);
-    assert!(egress.outbox_tx_by_peer.contains_key(&peer_addr));
-    rx.close();
-    egress.enqueue(tcp_transmit(peer_addr, b"hello"));
-    assert!(!egress.outbox_tx_by_peer.contains_key(&peer_addr));
-}
-
-#[test]
-fn register_reaps_closed_peers() {
-    let mut egress = TcpEgress::default();
-    let (tx, mut rx) = mpsc::channel(1);
-    let peer_addr = local_addr(8888);
-    egress.register(peer_addr, &tx);
-    assert!(egress.outbox_tx_by_peer.contains_key(&peer_addr));
-    rx.close();
-    let (other_tx, _other_rx) = mpsc::channel(1);
-    egress.register(local_addr(9999), &other_tx);
-    assert!(!egress.outbox_tx_by_peer.contains_key(&peer_addr));
+    assert!(egress.outbox_tx_by_remote.contains_key(&tcp(peer_addr)));
 }
 
 #[test]
 fn egress_does_not_keep_the_outbox_alive() {
-    let mut egress = TcpEgress::default();
+    let mut egress = OutboxEgress::default();
     let (tx, mut rx) = mpsc::channel(1);
-    egress.register(local_addr(8888), &tx);
+    egress.register(tcp(local_addr(8888)), &tx);
     drop(tx);
     assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
 }
 
 #[test]
-fn enqueue_reaps_peer_whose_owner_dropped_the_sender() {
-    let mut egress = TcpEgress::default();
+fn register_reaps_peers_whose_owner_dropped_the_sender() {
+    let mut egress = OutboxEgress::default();
     let (tx, _rx) = mpsc::channel(1);
     let peer_addr = local_addr(8888);
-    egress.register(peer_addr, &tx);
+    egress.register(tcp(peer_addr), &tx);
     drop(tx);
-    egress.enqueue(tcp_transmit(peer_addr, b"hello"));
-    assert!(!egress.outbox_tx_by_peer.contains_key(&peer_addr));
+    let (other_tx, _other_rx) = mpsc::channel(1);
+    egress.register(tcp(local_addr(9999)), &other_tx);
+    assert!(!egress.outbox_tx_by_remote.contains_key(&tcp(peer_addr)));
 }
 
 #[test]
-fn register_reaps_peers_whose_owner_dropped_the_sender() {
-    let mut egress = TcpEgress::default();
+fn closed_outbox_keeps_claiming_its_destination() {
+    let mut egress = OutboxEgress::default();
+    let (tx, mut rx) = mpsc::channel(1);
+    let peer_addr = local_addr(8888);
+    egress.register(tcp(peer_addr), &tx);
+    rx.close();
+    let transmit = tcp_transmit(peer_addr, b"hello");
+    assert!(egress.serves(&transmit));
+    drop(tx);
+    assert!(egress.serves(&transmit));
+    egress.enqueue(transmit);
+}
+
+#[test]
+fn outbox_serves_only_the_protocol_it_registered() {
+    let mut egress = OutboxEgress::default();
     let (tx, _rx) = mpsc::channel(1);
     let peer_addr = local_addr(8888);
-    egress.register(peer_addr, &tx);
-    drop(tx);
-    let (other_tx, _other_rx) = mpsc::channel(1);
-    egress.register(local_addr(9999), &other_tx);
-    assert!(!egress.outbox_tx_by_peer.contains_key(&peer_addr));
+    egress.register(RemoteTransportAddr::new(peer_addr, Protocol::Udp), &tx);
+    assert!(!egress.serves(&tcp_transmit(peer_addr, b"hello")));
 }
