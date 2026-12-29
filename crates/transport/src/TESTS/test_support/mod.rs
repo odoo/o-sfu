@@ -19,7 +19,8 @@ pub(super) use media_routes::{
     add_source_rid_stream, assert_consumer_packet_gate, assert_relay_target_add_command,
     assert_relay_target_remove_command, assert_remote_keyframe_command,
     assert_remote_packet_gate_command, drain_ready_sessions, install_video_route_with_gate,
-    test_consumer_session_key, test_consumer_session_key_on_worker, test_source_session_key,
+    install_vp8_route_awaiting_keyframe, test_consumer_session_key,
+    test_consumer_session_key_on_worker, test_source_session_key,
 };
 #[cfg(test)]
 pub(crate) use media_transport::WorkerCommandLog;

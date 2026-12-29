@@ -85,13 +85,13 @@ use super::{
             source_route::{DecoderDelivery, MediaRouteDestination},
         },
         test_support::{
-            DebugProbe, DebugProbeRequest, collect_ready_session_keys, observe_speech,
-            prepare_source_session_with_rid, remote_source_control, resolve_sample_packet,
-            sample_already_relayed_audio_packet_at, sample_already_relayed_packet,
-            sample_forwarded_packet, sample_forwarded_packet_with_audio_level,
-            sample_forwarded_packet_with_rid, sample_local_forwarded_packet,
-            sample_local_repaired_packet, sample_rtp_packet, serialize_stun_message,
-            test_transport_session_key,
+            DebugProbe, DebugProbeRequest, collect_ready_session_keys,
+            install_vp8_route_awaiting_keyframe, observe_speech, prepare_source_session_with_rid,
+            remote_source_control, resolve_sample_packet, sample_already_relayed_audio_packet_at,
+            sample_already_relayed_packet, sample_forwarded_packet,
+            sample_forwarded_packet_with_audio_level, sample_forwarded_packet_with_rid,
+            sample_local_forwarded_packet, sample_local_repaired_packet, sample_rtp_packet,
+            serialize_stun_message, test_transport_session_key,
         },
     },
     buffers::{MAX_RELAY_PACKETS_PER_ITERATION, PacketLoopBuffers},
@@ -1198,43 +1198,12 @@ fn selected_rid_keyframe_does_not_admit_an_earlier_delta_from_the_same_batch()
     let consumer_session = test_transport_session_key(188, 0, 191, UserId::Integer(192));
     let selected_rid = Rid::from("hi");
     let mut harness = PacketLoopHarness::new();
-    let src_media = prepare_source_session_with_rid(
+    install_vp8_route_awaiting_keyframe(
         &mut harness.state,
         &producer_session,
-        Mid::from("cam-up"),
-        4_321,
-        Some(selected_rid),
+        consumer_session,
+        selected_rid,
     );
-    harness.state.routes.refresh_packet_inspector(
-        src_media,
-        &RouterRtpParameters::new(
-            vec![MediaFormat::new(
-                RouterMediaKind::Video,
-                CodecName::Vp8,
-                PayloadType::new(111),
-                90_000,
-            )],
-            vec![],
-            vec![],
-        ),
-    );
-    let consumer_mid = Mid::from("cam-down");
-    harness
-        .state
-        .register_consumer_destination(src_media, |consumer_media| MediaRouteDestination {
-            dest_session: consumer_session,
-            dest_transport_media_id: consumer_media,
-            dest_stream: ConsumerStreamHandle::default(),
-            dest_mid: Some(consumer_mid),
-            dest_payload_type: None,
-            repair_enabled: false,
-            active: true,
-            delivery: DecoderDelivery::fixture(
-                true,
-                PacketLayerGate::Block,
-                Some(PacketLayerGate::Rid(selected_rid)),
-            ),
-        });
     let mut packets = [
         sample_forwarded_packet_with_rid(
             producer_session.clone(),
@@ -2425,19 +2394,12 @@ fn silent_audio_packets_are_dropped_from_routed_fanout_after_transport_activity_
     let mut harness = PacketLoopHarness::new();
     let packet_sink_registry = RoomPacketSinkRegistry::default();
     let src_media = register_producer_media(&mut harness.state, &producer_session, "aud-up");
-    let consumer_mid = Mid::from("aud-down");
-    harness
-        .state
-        .register_consumer_destination(src_media, |consumer_media| MediaRouteDestination {
-            dest_session: consumer_session.clone(),
-            dest_transport_media_id: consumer_media,
-            dest_stream: ConsumerStreamHandle::default(),
-            dest_mid: Some(consumer_mid),
-            dest_payload_type: None,
-            repair_enabled: false,
-            active: true,
-            delivery: DecoderDelivery::fixture(false, PacketLayerGate::Open, None),
-        });
+    register_open_consumer_route_fixture(
+        &mut harness.state,
+        &consumer_session,
+        "aud-down",
+        src_media,
+    );
     harness
         .buffers
         .pending_packets

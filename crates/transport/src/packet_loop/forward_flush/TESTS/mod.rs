@@ -6,11 +6,6 @@ use std::{
 };
 
 use o_sfu_model::UserId;
-use o_sfu_rfc::rtp::CodecName;
-use o_sfu_router::{
-    MediaKind as RouterMediaKind,
-    rtp::{MediaFormat, MediaStream, PayloadType},
-};
 use o_sfu_telemetry::metrics::{
     RtcRouteControlOutcome, RtpForwardDestinationKind, RuntimeMetrics, WorkerMetrics,
 };
@@ -27,13 +22,10 @@ use crate::{
         bitrate::MediaBitrateCounter,
         media_registry::RegisteredMediaHandle,
         relay_registry::{RelayPacketMailbox, RelayTargetId},
-        route_control::PacketLayerGate,
-        slots::ConsumerStreamHandle,
-        source_route::{DecoderDelivery, MediaRouteDestination},
     },
     test_support::{
-        prepare_source_session_with_rid, sample_forwarded_packet, sample_forwarded_packet_with_rid,
-        test_transport_session_key,
+        install_vp8_route_awaiting_keyframe, sample_forwarded_packet,
+        sample_forwarded_packet_with_rid, test_transport_session_key,
     },
 };
 
@@ -93,51 +85,6 @@ impl ForwardingHarness {
                 session_key: session.clone(),
                 mid: Some(Mid::from("aud-up")),
             })
-    }
-
-    fn register_video_with_pending_consumer(
-        &mut self,
-        producer: &TransportSessionKey,
-        consumer: TransportSessionKey,
-        selected_rid: Rid,
-    ) -> TransportMediaId {
-        let src_media = prepare_source_session_with_rid(
-            &mut self.state,
-            producer,
-            Mid::from("cam-up"),
-            4_321,
-            Some(selected_rid),
-        );
-        self.state.routes.refresh_packet_inspector(
-            src_media,
-            &MediaStream::new(
-                vec![MediaFormat::new(
-                    RouterMediaKind::Video,
-                    CodecName::Vp8,
-                    PayloadType::new(111),
-                    90_000,
-                )],
-                vec![],
-                vec![],
-            ),
-        );
-        self.state.register_incoming_bitrate_counter(
-            src_media,
-            Arc::new(MediaBitrateCounter::new(Instant::now())),
-        );
-        let consumer_mid = Mid::from("cam-down");
-        self.state
-            .register_consumer_destination(src_media, |consumer_media| MediaRouteDestination {
-                dest_session: consumer,
-                dest_transport_media_id: consumer_media,
-                dest_stream: ConsumerStreamHandle::default(),
-                dest_mid: Some(consumer_mid),
-                dest_payload_type: None,
-                repair_enabled: false,
-                active: true,
-                delivery: DecoderDelivery::new(true, PacketLayerGate::Rid(selected_rid)),
-            });
-        src_media
     }
 
     fn completed_scratch_capacities(&self) -> [usize; 5] {
@@ -276,7 +223,12 @@ fn batch_keeps_remote_demand_open_and_reuses_completed_observation_scratch()
         dirty_source_policy_channel_ids: Vec::new(),
         ..PacketForwarder::default()
     };
-    let src_media = harness.register_video_with_pending_consumer(&producer, consumer, selected_rid);
+    let src_media =
+        install_vp8_route_awaiting_keyframe(&mut harness.state, &producer, consumer, selected_rid);
+    harness.state.register_incoming_bitrate_counter(
+        src_media,
+        Arc::new(MediaBitrateCounter::new(Instant::now())),
+    );
     let (relay, mut relay_rx) = RelayPacketMailbox::channel_for_test();
     let target_id = RelayTargetId::new(1);
     // Remote demand stays open while the local decoder waits for refresh.
