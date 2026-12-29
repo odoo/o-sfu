@@ -119,6 +119,35 @@ export async function createPeerPage(context) {
     return page;
 }
 
+/** Makes the peer connections of `page` use TURN only. */
+export async function forceRelay(page) {
+    await page.evaluate(() => {
+        const PeerConnection = globalThis.RTCPeerConnection;
+        globalThis.RTCPeerConnection = class extends PeerConnection {
+            constructor(configuration) {
+                super({ ...configuration, iceTransportPolicy: "relay" });
+            }
+        };
+    });
+}
+
+/** Local candidate and byte counts of the candidate pair `page` uses. */
+export async function selectedRoute(page) {
+    const { media } = await peerMediaDiagnostics(page);
+    const report = (type, id) =>
+        media.stats.find((stat) => stat.type === type && (id === undefined || stat.id === id));
+    const pair = report("candidate-pair", report("transport")?.selectedCandidatePairId);
+    const local = pair && report("local-candidate", pair.localCandidateId);
+    return (
+        local && {
+            bytesReceived: pair.bytesReceived,
+            bytesSent: pair.bytesSent,
+            candidateType: local.candidateType,
+            relayProtocol: local.relayProtocol
+        }
+    );
+}
+
 export function observeNegotiations(page) {
     let requestCount = 0;
     page.on("websocket", (socket) => {
@@ -867,6 +896,7 @@ export async function spawnLiveServer({
     maxVideoBitrate,
     outboundQueueByteCapacity,
     uploadStopDwellMs,
+    turnCredential,
     codecFlags = {}
 }) {
     const portOffset = test.info().project.use.transport === "tcp" ? TCP_PROJECT_PORT_OFFSET : 0;
@@ -898,6 +928,11 @@ export async function spawnLiveServer({
     }
     if (uploadStopDwellMs !== undefined) {
         env.ROOM_UPLOAD_STOP_DWELL_MS = String(uploadStopDwellMs);
+    }
+    if (turnCredential !== undefined) {
+        env.TURN_BIND_ADDRESS = `${bindHost}:${rtcMaxPort + 2}`;
+        env.TURN_USERNAME = turnCredential.username;
+        env.TURN_PASSWORD = turnCredential.credential;
     }
     const child = spawn(
         "cargo",
@@ -939,6 +974,12 @@ export async function spawnLiveServer({
                         authKey,
                         child,
                         httpBaseUrl,
+                        iceServers: turnCredential && [
+                            {
+                                urls: `turn:${host}:${rtcMaxPort + 2}?transport=tcp`,
+                                ...turnCredential
+                            }
+                        ],
                         stop,
                         wsUrl: `ws://${host}:${bindPort}/`
                     };

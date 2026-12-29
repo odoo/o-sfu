@@ -5,6 +5,8 @@
 //! Only these two message kinds are needed by a client that allocates, binds a channel and
 //! relays media, so nothing else is recognised.
 
+use std::io::IoSlice;
+
 use thiserror::Error;
 
 use crate::stream_decoder::{Decoded, FrameCodec, StreamDecoder};
@@ -34,11 +36,62 @@ pub enum TurnFramingError {
     StunLengthNotAligned,
 }
 
-/// A complete message read from the stream, as raw bytes.
+/// A `ChannelData` message: application data exchanged on a channel bound by the client.
+#[derive(Debug, PartialEq)]
+pub struct ChannelData {
+    header: [u8; CHANNEL_DATA_HEADER_LENGTH],
+    payload: Vec<u8>,
+}
+
+impl ChannelData {
+    /// # Errors
+    ///
+    /// Returns [`TurnFramingError::FrameTooLarge`] when the message exceeds
+    /// [`MAX_FRAME_SIZE`].
+    pub fn try_new(channel: u16, payload: Vec<u8>) -> Result<Self, TurnFramingError> {
+        if payload.len() > MAX_FRAME_SIZE - CHANNEL_DATA_HEADER_LENGTH {
+            return Err(TurnFramingError::FrameTooLarge);
+        }
+        let length =
+            u16::try_from(payload.len()).map_err(|_error| TurnFramingError::FrameTooLarge)?;
+        let [channel_1, channel_2] = channel.to_be_bytes();
+        let [length_1, length_2] = length.to_be_bytes();
+        Ok(Self {
+            header: [channel_1, channel_2, length_1, length_2],
+            payload,
+        })
+    }
+
+    #[must_use]
+    pub fn channel(&self) -> u16 {
+        let [channel_1, channel_2, ..] = self.header;
+        u16::from_be_bytes([channel_1, channel_2])
+    }
+
+    #[must_use]
+    pub fn into_payload(self) -> Vec<u8> {
+        self.payload
+    }
+
+    /// Header, payload and the padding a stream transport requires.
+    #[must_use]
+    pub fn io_slices(&self) -> [IoSlice<'_>; 3] {
+        const PADDING: [u8; 3] = [0; 3];
+        let padding_length = self.payload.len().next_multiple_of(4) - self.payload.len();
+        [
+            IoSlice::new(&self.header),
+            IoSlice::new(&self.payload),
+            IoSlice::new(PADDING.get(..padding_length).unwrap_or_default()),
+        ]
+    }
+}
+
+/// A complete message read from the stream.
 #[derive(PartialEq, Debug)]
 pub enum TurnFrame {
+    /// Raw bytes of a STUN message, header included.
     Stun(Vec<u8>),
-    ChannelData(Vec<u8>),
+    ChannelData(ChannelData),
 }
 
 /// Incremental decoder of TURN frames (STUN and `ChannelData`), see [`StreamDecoder`].
@@ -66,7 +119,8 @@ impl FrameCodec for TurnCodec {
                 return Some(Err(TurnFramingError::UnknownHeader(first_byte)));
             }
         };
-        let &[_, _, len_1, len_2] = unread.first_chunk::<4>()?;
+        let &[channel_1, channel_2, len_1, len_2] = unread.first_chunk::<4>()?;
+        let channel = u16::from_be_bytes([channel_1, channel_2]);
         let raw_len = u16::from_be_bytes([len_1, len_2]);
         let total_length = match kind {
             FrameKind::Stun => {
@@ -83,10 +137,18 @@ impl FrameCodec for TurnCodec {
         if total_length > MAX_FRAME_SIZE {
             return Some(Err(TurnFramingError::FrameTooLarge));
         }
-        let payload = unread.get(..total_length)?;
+        let message = unread.get(..total_length)?;
         let frame = match kind {
-            FrameKind::Stun => TurnFrame::Stun(payload.to_vec()),
-            FrameKind::ChannelData => TurnFrame::ChannelData(payload.to_vec()),
+            FrameKind::Stun => TurnFrame::Stun(message.to_vec()),
+            FrameKind::ChannelData => {
+                let payload = message
+                    .get(CHANNEL_DATA_HEADER_LENGTH..)?
+                    .get(..usize::from(raw_len))?;
+                match ChannelData::try_new(channel, payload.to_vec()) {
+                    Ok(channel_data) => TurnFrame::ChannelData(channel_data),
+                    Err(error) => return Some(Err(error)),
+                }
+            }
         };
         Some(Ok((frame, total_length)))
     }

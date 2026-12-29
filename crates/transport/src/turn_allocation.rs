@@ -2,144 +2,192 @@
 //! - TURN: <https://www.rfc-editor.org/rfc/rfc8656.html>
 //!
 //! The SFU is not a real relay: the relayed address is invented, and the media sent through
-//! it is handed to the packet loop instead of leaving the host. Only what a browser needs to
-//! allocate, bind a channel and relay media to the SFU is answered.
+//! it is handed to the packet loop instead of leaving the host. The SFU is the only peer a
+//! client can reach. Only what a browser needs to allocate, bind a channel and relay media to
+//! the SFU is answered.
 //!
 //! One TCP connection carries exactly one allocation, so one [`TurnAllocation`] lives per
-//! connection.
+//! connection. This module does no I/O and reads no clock.
 
-use std::net::SocketAddr;
+use std::{
+    net::{IpAddr, SocketAddr},
+    ops::RangeInclusive,
+    time::{Duration, Instant},
+};
 
 use is::{
     StunError,
-    stun::{Method, StunMessage, StunMessageBuilder},
+    stun::{Method, StunMessage, StunMessageBuilder, TransId},
 };
 use md5::{Digest, Md5};
-use o_sfu_rfc::turn_framing::MAX_FRAME_SIZE;
+use o_sfu_rfc::turn_framing::{ChannelData, MAX_FRAME_SIZE, TurnFrame, TurnFramingError};
+use secrecy::{ExposeSecret, SecretString};
 use str0m::crypto::from_feature_flags;
 use thiserror::Error;
 
+const REALM: &str = "o-sfu";
 /// Default lifetime according to RFC 8656: <https://www.rfc-editor.org/rfc/rfc8656.html#section-3.2-3>.
 pub(super) const ALLOCATION_LIFETIME_SECS: u32 = 600;
 /// Maximum recommended by RFC 8656: <https://www.rfc-editor.org/rfc/rfc8656.html#section-7.2-8>.
 pub(super) const ALLOCATION_LIFETIME_MAX_SECS: u32 = 3600;
-/// <https://www.rfc-editor.org/rfc/rfc8656.html#section-5-9>
-pub(super) const ALLOCATION_MISMATCH_CODE: u16 = 437;
+/// Channel numbers a client may bind: <https://www.rfc-editor.org/rfc/rfc8656.html#section-12>.
+const CHANNEL_NUMBERS: RangeInclusive<u16> = 0x4000..=0x4FFF;
+
+const BAD_REQUEST: (u16, &str) = (400, "Bad Request");
+const UNAUTHORIZED: (u16, &str) = (401, "Unauthorized");
+const FORBIDDEN: (u16, &str) = (403, "Forbidden");
+const ALLOCATION_MISMATCH: (u16, &str) = (437, "Allocation Mismatch");
+const STALE_NONCE: (u16, &str) = (438, "Stale Nonce");
 
 /// Why a message could not be answered. Either way the connection cannot go on: close it.
 #[derive(Debug, Error)]
 pub(super) enum TurnError {
-    #[error("client sent an invalid STUN message")]
+    #[error("client sent an invalid STUN message: {0}")]
     InvalidMessage(#[source] StunError),
-    #[error("failed to serialize the STUN reply")]
+    #[error("failed to serialize a STUN message: {0}")]
     Serialization(#[source] StunError),
-    #[error("reply is above MAX_FRAME_SIZE")]
-    ReplyTooLarge,
+    #[error("STUN message is above MAX_FRAME_SIZE")]
+    MessageTooLarge,
+    #[error(transparent)]
+    Framing(#[from] TurnFramingError),
 }
 
-/// Action to execute following a STUN message handled by [`TurnAllocation`].
+/// Long term credential every client authenticates with, as described in
+/// <https://www.rfc-editor.org/rfc/rfc8489.html#section-9.2.2>.
+pub(super) struct TurnCredential {
+    username: String,
+    key: [u8; 16],
+}
+
+impl TurnCredential {
+    pub(super) fn new(username: &str, password: &SecretString) -> Self {
+        let mut hasher = Md5::new();
+        for part in [username, ":", REALM, ":", password.expose_secret()] {
+            hasher.update(part);
+        }
+        Self {
+            username: username.to_owned(),
+            key: hasher.finalize().into(),
+        }
+    }
+}
+
+/// What the connection must do after a frame was handled by [`TurnAllocation`].
+#[derive(Debug, PartialEq)]
 pub(super) enum TurnAction {
-    ForwardPacket(Vec<u8>),
+    /// Hand the packet to the SFU, which the client reaches at `sfu_addr`.
+    Relay {
+        sfu_addr: SocketAddr,
+        packet: Vec<u8>,
+    },
+    /// Write the serialized STUN reply, then close the connection when `should_close`.
     Reply {
-        /// Serialized and signed STUN reply.
         bytes: Vec<u8>,
-        new_lifetime: Option<u32>,
         should_close: bool,
     },
     Ignore,
 }
 
 /// Where the allocation of a connection is in its life. One connection carries one
-/// allocation, so `Deleted` is final: the caller is expected to close the connection.
+/// allocation, so `Deleted` is final: the connection is about to close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AllocationState {
     Pending,
-    Allocated,
+    Allocated { expires_at: Instant },
     Deleted,
 }
 
-/// Turn allocation lifecycle. Provides method to format allocation messages
-/// (request/success/error/refresh).
-/// Allocation success is described by <https://www.rfc-editor.org/rfc/rfc8656.html#section-7.2-9>.
-/// Allocation errors are described by <https://www.rfc-editor.org/rfc/rfc8656.html#name-receiving-an-allocate-error>.
-/// Refresh is described by <https://www.rfc-editor.org/rfc/rfc8656.html#section-8.2-3>.
-pub(super) struct TurnAllocation {
-    /// Determined by the SFU.
-    relayed_addr: SocketAddr,
-    /// Derived from incoming stream.
-    client_addr: SocketAddr,
-    state: AllocationState,
-    realm: String,
-    username: String,
-    password: String,
+/// Channel bound by the client to one SFU address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChannelBinding {
+    number: u16,
+    sfu_addr: SocketAddr,
 }
 
-impl TurnAllocation {
+/// TURN allocation lifecycle, from the first challenge to its deletion.
+///
+/// Permissions are not tracked and channel bindings do not expire: both limit which peers
+/// may use the allocation, and its only peer is the SFU.
+pub(super) struct TurnAllocation<'a> {
+    credential: &'a TurnCredential,
+    /// Given to the client in the challenge. One connection keeps the same nonce, so it only
+    /// has to differ between connections.
+    nonce: String,
+    /// Invented by the SFU, unique per connection.
+    relayed_addr: SocketAddr,
+    /// Other end of the stream. A TLS terminator in front of the SFU hides the real client.
+    client_addr: SocketAddr,
+    /// The only IP a client may reach through the allocation.
+    sfu_ip: IpAddr,
+    state: AllocationState,
+    channel: Option<ChannelBinding>,
+}
+
+impl<'a> TurnAllocation<'a> {
     #[must_use]
     pub(super) fn new(
+        credential: &'a TurnCredential,
+        nonce: String,
         relayed_addr: SocketAddr,
         client_addr: SocketAddr,
-        realm: &str,
-        username: &str,
-        password: &str,
+        sfu_ip: IpAddr,
     ) -> Self {
         Self {
+            credential,
+            nonce,
             relayed_addr,
             client_addr,
+            sfu_ip,
             state: AllocationState::Pending,
-            realm: realm.to_owned(),
-            username: username.to_owned(),
-            password: password.to_owned(),
+            channel: None,
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn allocated(&self) -> bool {
-        self.state == AllocationState::Allocated
+    /// When the allocation expires unless refreshed, `None` when there is none.
+    pub(super) fn expires_at(&self) -> Option<Instant> {
+        match self.state {
+            AllocationState::Allocated { expires_at } => Some(expires_at),
+            AllocationState::Pending | AllocationState::Deleted => None,
+        }
     }
 
-    /// Handle the given STUN message and return what the caller must do: the reply to write,
-    /// the new lifetime to arm and whether to close the connection.
+    /// Channel to use for packets coming from `sfu_addr`, if the client bound one.
+    pub(super) fn channel_to(&self, sfu_addr: SocketAddr) -> Option<u16> {
+        self.channel
+            .filter(|channel| channel.sfu_addr == sfu_addr)
+            .map(|channel| channel.number)
+    }
+
+    /// Handles one frame sent by the client.
     ///
-    /// Messages that are not handled yet are ignored. On error, the caller should close the
-    /// connection.
-    pub(super) fn handle_stun_request(&mut self, payload: &[u8]) -> Result<TurnAction, TurnError> {
-        let message = StunMessage::parse(payload).map_err(TurnError::InvalidMessage)?;
-        if let Some(action) = self.check_state(&message)? {
-            return Ok(action);
-        }
-        match message.method() {
-            Method::Allocate if message.is_allocate_request() => self.handle_allocate(&message),
-            Method::Refresh if message.is_refresh_request() => self.handle_refresh(&message),
-            Method::CreatePermission if message.is_create_permission_request() => {
-                self.handle_create_permission(&message)
+    /// Relayed packets are only accepted while allocated. Requests must be authenticated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TurnError`] when the connection cannot go on.
+    pub(super) fn handle_frame(
+        &mut self,
+        frame: TurnFrame,
+        now: Instant,
+    ) -> Result<TurnAction, TurnError> {
+        match frame {
+            TurnFrame::Stun(bytes) => {
+                let message = StunMessage::parse(&bytes).map_err(TurnError::InvalidMessage)?;
+                if message.is_send_indication() {
+                    return Ok(self.handle_send_indication(&message));
+                }
+                self.handle_request(&message, now)
             }
-            Method::Send if message.is_send_indication() => {
-                Ok(Self::handle_send_indication(&message))
-            }
-            _ => Ok(TurnAction::Ignore),
+            TurnFrame::ChannelData(message) => Ok(self.handle_channel_data(message)),
         }
     }
 
-    /// Checks whether the allocation is in the expected state for the given message:
-    /// Allocate requires a pending allocation, while all other supported requests require
-    /// an existing allocation.
-    ///
-    /// Returns an Allocation Mismatch reply for requests received in an unexpected state.
-    /// Indications and unsupported messages are silently ignored.
-    fn check_state(&self, message: &StunMessage<'_>) -> Result<Option<TurnAction>, TurnError> {
-        if self.state == AllocationState::Deleted {
-            return Ok(Some(TurnAction::Ignore));
-        }
-        let expected = if message.method() == Method::Allocate {
-            AllocationState::Pending
-        } else {
-            AllocationState::Allocated
-        };
-        if self.state == expected {
-            return Ok(None);
-        }
-        let builder = if message.is_allocate_request() {
+    fn handle_request(
+        &mut self,
+        message: &StunMessage<'_>,
+        now: Instant,
+    ) -> Result<TurnAction, TurnError> {
+        let reply = if message.is_allocate_request() {
             StunMessageBuilder::new().allocate()
         } else if message.is_refresh_request() {
             StunMessageBuilder::new().refresh()
@@ -148,107 +196,177 @@ impl TurnAllocation {
         } else if message.is_channel_bind_request() {
             StunMessageBuilder::new().channel_bind()
         } else {
-            return Ok(None);
+            return Ok(TurnAction::Ignore);
         };
-        let mismatch = builder
-            .failure()
-            .error_code(ALLOCATION_MISMATCH_CODE, "Allocation Mismatch")
-            .build(message.trans_id());
-        self.reply(&mismatch, None, true).map(Some)
-    }
-
-    /// Returns the reply to the allocation request and the lifetime it grants, if any.
-    fn handle_allocate(&mut self, message: &StunMessage<'_>) -> Result<TurnAction, TurnError> {
         let trans_id = message.trans_id();
-        if message.username().is_none() {
-            let challenge = StunMessageBuilder::new()
-                .allocate()
+        if let Some(((code, reason), should_close)) = self.refuse_credential(message) {
+            let challenge = reply
                 .failure()
-                .error_code(401, "Unauthorized")
-                .realm(&self.realm)
-                .nonce("1234")
+                .error_code(code, reason)
+                .realm(REALM)
+                .nonce(&self.nonce)
                 .build(trans_id);
-            return self.reply(&challenge, None, false);
+            // The client may not know the key, so a challenge is never signed.
+            return Ok(TurnAction::Reply {
+                bytes: serialize(&challenge, None)?,
+                should_close,
+            });
         }
-        self.state = AllocationState::Allocated;
-        let success = StunMessageBuilder::new()
-            .allocate()
-            .success()
-            .xor_relayed_address(self.relayed_addr)
-            .xor_mapped_address(self.client_addr)
-            .lifetime(ALLOCATION_LIFETIME_SECS)
-            .build(trans_id);
-        self.reply(&success, Some(ALLOCATION_LIFETIME_SECS), false)
-    }
-
-    fn handle_send_indication(message: &StunMessage<'_>) -> TurnAction {
-        message.data().map_or(TurnAction::Ignore, |payload| {
-            TurnAction::ForwardPacket(payload.to_vec())
-        })
-    }
-
-    /// Returns the reply to the create permission request. Always true as long as the
-    /// allocation has been accepted as the only peer talking to this client is the SFU
-    /// itself.
-    fn handle_create_permission(&self, message: &StunMessage<'_>) -> Result<TurnAction, TurnError> {
-        let success = StunMessageBuilder::new()
-            .create_permission()
-            .success()
-            .build(message.trans_id());
-        self.reply(&success, None, false)
-    }
-
-    /// Returns the reply to the refresh request and the lifetime it grants, if any.
-    fn handle_refresh(&mut self, message: &StunMessage<'_>) -> Result<TurnAction, TurnError> {
-        let trans_id = message.trans_id();
-        // Zero deletes the allocation, it must not be raised to the default below.
-        let lifetime = match message.lifetime() {
-            Some(0) => {
-                self.state = AllocationState::Deleted;
-                0
+        let outcome = match (message.method(), self.state) {
+            (Method::Allocate, AllocationState::Pending) => Ok(Some(self.allocate(message, now))),
+            (Method::Refresh, AllocationState::Allocated { .. }) => {
+                Ok(Some(self.refresh(message, now)))
             }
-            Some(desired) => desired.clamp(ALLOCATION_LIFETIME_SECS, ALLOCATION_LIFETIME_MAX_SECS),
-            None => ALLOCATION_LIFETIME_SECS,
+            (Method::CreatePermission, AllocationState::Allocated { .. }) => {
+                self.sfu_addr_of(message).map(|_sfu_addr| None)
+            }
+            (Method::ChannelBind, AllocationState::Allocated { .. }) => {
+                self.bind_channel(message).map(|()| None)
+            }
+            _ => Err(ALLOCATION_MISMATCH),
         };
-        let success = StunMessageBuilder::new()
-            .refresh()
-            .success()
-            .lifetime(lifetime)
-            .build(trans_id);
-        let should_close = self.state == AllocationState::Deleted;
-        self.reply(&success, Some(lifetime), should_close)
-    }
-
-    /// Serializes the message, signed with the long term credential key as described in
-    /// <https://www.rfc-editor.org/info/rfc8489/#section-9.2.2>, into a
-    /// [`TurnAction::Reply`].
-    fn reply(
-        &self,
-        message: &StunMessage<'_>,
-        new_lifetime: Option<u32>,
-        should_close: bool,
-    ) -> Result<TurnAction, TurnError> {
-        let mut buffer = [0u8; MAX_FRAME_SIZE];
-        let provider = from_feature_flags();
-        let sha1_hmac =
-            |key: &[u8], payloads: &[&[u8]]| provider.sha1_hmac_provider.sha1_hmac(key, payloads);
-        let mut hasher = Md5::new();
-        hasher.update(&self.username);
-        hasher.update(":");
-        hasher.update(&self.realm);
-        hasher.update(":");
-        hasher.update(&self.password);
-        let written = message
-            .to_bytes(Some(&hasher.finalize()), &mut buffer, sha1_hmac)
-            .map_err(TurnError::Serialization)?;
-        let bytes = buffer
-            .get(..written)
-            .map(<[u8]>::to_vec)
-            .ok_or(TurnError::ReplyTooLarge)?;
+        let (reply, should_close) = match outcome {
+            Ok(None) => (reply.success().build(trans_id), false),
+            Ok(Some(lifetime)) if message.is_allocate_request() => {
+                let success = reply
+                    .success()
+                    .xor_relayed_address(self.relayed_addr)
+                    .xor_mapped_address(self.client_addr)
+                    .lifetime(lifetime);
+                (success.build(trans_id), false)
+            }
+            Ok(Some(lifetime)) => (
+                reply.success().lifetime(lifetime).build(trans_id),
+                self.state == AllocationState::Deleted,
+            ),
+            Err((code, reason)) => (
+                reply.failure().error_code(code, reason).build(trans_id),
+                (code, reason) == ALLOCATION_MISMATCH,
+            ),
+        };
         Ok(TurnAction::Reply {
-            bytes,
-            new_lifetime,
+            bytes: serialize(&reply, Some(&self.credential.key))?,
             should_close,
         })
     }
+
+    /// Checks the long term credential of a request. Returns the error to answer and whether
+    /// the connection should then close, or `None` when the request is authentic.
+    ///
+    /// Clients only learn the realm and nonce from the first challenge, so a request without
+    /// credential is expected. One signed with the wrong key is not worth another try.
+    fn refuse_credential(&self, message: &StunMessage<'_>) -> Option<((u16, &'static str), bool)> {
+        let Some(username) = message.username() else {
+            return Some((UNAUTHORIZED, false));
+        };
+        if message.nonce() != Some(self.nonce.as_str()) {
+            return Some((STALE_NONCE, false));
+        }
+        let provider = from_feature_flags();
+        let authentic = username == self.credential.username
+            && message.verify(&self.credential.key, |key, payloads| {
+                provider.sha1_hmac_provider.sha1_hmac(key, payloads)
+            });
+        (!authentic).then_some((UNAUTHORIZED, true))
+    }
+
+    fn allocate(&mut self, message: &StunMessage<'_>, now: Instant) -> u32 {
+        let lifetime = granted_lifetime(message.lifetime());
+        self.state = AllocationState::Allocated {
+            expires_at: now + Duration::from_secs(lifetime.into()),
+        };
+        lifetime
+    }
+
+    /// Extends the allocation, or deletes it when the client asks for a zero lifetime.
+    fn refresh(&mut self, message: &StunMessage<'_>, now: Instant) -> u32 {
+        if message.lifetime() == Some(0) {
+            self.state = AllocationState::Deleted;
+            return 0;
+        }
+        self.allocate(message, now)
+    }
+
+    /// Binds a channel, or refreshes the binding when the client repeats it. The SFU offers
+    /// one address per session, so one channel is enough.
+    fn bind_channel(&mut self, message: &StunMessage<'_>) -> Result<(), (u16, &'static str)> {
+        let sfu_addr = self.sfu_addr_of(message)?;
+        let number = message
+            .channel_number()
+            .filter(|number| CHANNEL_NUMBERS.contains(number))
+            .ok_or(BAD_REQUEST)?;
+        let requested = ChannelBinding { number, sfu_addr };
+        if self.channel.is_some_and(|channel| channel != requested) {
+            return Err(BAD_REQUEST);
+        }
+        self.channel = Some(requested);
+        Ok(())
+    }
+
+    /// Returns the peer named by a request when it is the SFU.
+    fn sfu_addr_of(&self, message: &StunMessage<'_>) -> Result<SocketAddr, (u16, &'static str)> {
+        let peer_addr = message.xor_peer_address().ok_or(BAD_REQUEST)?;
+        if peer_addr.ip() != self.sfu_ip {
+            return Err(FORBIDDEN);
+        }
+        Ok(peer_addr)
+    }
+
+    fn handle_send_indication(&self, message: &StunMessage<'_>) -> TurnAction {
+        let allocated = matches!(self.state, AllocationState::Allocated { .. });
+        match (self.sfu_addr_of(message), message.data()) {
+            (Ok(sfu_addr), Some(data)) if allocated => TurnAction::Relay {
+                sfu_addr,
+                packet: data.to_vec(),
+            },
+            _ => TurnAction::Ignore,
+        }
+    }
+
+    /// A channel can only be bound while allocated, so the binding is the only check needed.
+    fn handle_channel_data(&self, message: ChannelData) -> TurnAction {
+        match self.channel {
+            Some(channel) if channel.number == message.channel() => TurnAction::Relay {
+                sfu_addr: channel.sfu_addr,
+                packet: message.into_payload(),
+            },
+            _ => TurnAction::Ignore,
+        }
+    }
+}
+
+fn granted_lifetime(requested: Option<u32>) -> u32 {
+    requested
+        .unwrap_or(ALLOCATION_LIFETIME_SECS)
+        .clamp(ALLOCATION_LIFETIME_SECS, ALLOCATION_LIFETIME_MAX_SECS)
+}
+
+/// Wraps a packet the SFU sends from `sfu_addr`, for a client that bound no channel to it.
+///
+/// # Errors
+///
+/// Returns [`TurnError`] when the packet doesn't fit in a frame.
+pub(super) fn data_indication(sfu_addr: SocketAddr, packet: &[u8]) -> Result<Vec<u8>, TurnError> {
+    let indication = StunMessageBuilder::new()
+        .data()
+        .indication()
+        .xor_peer_address(sfu_addr)
+        .data(packet)
+        .build(TransId::new());
+    serialize(&indication, None)
+}
+
+/// Serializes the message, signed when a `key` is given.
+fn serialize(message: &StunMessage<'_>, key: Option<&[u8]>) -> Result<Vec<u8>, TurnError> {
+    let mut buffer = [0u8; MAX_FRAME_SIZE];
+    let provider = from_feature_flags();
+    let written = message
+        .to_bytes(key, &mut buffer, |key, payloads| {
+            provider.sha1_hmac_provider.sha1_hmac(key, payloads)
+        })
+        .map_err(TurnError::Serialization)?;
+    buffer
+        .get(..written)
+        .map(<[u8]>::to_vec)
+        .ok_or(TurnError::MessageTooLarge)
 }

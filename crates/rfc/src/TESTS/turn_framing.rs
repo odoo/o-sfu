@@ -22,6 +22,12 @@ fn build_channel_data_message(payload_length: u16) -> Vec<u8> {
     message
 }
 
+/// The frame [`build_channel_data_message`] decodes to.
+fn channel_data_frame(payload_length: u16) -> TurnFrame {
+    let payload = vec![1; usize::from(payload_length)];
+    TurnFrame::ChannelData(ChannelData::try_new(16384, payload).expect("payload should fit"))
+}
+
 /// Builds a valid STUN message. Body bytes are filled with 1. `body_length` *MUST* be a
 /// multiple of 4, as described by the RFC.
 fn build_stun_message(body_length: u16) -> Vec<u8> {
@@ -41,14 +47,23 @@ fn build_stun_message(body_length: u16) -> Vec<u8> {
     message
 }
 
+/// What writing the slices of `message` puts on the wire.
+fn wire_bytes(message: &ChannelData) -> Vec<u8> {
+    message
+        .io_slices()
+        .iter()
+        .flat_map(|slice| slice.to_vec())
+        .collect()
+}
+
 /// Converts a slice of [`TurnFrame`] into a byte vector.
 fn frames_to_byte_vec(frames: &[TurnFrame]) -> Vec<u8> {
     frames
         .iter()
-        .flat_map(|f| match f {
-            TurnFrame::ChannelData(bytes) | TurnFrame::Stun(bytes) => bytes,
+        .flat_map(|frame| match frame {
+            TurnFrame::Stun(bytes) => bytes.clone(),
+            TurnFrame::ChannelData(message) => wire_bytes(message),
         })
-        .copied()
         .collect()
 }
 
@@ -75,14 +90,32 @@ fn assert_decodes(name: &str, chunks: &[&[u8]], expected_frames: &[TurnFrame]) {
 }
 
 #[test]
+fn channel_data_encodes_to_the_wire_format() {
+    for payload_length in 0..=4 {
+        let message = ChannelData::try_new(16384, vec![1; usize::from(payload_length)])
+            .expect("payload should fit");
+        assert_eq!(message.channel(), 16384);
+        assert_eq!(
+            wire_bytes(&message),
+            build_channel_data_message(payload_length),
+            "payload of {payload_length} bytes"
+        );
+    }
+    assert_eq!(
+        ChannelData::try_new(16384, vec![1; 4093]),
+        Err(TurnFramingError::FrameTooLarge)
+    );
+}
+
+#[test]
 fn channel_data_padding_keeps_frames_aligned() {
     // Payload lengths 0 to 3 cover every padding size (0 to 3). The frames are sent back
     // to back: a wrong padding size would misalign every frame after it.
     let frames = [
-        TurnFrame::ChannelData(build_channel_data_message(0)),
-        TurnFrame::ChannelData(build_channel_data_message(1)),
-        TurnFrame::ChannelData(build_channel_data_message(2)),
-        TurnFrame::ChannelData(build_channel_data_message(3)),
+        channel_data_frame(0),
+        channel_data_frame(1),
+        channel_data_frame(2),
+        channel_data_frame(3),
         TurnFrame::Stun(build_stun_message(0)),
     ];
     assert_decodes(
@@ -97,7 +130,7 @@ fn chunked_streams_round_trip_through_frames() {
     // Splitting at every offset covers every boundary: inside a header, between header and
     // body, before the padding, between the two frames, and both frames in one chunk.
     let frames = [
-        TurnFrame::ChannelData(build_channel_data_message(3)),
+        channel_data_frame(3),
         TurnFrame::Stun(build_stun_message(4)),
     ];
     let wire = frames_to_byte_vec(&frames);
@@ -108,18 +141,14 @@ fn chunked_streams_round_trip_through_frames() {
             &frames,
         );
     }
-    let frames = [TurnFrame::ChannelData(build_channel_data_message(258))];
+    let frames = [channel_data_frame(258)];
     assert_decodes(
         "Length spanning two bytes",
         &[&frames_to_byte_vec(&frames)],
         &frames,
     );
-    let max_size_frame = build_channel_data_message(4092);
-    assert_eq!(max_size_frame.len(), MAX_FRAME_SIZE);
-    let frames = [
-        TurnFrame::ChannelData(build_channel_data_message(3)),
-        TurnFrame::ChannelData(max_size_frame),
-    ];
+    assert_eq!(build_channel_data_message(4092).len(), MAX_FRAME_SIZE);
+    let frames = [channel_data_frame(3), channel_data_frame(4092)];
     let wire = frames_to_byte_vec(&frames);
     assert!(wire.len() > stream_decoder::DECODER_CHUNK_SIZE);
     assert_decodes(

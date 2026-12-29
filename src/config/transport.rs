@@ -13,11 +13,12 @@ use o_sfu_core::{
         VideoAdaptationTuningError, VideoBitrateLimits,
     },
 };
+use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::Semaphore;
 
 use super::{
-    RtcTcpConfig, RtcTcpDeadlines, TransportConfig,
-    env::{Env, EnvParse, EnvValue, positive},
+    RtcTcpConfig, RtcTcpDeadlines, RtcTurnConfig, RtcTurnDeadlines, TransportConfig,
+    env::{Env, EnvParse, EnvValue, non_empty, positive},
 };
 
 impl EnvParse for RtcUdpIoBackend {
@@ -111,7 +112,7 @@ impl TransportConfig {
             rtc_udp_io_backend,
             rtc_media_worker_count,
             rtc_tcp_config: rtc_tcp_config_from_env(env, announced_ip, tcp_bind_addr, max_conn)?,
-            rtc_turn_config: None,
+            rtc_turn_config: rtc_turn_config_from_env(env, turn_bind_addr, max_conn)?,
             room_worker_policy,
             room_media_limits,
             video_adaptation_tuning,
@@ -220,6 +221,38 @@ fn rtc_tcp_config_from_env(
         bind_addr: addr,
         max_conn,
         deadlines: RtcTcpDeadlines::default(),
+    }))
+}
+
+fn rtc_turn_config_from_env(
+    env: &Env<'_>,
+    bind_addr: Option<SocketAddr>,
+    max_conn: usize,
+) -> Result<Option<RtcTurnConfig>> {
+    let username = env
+        .var::<String>("TURN_USERNAME")
+        .check(requires_optional_config_var(bind_addr, "TURN_BIND_ADDRESS"))
+        .check(non_empty);
+    let password = env
+        .var::<SecretString>("TURN_PASSWORD")
+        .exclusive_file("TURN_PASSWORD_FILE")
+        .check(requires_optional_config_var(bind_addr, "TURN_BIND_ADDRESS"))
+        .check(|key, value| {
+            ensure!(!value.expose_secret().is_empty(), "{key} must not be empty");
+            Ok(value)
+        });
+    let Some(bind_addr) = bind_addr else {
+        // Reports a credential set without the listener it is for.
+        username.optional()?;
+        password.optional()?;
+        return Ok(None);
+    };
+    Ok(Some(RtcTurnConfig {
+        bind_addr,
+        max_conn,
+        username: username.required()?,
+        password: password.required()?,
+        deadlines: RtcTurnDeadlines::default(),
     }))
 }
 

@@ -105,6 +105,31 @@ pub struct RtcTurnConfig {
     /// Long term credential (RFC 8489 section 9.2) clients must prove they know.
     pub username: String,
     pub password: SecretString,
+    /// Deadlines the listener applies to each accepted connection.
+    pub deadlines: RtcTurnDeadlines,
+}
+
+/// Deadlines after which the TURN listener closes a connection. Allocations also expire on
+/// their own unless the client refreshes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtcTurnDeadlines {
+    /// Wait for an authenticated Allocate request, from the accept.
+    pub allocate: Duration,
+    /// Wait for a relayed STUN binding request naming a known ICE ufrag, from the
+    /// allocation. Browsers allocate while gathering candidates, before their first check.
+    pub resolve_ufrag: Duration,
+    /// Longest time one write may wait for the client to read.
+    pub stalled_write: Duration,
+}
+
+impl Default for RtcTurnDeadlines {
+    fn default() -> Self {
+        Self {
+            allocate: Duration::from_secs(15),
+            resolve_ufrag: Duration::from_secs(30),
+            stalled_write: Duration::from_secs(35),
+        }
+    }
 }
 
 /// Inclusive UDP port range assigned across RTC workers.
