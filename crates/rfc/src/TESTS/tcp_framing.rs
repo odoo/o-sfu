@@ -66,8 +66,8 @@ fn chunked_streams_round_trip_through_frames() {
     assert_round_trips("Two frames in one chunk", &[&[0, 1, 9, 0, 0]], &[&[9], &[]]);
     assert_round_trips(
         "Chunk ends one frame and starts the next",
-        &[&[0, 1, 9, 0], &[1, 8]],
-        &[&[9], &[8]],
+        &[&[0, 1, 9, 0, 2], &[8, 7]],
+        &[&[9], &[8, 7]],
     );
     assert_round_trips(
         "Null frame split between its two bytes",

@@ -1,7 +1,7 @@
 //! Incremental decoding of frames from a byte stream, shared by the stream framings: the
 //! decoder buffers the bytes, a [`FrameCodec`] finds the frame boundaries.
 
-use std::{collections::VecDeque, io::Result as IoResult, marker::PhantomData};
+use std::{io::Result as IoResult, marker::PhantomData, ops::Range};
 
 pub(crate) const DECODER_CHUNK_SIZE: usize = 4096;
 
@@ -24,14 +24,16 @@ pub trait FrameCodec {
 /// On error the stream is desynchronized and cannot be recovered: no byte is consumed, so
 /// every further call returns the same error. Close the stream.
 pub struct StreamDecoder<C> {
-    bytes: VecDeque<u8>,
+    buffer: Vec<u8>,
+    unread: Range<usize>,
     codec: PhantomData<C>,
 }
 
 impl<C> Default for StreamDecoder<C> {
     fn default() -> Self {
         Self {
-            bytes: VecDeque::new(),
+            buffer: Vec::new(),
+            unread: 0..0,
             codec: PhantomData,
         }
     }
@@ -52,17 +54,17 @@ impl<C: FrameCodec> StreamDecoder<C> {
     ///
     /// Returns the error of `f` unchanged, and no bytes are kept.
     pub fn feed_with(&mut self, f: impl FnOnce(&mut [u8]) -> IoResult<usize>) -> IoResult<usize> {
-        let slice_start = self.bytes.len();
-        self.bytes.resize(slice_start + DECODER_CHUNK_SIZE, 0);
-        let slice = self
-            .bytes
-            .make_contiguous()
-            .get_mut(slice_start..)
+        self.buffer.copy_within(self.unread.clone(), 0);
+        self.unread = 0..self.unread.len();
+        let chunk_end = self.unread.end + DECODER_CHUNK_SIZE;
+        self.buffer.resize(self.buffer.len().max(chunk_end), 0);
+        let chunk = self
+            .buffer
+            .get_mut(self.unread.end..chunk_end)
             .unwrap_or_default();
-        let result = f(slice);
-        self.bytes
-            .truncate(slice_start + result.as_ref().map_or(0, |&count| count));
-        result
+        let bytes_read = f(chunk)?;
+        self.unread.end += bytes_read.min(DECODER_CHUNK_SIZE);
+        Ok(bytes_read)
     }
 }
 
@@ -70,9 +72,9 @@ impl<C: FrameCodec> Iterator for StreamDecoder<C> {
     type Item = Result<C::Frame, C::Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let decoded = C::try_decode(self.bytes.make_contiguous())?;
+        let decoded = C::try_decode(self.buffer.get(self.unread.clone())?)?;
         Some(decoded.map(|(frame, length)| {
-            self.bytes.drain(..length);
+            self.unread.start += length;
             frame
         }))
     }
