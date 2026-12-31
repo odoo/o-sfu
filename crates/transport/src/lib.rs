@@ -54,9 +54,9 @@
 //!
 //! # Stream listeners
 //!
-//! `tcp_acceptor` (RTC over TCP) serves clients that UDP cannot reach, on its own thread.
-//! `connection` accepts streams and finds the worker of a client from the ufrag of its first
-//! binding request:
+//! `tcp_acceptor` (RTC over TCP) and `turn_acceptor` serve clients that UDP cannot reach,
+//! each on its own thread. They share `connection`, which accepts streams and finds the
+//! worker of a client from the ufrag of its first binding request:
 //!
 //! ```text
 //! client <-- framed stream --> connection -- packets --> packet_loop ingress queue
@@ -64,7 +64,8 @@
 //! ```
 //!
 //! Framing stays in the connection: workers only handle bare packets and one outbox per
-//! stream.
+//! stream. The TURN listener relays to no one but the SFU, so the relayed address it gives
+//! a client is invented. Workers see an ordinary UDP peer at that address.
 //!
 //! `commands` defines shared mailbox contracts and `bootstrap` initializes
 //! sockets and sessions.
@@ -105,6 +106,8 @@ mod teardown;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "TESTS/test_support/mod.rs"]
 pub mod test_support;
+mod turn_acceptor;
+mod turn_allocation;
 mod types;
 mod worker;
 mod workers;
@@ -127,8 +130,8 @@ use o_sfu_router::{
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 pub use options::{
     AudioCodecPreference, CodecPreferences, MediaCodecFlags, RtcPortRange, RtcPortRangeError,
-    RtcTcpConfig, RtcTcpDeadlines, RtcUdpIoBackend, SessionBitrateLimits, VideoBitrateLimits,
-    VideoCodecPreference,
+    RtcTcpConfig, RtcTcpDeadlines, RtcTurnConfig, RtcTurnDeadlines, RtcUdpIoBackend,
+    SessionBitrateLimits, VideoBitrateLimits, VideoCodecPreference,
 };
 pub use policy_invalidation::{SourcePolicySignal, SourcePolicyUpdateSubscription};
 pub(crate) use route_control::{

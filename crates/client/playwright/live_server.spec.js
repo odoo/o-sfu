@@ -17,6 +17,7 @@ import {
     latestTrackUpdate,
     localSenderEncodings,
     localUploads,
+    forceRelay,
     observeNegotiationNeeded,
     observeNegotiations,
     pauseStream,
@@ -29,6 +30,7 @@ import {
     receivedAudioPackets,
     reconnectPeer,
     roomUserInfo,
+    selectedRoute,
     setStreamDownload,
     setStreamLayout,
     spawnLiveServer,
@@ -81,6 +83,57 @@ test("unresponsive STUN does not block the initial answer", async ({ browserName
             stun.close();
             await closed;
         }
+    }
+});
+
+test("media flows through the TURN listener", async ({ browserName, context, transport }) => {
+    test.skip(transport !== "udp", "a relayed peer never uses the ICE-TCP candidate");
+    test.setTimeout(60_000);
+    const server = await spawnLiveServer({
+        // Firefox does not pair its loopback host candidate with a public relay address.
+        announcedIp: "203.0.113.10",
+        bindPort: 18097,
+        rtcMinPort: 28744,
+        rtcMaxPort: 28775,
+        turnCredential: { username: "playwright", credential: "turn-password" }
+    });
+    try {
+        const channelUuid = await createChannel({ httpBaseUrl: server.httpBaseUrl });
+        const join = async (sessionId) => {
+            const page = await createPeerPage(context);
+            await forceRelay(page);
+            await connectPeer(page, {
+                channelUuid,
+                iceServers: server.iceServers,
+                jwt: createConnectToken(channelUuid, sessionId),
+                url: server.wsUrl
+            });
+            await expect.poll(async () => (await peerSnapshot(page)).state).toBe("connected");
+            return page;
+        };
+        const publisher = await join(PUBLISHER_SESSION_ID);
+        const subscriber = await join(SUBSCRIBER_SESSION_ID);
+        const camera = await publishSyntheticCamera(publisher, "turn-camera");
+        await expect
+            .poll(
+                async () =>
+                    (await peerSnapshot(subscriber)).consumers[String(PUBLISHER_SESSION_ID)]?.camera
+            )
+            .toMatchObject({ readyState: "live" });
+        await waitForDecodedRemoteVideoFrame(
+            subscriber,
+            PUBLISHER_SESSION_ID,
+            "camera",
+            browserName === "chromium" ? { expectedPixel: camera.fillPixel } : {}
+        );
+        for (const page of [publisher, subscriber]) {
+            expect(await selectedRoute(page)).toMatchObject({
+                candidateType: "relay",
+                relayProtocol: "tcp"
+            });
+        }
+    } finally {
+        await server.stop();
     }
 });
 

@@ -1,8 +1,8 @@
 //! Worker-local ingress queue.
 //!
 //! One [`RtcIngress`] exists per worker. The packet loop owns the single receiver and
-//! every transport holds a sender clone, so UDP and TCP deliver into the same queue
-//! without the loop knowing which one produced a packet.
+//! every transport holds a sender clone, so UDP, TCP and TURN deliver into the same
+//! queue without the loop knowing which one produced a packet.
 //!
 //! [`RtcIngress::new`] hands the sending side out instead of keeping it, so the
 //! queue closes once every producer is gone.

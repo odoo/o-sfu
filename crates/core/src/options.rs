@@ -8,7 +8,7 @@ pub use media::{
 };
 pub use o_sfu_transport::{
     AudioCodecPreference, CodecPreferences, MediaCodecFlags, RtcPortRange, RtcPortRangeError,
-    RtcTcpConfig, RtcTcpDeadlines, RtcUdpIoBackend, SessionBitrateLimits, VideoBitrateLimits,
-    VideoCodecPreference,
+    RtcTcpConfig, RtcTcpDeadlines, RtcTurnConfig, RtcTurnDeadlines, RtcUdpIoBackend,
+    SessionBitrateLimits, VideoBitrateLimits, VideoCodecPreference,
 };
 pub use routing::RoomWorkerPolicy;

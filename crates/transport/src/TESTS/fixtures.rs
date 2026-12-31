@@ -100,7 +100,7 @@ pub(super) fn rtc_with_bitrate_limits(
 ) -> RtcWorker {
     let mut config = test_media_transport_config(1, test_rtc_port_range());
     config.bitrate_limits = SessionBitrateLimits::new(max_bitrate_in, max_bitrate_out);
-    RtcWorker::for_test(config)
+    RtcWorker::for_test(&config)
 }
 
 pub(super) fn rtc_with_codec_flags(codec_flags: MediaCodecFlags) -> RtcWorker {
@@ -114,13 +114,13 @@ pub(super) fn rtc_with_codec_policy(
     let mut config = test_media_transport_config(1, test_rtc_port_range());
     config.codec_flags = codec_flags;
     config.codec_preferences = codec_preferences;
-    RtcWorker::for_test(config)
+    RtcWorker::for_test(&config)
 }
 
 pub(super) fn rtc_with_tcp_config(tcp_config: RtcTcpConfig) -> RtcWorker {
     let mut config = test_media_transport_config(1, test_rtc_port_range());
     config.rtc_tcp_config = Some(tcp_config);
-    RtcWorker::for_test(config)
+    RtcWorker::for_test(&config)
 }
 
 pub(super) async fn expect_initial_offer(

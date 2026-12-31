@@ -108,7 +108,18 @@ interface ConnectOptions {
 ```
 
 `channelUUID` is optional when the token already identifies the channel.
-`iceServers` is passed to `RTCPeerConnection`.
+`iceServers` is passed to `RTCPeerConnection`. The TURN listener of an o-sfu server is one
+more entry, which is never announced by the server:
+
+```js
+iceServers: [
+    {
+        urls: "turns:turn.sfu.example.com:443?transport=tcp",
+        username: "sfu",
+        credential: "password",
+    },
+];
+```
 
 ## disconnect()
 

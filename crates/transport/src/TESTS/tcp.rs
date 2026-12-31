@@ -29,10 +29,10 @@ use crate::{
 
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 const WRONG_ICE_PASSWORD: &[u8] = b"wrong-ice-password";
-const CLOSURE_DEADLINE: Duration = Duration::from_secs(5);
+pub(super) const CLOSURE_DEADLINE: Duration = Duration::from_secs(5);
 /// Outlasts every test, so the only deadline a test sets is the one that can close its
 /// stream. From the client side every closure is an EOF.
-const UNREACHED: Duration = Duration::from_hours(1);
+pub(super) const UNREACHED: Duration = Duration::from_hours(1);
 const UNREACHED_DEADLINES: RtcTcpDeadlines = RtcTcpDeadlines {
     resolve_ufrag: UNREACHED,
     auth: UNREACHED,
@@ -82,7 +82,9 @@ async fn write_tcp_frame(stream: &mut TcpStream, frame: TcpFrame) {
         .expect("should be able to send bytes on the stream");
 }
 
-async fn create_session_offer(transport: &MediaTransport) -> (TransportSessionKey, String) {
+pub(super) async fn create_session_offer(
+    transport: &MediaTransport,
+) -> (TransportSessionKey, String) {
     let session_key = test_transport_session_key(45, 0, 12, UserId::Integer(9));
     let offer = transport
         .create_initial_session_offer("test-room", &session_key, true)
@@ -170,7 +172,7 @@ async fn acceptor_closes_connection_when_no_ufrag_arrives_in_time() {
 }
 
 /// Reports whether the server closes `stream` within `wait`, discarding what it sends.
-async fn closed_within(stream: &mut TcpStream, wait: Duration) -> bool {
+pub(super) async fn closed_within(stream: &mut TcpStream, wait: Duration) -> bool {
     timeout(wait, async {
         let mut buffer = [0u8; 1500];
         while matches!(stream.read(&mut buffer).await, Ok(1..)) {}
@@ -182,7 +184,11 @@ async fn closed_within(stream: &mut TcpStream, wait: Duration) -> bool {
 /// `started` must precede the client action that starts the acceptor's timer.
 /// Measure at closure instead of starting a new no-close window after setup:
 /// scheduling delays may already have consumed the server's deadline.
-async fn assert_closed_at_deadline(stream: &mut TcpStream, started: Instant, deadline: Duration) {
+pub(super) async fn assert_closed_at_deadline(
+    stream: &mut TcpStream,
+    started: Instant,
+    deadline: Duration,
+) {
     assert!(
         closed_within(stream, CLOSURE_DEADLINE).await,
         "the stream should close at its deadline"

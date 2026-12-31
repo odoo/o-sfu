@@ -4,14 +4,15 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use secrecy::ExposeSecret;
 use tokio::sync::Semaphore;
 
 use super::{
     Bitrate, Env, RoomMediaLimits, RoomWorkerPolicy, RtcPortRange, RtcUdpIoBackend,
     TransportConfig, VideoAdaptationTuning, VideoBitrateLimits, default_rtc_media_worker_count,
 };
-use crate::config::{RtcTcpConfig, RtcTcpDeadlines};
+use crate::config::{RtcTcpConfig, RtcTcpDeadlines, RtcTurnDeadlines};
 
 fn load_transport_config(get_var: impl Fn(&str) -> Option<String>) -> Result<TransportConfig> {
     let env = Env::new(get_var, |_| {
@@ -48,28 +49,37 @@ fn assert_invalid_transport_cases(cases: &[InvalidTransportCase<'_>]) {
 }
 
 #[test]
-fn load_transport_config_accepts_public_ip_and_defaults() {
-    let config = load_transport_config(|key| match key {
+fn load_transport_config_accepts_public_ip_and_defaults() -> Result<()> {
+    let TransportConfig {
+        announced_ip,
+        max_bitrate_in,
+        max_bitrate_out,
+        video_bitrate_limits,
+        rtc_port_range,
+        rtc_tcp_config,
+        rtc_turn_config,
+        rtc_udp_io_backend,
+        rtc_media_worker_count,
+        room_worker_policy,
+        room_media_limits,
+        video_adaptation_tuning,
+    } = load_transport_config(|key| match key {
         "ANNOUNCED_IP" => Some("203.0.113.10".to_owned()),
         _ => None,
-    });
-    let worker_count = default_rtc_media_worker_count();
-    assert_eq!(
-        config.ok(),
-        Some(TransportConfig {
-            announced_ip: IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)),
-            max_bitrate_in: Bitrate::from_mbps(8),
-            max_bitrate_out: Bitrate::from_mbps(10),
-            video_bitrate_limits: VideoBitrateLimits::default(),
-            rtc_port_range: RtcPortRange::try_new(40_000, 49_999).expect("valid default range"),
-            rtc_udp_io_backend: RtcUdpIoBackend::Tokio,
-            rtc_media_worker_count: worker_count,
-            rtc_tcp_config: None,
-            room_worker_policy: RoomWorkerPolicy::strict_single_router(),
-            room_media_limits: RoomMediaLimits::default(),
-            video_adaptation_tuning: VideoAdaptationTuning::default(),
-        })
-    );
+    })?;
+    assert_eq!(announced_ip, IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)));
+    assert_eq!(max_bitrate_in, Bitrate::from_mbps(8));
+    assert_eq!(max_bitrate_out, Bitrate::from_mbps(10));
+    assert_eq!(video_bitrate_limits, VideoBitrateLimits::default());
+    assert_eq!(rtc_port_range, RtcPortRange::try_new(40_000, 49_999)?);
+    assert_eq!(rtc_tcp_config, None);
+    assert!(rtc_turn_config.is_none());
+    assert_eq!(rtc_udp_io_backend, RtcUdpIoBackend::Tokio);
+    assert_eq!(rtc_media_worker_count, default_rtc_media_worker_count());
+    assert_eq!(room_worker_policy, RoomWorkerPolicy::strict_single_router());
+    assert_eq!(room_media_limits, RoomMediaLimits::default());
+    assert_eq!(video_adaptation_tuning, VideoAdaptationTuning::default());
+    Ok(())
 }
 
 #[test]
@@ -530,7 +540,7 @@ fn load_transport_config_rejects_invalid_tcp_settings() {
         },
         InvalidTransportCase {
             overrides: &[("TCP_MAX_CONNECTIONS", "0")],
-            message: "TCP_MAX_CONNECTIONS requires TCP_BIND_ADDRESS",
+            message: "TCP_MAX_CONNECTIONS requires TCP_BIND_ADDRESS or TURN_BIND_ADDRESS",
         },
         InvalidTransportCase {
             overrides: &[
@@ -558,14 +568,76 @@ fn load_transport_config_rejects_invalid_tcp_settings() {
     ]);
 }
 
+#[test]
+fn load_transport_config_resolves_turn_settings() -> Result<()> {
+    let config = load_transport_config_with_defaults(&[
+        ("TURN_BIND_ADDRESS", "127.0.0.1:3478"),
+        ("TURN_USERNAME", "sfu"),
+        ("TURN_PASSWORD", " secret "),
+        ("TCP_MAX_CONNECTIONS", "1111"),
+    ])?;
+    let turn = config
+        .rtc_turn_config
+        .context("the TURN listener should be enabled")?;
+    assert_eq!(turn.bind_addr, "127.0.0.1:3478".parse()?);
+    assert_eq!(turn.max_conn, 1111);
+    assert_eq!(turn.username, "sfu");
+    assert_eq!(turn.password.expose_secret(), "secret");
+    assert_eq!(turn.deadlines, RtcTurnDeadlines::default());
+    assert_eq!(config.rtc_tcp_config, None);
+    Ok(())
+}
+
+#[test]
+fn load_transport_config_rejects_invalid_turn_settings() {
+    const BIND: (&str, &str) = ("TURN_BIND_ADDRESS", "127.0.0.1:3478");
+    const USERNAME: (&str, &str) = ("TURN_USERNAME", "sfu");
+    const PASSWORD: (&str, &str) = ("TURN_PASSWORD", "secret");
+    assert_invalid_transport_cases(&[
+        InvalidTransportCase {
+            overrides: &[BIND, PASSWORD],
+            message: "TURN_USERNAME env variable is required",
+        },
+        InvalidTransportCase {
+            overrides: &[BIND, USERNAME],
+            message: "TURN_PASSWORD env variable is required",
+        },
+        InvalidTransportCase {
+            overrides: &[BIND, ("TURN_USERNAME", " "), PASSWORD],
+            message: "TURN_USERNAME must not be empty",
+        },
+        InvalidTransportCase {
+            overrides: &[BIND, USERNAME, ("TURN_PASSWORD", " ")],
+            message: "TURN_PASSWORD must not be empty",
+        },
+        InvalidTransportCase {
+            overrides: &[USERNAME],
+            message: "TURN_USERNAME requires TURN_BIND_ADDRESS",
+        },
+        InvalidTransportCase {
+            overrides: &[PASSWORD],
+            message: "TURN_PASSWORD requires TURN_BIND_ADDRESS",
+        },
+    ]);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
-fn load_transport_config_rejects_tcp_with_io_uring() {
-    assert_invalid_transport_cases(&[InvalidTransportCase {
-        overrides: &[
-            ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
-            ("RTC_UDP_IO_BACKEND", "io_uring"),
-        ],
-        message: "TCP_BIND_ADDRESS is not supported with RTC_UDP_IO_BACKEND=io_uring",
-    }]);
+fn load_transport_config_rejects_stream_listeners_with_io_uring() {
+    assert_invalid_transport_cases(&[
+        InvalidTransportCase {
+            overrides: &[
+                ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
+                ("RTC_UDP_IO_BACKEND", "io_uring"),
+            ],
+            message: "TCP_BIND_ADDRESS is not supported with RTC_UDP_IO_BACKEND=io_uring",
+        },
+        InvalidTransportCase {
+            overrides: &[
+                ("TURN_BIND_ADDRESS", "127.0.0.1:3478"),
+                ("RTC_UDP_IO_BACKEND", "io_uring"),
+            ],
+            message: "TURN_BIND_ADDRESS is not supported with RTC_UDP_IO_BACKEND=io_uring",
+        },
+    ]);
 }

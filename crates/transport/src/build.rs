@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     MediaWorkerId, RtcUdpIoBackend, UfragWorkerMap, WorkerAssignment, connection::WorkerDirectory,
-    tcp_acceptor,
+    tcp_acceptor, turn_acceptor,
 };
 
 /// Per-worker [`TransportMediaId`](crate::TransportMediaId)
@@ -96,12 +96,23 @@ impl MediaTransport {
         };
         let mut connection_listeners = Vec::new();
         if let Some(tcp_config) = config.rtc_tcp_config {
-            let listener = tcp_acceptor::spawn(tcp_config, directory).map_err(|error| {
+            let listener = tcp_acceptor::spawn(tcp_config, directory.clone()).map_err(|error| {
                 MediaTransportBuildError::TcpAcceptorStartup { kind: error.kind() }
             })?;
             info!(
                 "booted rtc TCP listener bind_addr={} candidate_addr={}",
                 tcp_config.bind_addr, tcp_config.announced_addr,
+            );
+            connection_listeners.push(listener);
+        }
+        if let Some(turn_config) = &config.rtc_turn_config {
+            let listener = turn_acceptor::spawn(turn_config, config.announced_ip, directory)
+                .map_err(|error| MediaTransportBuildError::TurnAcceptorStartup {
+                    kind: error.kind(),
+                })?;
+            info!(
+                "booted rtc TURN listener bind_addr={}",
+                turn_config.bind_addr
             );
             connection_listeners.push(listener);
         }
@@ -145,4 +156,7 @@ pub enum MediaTransportBuildError {
     /// the TCP listener could not be bound or the acceptor thread could not start
     #[error("media transport failed to start the TCP acceptor: {kind}")]
     TcpAcceptorStartup { kind: io::ErrorKind },
+    /// the TURN listener could not be bound or its thread could not start
+    #[error("media transport failed to start the TURN listener: {kind}")]
+    TurnAcceptorStartup { kind: io::ErrorKind },
 }

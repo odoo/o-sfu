@@ -445,13 +445,13 @@ pub(crate) struct TestRtcWorker {
 #[cfg(test)]
 impl TestRtcWorker {
     #[must_use]
-    pub(crate) fn start(config: MediaTransportConfig) -> Self {
+    pub(crate) fn start(config: &MediaTransportConfig) -> Self {
         let profile = RtpProfile::compile(config.codec_flags, config.codec_preferences)
             .expect("test RTP profile should compile");
         let deps = test_media_transport_deps();
         let source_policy_signal = SourcePolicySignal::default();
         let worker = RtcWorker::start(
-            &config,
+            config,
             Arc::new(profile),
             WorkerAssignment {
                 rtc_port_range: config.rtc_port_range,
@@ -474,7 +474,7 @@ impl TestRtcWorker {
 #[cfg(test)]
 impl Default for TestRtcWorker {
     fn default() -> Self {
-        Self::start(test_media_transport_config(1, test_rtc_port_range()))
+        Self::start(&test_media_transport_config(1, test_rtc_port_range()))
     }
 }
 
@@ -490,7 +490,7 @@ impl Deref for TestRtcWorker {
 #[cfg(test)]
 impl RtcWorker {
     #[must_use]
-    pub(crate) fn for_test(config: MediaTransportConfig) -> Self {
+    pub(crate) fn for_test(config: &MediaTransportConfig) -> Self {
         TestRtcWorker::start(config).worker
     }
 }
