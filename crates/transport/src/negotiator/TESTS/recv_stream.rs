@@ -18,7 +18,7 @@ use crate::{
     RtcWorkerResponse, TransportSessionKey,
     bootstrap::test_support::ensure_session_rtc_state,
     control::{WorkerCommandContext, handle_worker_command},
-    egress::TcpEgress,
+    egress::OutboxEgress,
     state::{PacketLoopState, RtcSnapshotState, bitrate::BitrateRegistry},
     test_support::test_transport_session_key,
     worker::{
@@ -250,7 +250,7 @@ impl WorkerCommands {
         let (response, mut outcome) = oneshot::channel();
         handle_worker_command(
             state,
-            &mut TcpEgress::default(),
+            &mut OutboxEgress::default(),
             &WorkerCommandContext {
                 bitrate_registry: &self.bitrate_registry,
                 snapshot_state: &self.snapshot_state,

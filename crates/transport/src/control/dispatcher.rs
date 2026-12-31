@@ -23,7 +23,7 @@ use super::{
     media, session,
 };
 use crate::{
-    TransportMediaId, TransportResult, TransportSourceDiagnosticsSnapshot, egress::TcpEgress,
+    TransportMediaId, TransportResult, TransportSourceDiagnosticsSnapshot, egress::OutboxEgress,
 };
 
 pub struct WorkerCommandContext<'a> {
@@ -57,7 +57,7 @@ impl WorkerCommandContext<'_> {
 )]
 pub fn handle_worker_command(
     state: &mut PacketLoopState,
-    tcp_egress: &mut TcpEgress,
+    outboxes: &mut OutboxEgress,
     context: &WorkerCommandContext<'_>,
     command: RtcWorkerCommand,
 ) {
@@ -201,14 +201,14 @@ pub fn handle_worker_command(
         RtcWorkerCommand::RouteControl(request) => {
             media::apply_route_control_request(state, context.worker_metrics, context.now, request);
         }
-        RtcWorkerCommand::RegisterTcpOutbox {
-            peer_addr,
+        RtcWorkerCommand::RegisterOutbox {
+            remote_addr,
             ufrag,
             outbox_tx,
             response,
         } => respond(
             response,
-            session::worker_register_tcp_outbox(state, tcp_egress, peer_addr, &ufrag, outbox_tx),
+            session::worker_register_outbox(state, outboxes, remote_addr, &ufrag, outbox_tx),
         ),
         #[cfg(any(test, feature = "test-support"))]
         RtcWorkerCommand::DebugProbe(probe) => probe.inspect(state, context),

@@ -28,8 +28,8 @@ struct SessionRemoteAddrs {
 /// port.
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub struct RemoteTransportAddr {
-    addr: SocketAddr,
-    protocol: Protocol,
+    pub addr: SocketAddr,
+    pub protocol: Protocol,
 }
 
 impl RemoteTransportAddr {

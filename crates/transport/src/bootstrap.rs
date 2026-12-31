@@ -205,7 +205,7 @@ pub(super) fn ensure_session_rtc_state(
             nack_totals: super::state::RtcNackTotals::default(),
             egress_bitrate: Arc::new(MediaBitrateCounter::new(started_at)),
             local_ice_ufrag,
-            tcp_outbox_tx_by_peer: HashMap::new(),
+            outbox_tx_by_remote: HashMap::new(),
             receiver_bwe_target: None,
             dtls_started: false,
             packet_loop_dirty: false,

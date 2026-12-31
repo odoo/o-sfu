@@ -7,22 +7,20 @@
 //! racing socket teardown.
 
 use std::{
-    net::SocketAddr,
     sync::{Arc, Mutex},
     time::Instant,
 };
 
-use o_sfu_rfc::tcp_framing::TcpFrame;
 use o_sfu_telemetry::metrics::RuntimeMetrics;
 use tokio::sync::mpsc;
 
 use super::super::{
-    egress::TcpEgress,
+    egress::OutboxEgress,
     state::{PacketLoopState, RtcSnapshotState, bitrate::BitrateRegistry},
 };
 use crate::{
     TransportAdapterError, TransportResult, TransportSessionHealth, TransportSessionKey,
-    transport_health_state,
+    state::demux::RemoteTransportAddr, transport_health_state,
 };
 
 #[derive(Clone, Copy)]
@@ -71,25 +69,25 @@ pub(crate) fn worker_close_session(
     }
 }
 
-/// Hands the outbox of a TCP stream to the session identified by `ufrag`. Dropping the
-/// session, drops the sender thus ends the stream.
+/// Hands the outbox of a connection to the session identified by `ufrag`. Dropping the
+/// session drops the sender, which ends the connection.
 ///
 /// # Errors
 ///
 /// Returns [`TransportAdapterError::TransportUnavailable`] when no session uses `ufrag`.
-pub(crate) fn worker_register_tcp_outbox(
+pub(crate) fn worker_register_outbox(
     state: &mut PacketLoopState,
-    tcp_egress: &mut TcpEgress,
-    peer_addr: SocketAddr,
+    outboxes: &mut OutboxEgress,
+    remote_addr: RemoteTransportAddr,
     ufrag: &str,
-    outbox_tx: mpsc::Sender<TcpFrame>,
+    outbox_tx: mpsc::Sender<Vec<u8>>,
 ) -> TransportResult<()> {
     let session = state
         .ufrag_registry
         .session_for(ufrag)
         .and_then(|session_key| state.users.get_mut(session_key))
         .ok_or(TransportAdapterError::TransportUnavailable)?;
-    tcp_egress.register(peer_addr, &outbox_tx);
-    session.attach_tcp_outbox(peer_addr, outbox_tx);
+    outboxes.register(remote_addr, &outbox_tx);
+    session.attach_outbox(remote_addr, outbox_tx);
     Ok(())
 }

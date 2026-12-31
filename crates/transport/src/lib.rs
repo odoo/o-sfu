@@ -52,6 +52,20 @@
 //! transmits to network adapters after the worker releases mutable RTC state.
 //! Packet processing and recovery do not call command handlers.
 //!
+//! # Stream listeners
+//!
+//! `tcp_acceptor` (RTC over TCP) serves clients that UDP cannot reach, on its own thread.
+//! `connection` accepts streams and finds the worker of a client from the ufrag of its first
+//! binding request:
+//!
+//! ```text
+//! client <-- framed stream --> connection -- packets --> packet_loop ingress queue
+//!                                  ^------- outbox <------- egress
+//! ```
+//!
+//! Framing stays in the connection: workers only handle bare packets and one outbox per
+//! stream.
+//!
 //! `commands` defines shared mailbox contracts and `bootstrap` initializes
 //! sockets and sessions.
 
@@ -65,6 +79,7 @@ mod build;
 mod codec;
 mod commands;
 mod config;
+mod connection;
 mod consumer_egress;
 mod control;
 mod egress;
@@ -120,7 +135,6 @@ pub(crate) use route_control::{
     ConsumerFollowUp, ConsumerRouteControlFailure, ProducerRouteControl,
 };
 pub use route_control::{ConsumerRouteControl, ConsumerRouteControlOutcome, MediaControlPlan};
-pub(crate) use tcp_acceptor::TcpAcceptor;
 pub use teardown::{TransportTeardown, TransportTeardownAction};
 use tracing::warn;
 pub(crate) use types::transport_health_state;
@@ -137,9 +151,9 @@ pub use types::{
 };
 pub(crate) use worker::{RtcWorker, WorkerAssignment};
 
-use self::packet_sink_registry::RoomPacketSinkRegistry;
 pub(crate) use self::state::{route_control::PacketLayerGate, ufrag_worker_map::UfragWorkerMap};
 pub use self::workers::WorkerPlacementState;
+use self::{connection::ConnectionListener, packet_sink_registry::RoomPacketSinkRegistry};
 
 /// Session settings one RTC worker applies, derived from
 /// [`MediaTransportConfig`] and worker assignment.
@@ -192,9 +206,8 @@ pub struct MediaTransport {
     /// sinks.
     /// Registering or removing a sink wakes the source policy turn of its room.
     packet_sinks: Arc<RoomPacketSinkRegistry>,
-    /// Keeps the RTC TCP listener running while any clone lives. `None`
-    /// without RTC TCP configuration.
-    _tcp_acceptor: Option<Arc<TcpAcceptor>>,
+    /// Keeps the configured connection listeners running while any clone lives.
+    _connection_listeners: Arc<[ConnectionListener]>,
 }
 
 /// Transport command identifier for failure warnings. Variants map one to one

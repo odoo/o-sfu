@@ -1,15 +1,18 @@
 //! media transport construction and startup validation
 
-use std::{io, net::TcpListener, sync::Arc};
+use std::{io, sync::Arc};
 
 use thiserror::Error;
 use tracing::info;
 
 use super::{
-    MediaTransport, RtcWorker, RtpProfile, SourcePolicySignal, TcpAcceptor,
+    MediaTransport, RtcWorker, RtpProfile, SourcePolicySignal,
     config::{MediaTransportConfig, MediaTransportDeps},
 };
-use crate::{MediaWorkerId, RtcUdpIoBackend, UfragWorkerMap, WorkerAssignment};
+use crate::{
+    MediaWorkerId, RtcUdpIoBackend, UfragWorkerMap, WorkerAssignment, connection::WorkerDirectory,
+    tcp_acceptor,
+};
 
 /// Per-worker [`TransportMediaId`](crate::TransportMediaId)
 /// allocation stride.
@@ -87,30 +90,28 @@ impl MediaTransport {
                 })
             })
             .collect::<Result<_, _>>()?;
-        let tcp_acceptor = config
-            .rtc_tcp_config
-            .map(|c| {
-                let addr = c.bind_addr;
-                let listener = TcpListener::bind(addr)?;
-                listener.set_nonblocking(true)?;
-                let acceptor: Result<Arc<TcpAcceptor>, io::Error> =
-                    TcpAcceptor::spawn(listener, c, ufrag_worker_map, Arc::clone(&workers))
-                        .map(Arc::new);
-                info!(
-                    "booted rtc TCP listener bind_addr={} candidate_addr={}",
-                    addr, c.announced_addr,
-                );
-                acceptor
-            })
-            .transpose()
-            .map_err(|error| MediaTransportBuildError::TcpAcceptorStartup { kind: error.kind() })?;
+        let directory = WorkerDirectory {
+            ufrag_worker_map,
+            workers: Arc::clone(&workers),
+        };
+        let mut connection_listeners = Vec::new();
+        if let Some(tcp_config) = config.rtc_tcp_config {
+            let listener = tcp_acceptor::spawn(tcp_config, directory).map_err(|error| {
+                MediaTransportBuildError::TcpAcceptorStartup { kind: error.kind() }
+            })?;
+            info!(
+                "booted rtc TCP listener bind_addr={} candidate_addr={}",
+                tcp_config.bind_addr, tcp_config.announced_addr,
+            );
+            connection_listeners.push(listener);
+        }
         Ok(Self {
             workers,
             profile,
             metrics: deps.metrics,
             source_policy_signal,
             packet_sinks: deps.packet_sink_registry,
-            _tcp_acceptor: tcp_acceptor,
+            _connection_listeners: connection_listeners.into(),
         })
     }
 }
