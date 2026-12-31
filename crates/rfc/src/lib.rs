@@ -12,5 +12,6 @@ pub mod rtp;
 pub mod stream_decoder;
 mod stun;
 pub mod tcp_framing;
+pub mod turn_framing;
 pub mod webrtc;
 pub mod websocket;
