@@ -19,7 +19,7 @@ use tokio::sync::{
 };
 
 use crate::{
-    TransportSessionHealth, egress::OutboxEgress, state::demux::RemoteTransportAddr,
+    TransportSessionHealth, egress::StreamEgress, state::demux::RemoteTransportAddr,
     transport_health_state,
 };
 
@@ -824,7 +824,7 @@ impl NackDrainFixture {
         let (response, _outcome) = oneshot::channel();
         handle_worker_command(
             &mut self.state,
-            &mut OutboxEgress::default(),
+            &mut StreamEgress::default(),
             &WorkerCommandContext {
                 bitrate_registry: &self.bitrate_registry,
                 snapshot_state: &self.snapshot_state,
@@ -853,7 +853,7 @@ impl NackDrainFixture {
         let (response, mut outcome) = oneshot::channel();
         handle_worker_command(
             &mut self.state,
-            &mut OutboxEgress::default(),
+            &mut StreamEgress::default(),
             &WorkerCommandContext {
                 bitrate_registry: &self.bitrate_registry,
                 snapshot_state: &self.snapshot_state,

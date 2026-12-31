@@ -15,7 +15,7 @@ use o_sfu_telemetry::metrics::RuntimeMetrics;
 use tokio::sync::mpsc;
 
 use super::super::{
-    egress::OutboxEgress,
+    egress::StreamEgress,
     state::{PacketLoopState, RtcSnapshotState, bitrate::BitrateRegistry},
 };
 use crate::{
@@ -77,7 +77,7 @@ pub(crate) fn worker_close_session(
 /// Returns [`TransportAdapterError::TransportUnavailable`] when no session uses `ufrag`.
 pub(crate) fn worker_register_outbox(
     state: &mut PacketLoopState,
-    outboxes: &mut OutboxEgress,
+    stream_egress: &mut StreamEgress,
     remote_addr: RemoteTransportAddr,
     ufrag: &str,
     outbox_tx: mpsc::Sender<Vec<u8>>,
@@ -87,7 +87,7 @@ pub(crate) fn worker_register_outbox(
         .session_for(ufrag)
         .and_then(|session_key| state.users.get_mut(session_key))
         .ok_or(TransportAdapterError::TransportUnavailable)?;
-    outboxes.register(remote_addr, &outbox_tx);
+    stream_egress.register(remote_addr, &outbox_tx);
     session.attach_outbox(remote_addr, outbox_tx);
     Ok(())
 }

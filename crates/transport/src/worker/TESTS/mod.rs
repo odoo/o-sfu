@@ -2094,7 +2094,7 @@ fn packet_loop_waits_for_one_control_then_pumps_before_the_next_control() -> Res
                 config: &config,
                 demux: &mut demux,
                 ingress: &shared_socket.ingress,
-                outboxes: &mut shared_socket.egress.outboxes,
+                stream_egress: &mut shared_socket.egress.stream,
             },
             first_input,
         );
@@ -2284,7 +2284,7 @@ fn packet_loop_wait_takes_one_completed_datagram_per_turn() -> Result<(), &'stat
                 config: &config,
                 demux: &mut demux,
                 ingress: &shared_socket.ingress,
-                outboxes: &mut shared_socket.egress.outboxes,
+                stream_egress: &mut shared_socket.egress.stream,
             },
             input,
         );

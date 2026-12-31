@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use str0m::net::{Protocol, Transmit};
 use tokio::sync::{mpsc, mpsc::error::TryRecvError};
 
-use super::{OutboxEgress, RemoteTransportAddr};
+use super::{RemoteTransportAddr, StreamEgress};
 
 fn local_addr(port: u16) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], port))
@@ -24,7 +24,7 @@ fn tcp_transmit(destination: SocketAddr, payload: &[u8]) -> Transmit {
 
 #[test]
 fn enqueue_delivers_to_registered_peer() {
-    let mut egress = OutboxEgress::default();
+    let mut egress = StreamEgress::default();
     let (p1_tx, mut p1_rx) = mpsc::channel(1);
     let (p2_tx, mut p2_rx) = mpsc::channel(1);
     let p1_addr = local_addr(8888);
@@ -53,7 +53,7 @@ fn enqueue_delivers_to_registered_peer() {
 
 #[test]
 fn enqueue_drops_transmit_when_outbox_is_full() {
-    let mut egress = OutboxEgress::default();
+    let mut egress = StreamEgress::default();
     let (tx, mut rx) = mpsc::channel(1);
     let peer_addr = local_addr(8888);
     egress.register(tcp(peer_addr), &tx);
@@ -71,7 +71,7 @@ fn enqueue_drops_transmit_when_outbox_is_full() {
 
 #[test]
 fn egress_does_not_keep_the_outbox_alive() {
-    let mut egress = OutboxEgress::default();
+    let mut egress = StreamEgress::default();
     let (tx, mut rx) = mpsc::channel(1);
     egress.register(tcp(local_addr(8888)), &tx);
     drop(tx);
@@ -80,7 +80,7 @@ fn egress_does_not_keep_the_outbox_alive() {
 
 #[test]
 fn register_reaps_peers_whose_owner_dropped_the_sender() {
-    let mut egress = OutboxEgress::default();
+    let mut egress = StreamEgress::default();
     let (tx, _rx) = mpsc::channel(1);
     let peer_addr = local_addr(8888);
     egress.register(tcp(peer_addr), &tx);
@@ -92,7 +92,7 @@ fn register_reaps_peers_whose_owner_dropped_the_sender() {
 
 #[test]
 fn closed_outbox_keeps_claiming_its_destination() {
-    let mut egress = OutboxEgress::default();
+    let mut egress = StreamEgress::default();
     let (tx, mut rx) = mpsc::channel(1);
     let peer_addr = local_addr(8888);
     egress.register(tcp(peer_addr), &tx);

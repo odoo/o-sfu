@@ -43,7 +43,7 @@ use super::super::{
 };
 use crate::{
     Bitrate, ProducerActivity, SourceActivityRevision, SourceActivityUpdate, SourcePolicySignal,
-    TransportMediaId, TransportResult, TransportSourceKey, egress::OutboxEgress,
+    TransportMediaId, TransportResult, TransportSourceKey, egress::StreamEgress,
     packet_sink_registry::RoomPacketSinkRegistry, route_control::ProducerRouteControl,
 };
 
@@ -218,7 +218,7 @@ impl InterleavedRelayActivityBenchFixture {
     fn run_phase(&mut self, command: RtcWorkerCommand, packets: Vec<ForwardedPacket>) {
         handle_worker_command(
             &mut self.state,
-            &mut OutboxEgress::default(),
+            &mut StreamEgress::default(),
             &WorkerCommandContext {
                 bitrate_registry: &self.bitrate_registry,
                 snapshot_state: &self.snapshot_state,

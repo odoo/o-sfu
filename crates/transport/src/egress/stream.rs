@@ -17,11 +17,11 @@ use crate::state::demux::RemoteTransportAddr;
 
 /// Weak outboxes of the connections served by one worker, keyed by remote address.
 #[derive(Default)]
-pub(crate) struct OutboxEgress {
+pub(crate) struct StreamEgress {
     outbox_tx_by_remote: HashMap<RemoteTransportAddr, mpsc::WeakSender<Vec<u8>>>,
 }
 
-impl OutboxEgress {
+impl StreamEgress {
     /// Routes output for `remote_addr` to `outbox_tx` without keeping it alive. Reaps the
     /// outboxes whose owner dropped them.
     pub fn register(
@@ -70,5 +70,5 @@ fn destination_of(transmit: &Transmit) -> RemoteTransportAddr {
 }
 
 #[cfg(test)]
-#[path = "TESTS/outbox.rs"]
+#[path = "TESTS/stream.rs"]
 mod tests;

@@ -13,11 +13,11 @@ use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::net::{Protocol, Transmit};
 use tracing::warn;
 
-pub(crate) use self::outbox::OutboxEgress;
+pub(crate) use self::stream::StreamEgress;
 use self::udp::UdpEgress;
 use super::packet_loop::RtcUdpSocket;
 
-mod outbox;
+mod stream;
 mod udp;
 
 #[cfg(test)]
@@ -31,7 +31,7 @@ mod tests;
 /// worker.
 pub(super) struct RtcEgress {
     udp: UdpEgress,
-    pub(super) outboxes: OutboxEgress,
+    pub(super) stream: StreamEgress,
 }
 
 impl RtcEgress {
@@ -42,7 +42,7 @@ impl RtcEgress {
     ) -> Self {
         Self {
             udp: UdpEgress::new(socket, candidate_addr, metrics),
-            outboxes: OutboxEgress::default(),
+            stream: StreamEgress::default(),
         }
     }
 
@@ -69,12 +69,12 @@ impl RtcEgress {
     /// The worker awaits the entire flush before applying its next input.
     /// Once draining begins, cancellation discards unsubmitted UDP output.
     pub async fn flush(&mut self, transmits: &mut Vec<Transmit>) {
-        let outboxes = &self.outboxes;
+        let stream = &self.stream;
         for transmit in transmits.extract_if(.., |transmit| {
-            transmit.proto != Protocol::Udp || outboxes.serves(transmit)
+            transmit.proto != Protocol::Udp || stream.serves(transmit)
         }) {
             match transmit.proto {
-                Protocol::Udp | Protocol::Tcp => outboxes.enqueue(transmit),
+                Protocol::Udp | Protocol::Tcp => stream.enqueue(transmit),
                 _ => report_rejection(&transmit, TransmitRejection::UnsupportedProtocol),
             }
         }

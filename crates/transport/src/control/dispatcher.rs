@@ -23,7 +23,7 @@ use super::{
     media, session,
 };
 use crate::{
-    TransportMediaId, TransportResult, TransportSourceDiagnosticsSnapshot, egress::OutboxEgress,
+    TransportMediaId, TransportResult, TransportSourceDiagnosticsSnapshot, egress::StreamEgress,
 };
 
 pub struct WorkerCommandContext<'a> {
@@ -57,7 +57,7 @@ impl WorkerCommandContext<'_> {
 )]
 pub fn handle_worker_command(
     state: &mut PacketLoopState,
-    outboxes: &mut OutboxEgress,
+    stream_egress: &mut StreamEgress,
     context: &WorkerCommandContext<'_>,
     command: RtcWorkerCommand,
 ) {
@@ -208,7 +208,7 @@ pub fn handle_worker_command(
             response,
         } => respond(
             response,
-            session::worker_register_outbox(state, outboxes, remote_addr, &ufrag, outbox_tx),
+            session::worker_register_outbox(state, stream_egress, remote_addr, &ufrag, outbox_tx),
         ),
         #[cfg(any(test, feature = "test-support"))]
         RtcWorkerCommand::DebugProbe(probe) => probe.inspect(state, context),
