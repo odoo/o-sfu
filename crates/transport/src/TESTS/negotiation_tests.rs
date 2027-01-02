@@ -39,7 +39,7 @@ async fn rtc_negotiated_session_reports_configured_bwe_seed() {
     config.bitrate_limits =
         SessionBitrateLimits::new(Bitrate::from_kbps(1_500), Bitrate::from_kbps(2_500));
     config.media_quality_interval = Some(Duration::from_millis(1));
-    let adapter = RtcWorker::for_test(config);
+    let adapter = RtcWorker::for_test(&config);
     let session_key = transport_key(1, 181, UserId::Integer(181));
 
     complete_initial_offer_answer(&adapter, &session_key, 55_049).await;
@@ -416,7 +416,7 @@ async fn rtc_simulcast_publish_intent_preserves_negotiated_encoding_facts() {
     config.bitrate_limits =
         SessionBitrateLimits::new(Bitrate::from_bps(2_222_222), Bitrate::from_bps(3_333_333));
     config.codec_flags = MediaCodecFlags::default().with_vp8(false).with_h264(true);
-    let adapter = RtcWorker::for_test(config);
+    let adapter = RtcWorker::for_test(&config);
     let session_key = transport_key(1, 135, UserId::Integer(135));
 
     let mut remote = complete_initial_offer_answer(&adapter, &session_key, 55_135).await;

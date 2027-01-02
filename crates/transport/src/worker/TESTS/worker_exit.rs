@@ -28,7 +28,7 @@ impl PacketSink for PanickingSink {
 async fn assert_terminal_after_sink_panic(backend: RtcUdpIoBackend) {
     let mut config = test_media_transport_config(1, test_rtc_port_range());
     config.rtc_udp_io_backend = backend;
-    let failed_worker = TestRtcWorker::start(config);
+    let failed_worker = TestRtcWorker::start(&config);
     let other_worker = RtcWorker::default();
     let session_key = test_transport_session_key(1, 0, 1, UserId::Integer(1));
     assert_eq!(failed_worker.session_transport_health(&session_key), None);

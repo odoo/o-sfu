@@ -20,3 +20,7 @@ mod relay_registry_tests;
 mod route_control_state_tests;
 #[path = "tcp.rs"]
 mod tcp;
+#[path = "turn.rs"]
+mod turn;
+#[path = "turn_allocation.rs"]
+mod turn_allocation;

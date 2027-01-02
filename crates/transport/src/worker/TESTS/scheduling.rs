@@ -17,7 +17,7 @@ use crate::{
     Bitrate, TransportMediaId,
     bootstrap::test_support::ensure_session_rtc_state,
     commands::RtcWorkerCommand,
-    egress::TcpEgress,
+    egress::StreamEgress,
     packet_loop::{
         IngressPacket, RtcIngress, forwarded_packet::ForwardedPacket,
         routing_miss::DemuxRecoveryState, udp::test_support::completed_datagram_channel,
@@ -127,7 +127,7 @@ impl<C: Str0mCalls> SchedulingHarness<C> {
                 config: &self.config,
                 demux: &mut self.demux,
                 ingress: &self.ingress,
-                tcp_egress: &mut TcpEgress::default(),
+                stream_egress: &mut StreamEgress::default(),
             },
             input,
         );

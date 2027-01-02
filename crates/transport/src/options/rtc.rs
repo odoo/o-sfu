@@ -1,5 +1,7 @@
 use std::{fmt, net::SocketAddr, time::Duration};
 
+use secrecy::SecretString;
+
 use crate::Bitrate;
 
 /// RTC packet-loop UDP I/O backend.
@@ -86,6 +88,39 @@ impl Default for RtcTcpDeadlines {
             // has peers send them every 4 to 6 seconds and expires consent after
             // 30 seconds. 35 seconds avoids false positives.
             stall_peer: Duration::from_secs(35),
+        }
+    }
+}
+
+/// TURN listener shared by all workers, for clients that can only reach the SFU
+/// through TCP or TLS. The caller gives clients its URL and credential in
+/// their `iceServers`.
+#[derive(Debug, Clone)]
+pub struct RtcTurnConfig {
+    pub bind_addr: SocketAddr,
+    /// Excess connections are closed on accept.
+    pub max_conn: usize,
+    pub username: String,
+    pub password: SecretString,
+    pub deadlines: RtcTurnDeadlines,
+}
+
+/// Deadlines after which the TURN listener closes a connection. Allocations also expire on
+/// their own unless the client refreshes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtcTurnDeadlines {
+    /// Wait for a relayed STUN binding request naming a known ICE ufrag, from the accept.
+    /// Browsers connect while gathering candidates, before their first check.
+    pub resolve_ufrag: Duration,
+    /// Longest time one write may wait for the client to read.
+    pub stalled_write: Duration,
+}
+
+impl Default for RtcTurnDeadlines {
+    fn default() -> Self {
+        Self {
+            resolve_ufrag: Duration::from_secs(30),
+            stalled_write: Duration::from_secs(35),
         }
     }
 }

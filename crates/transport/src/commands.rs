@@ -7,9 +7,9 @@
 //! route controls travel between workers without a response because they may
 //! target a worker that has already torn down the corresponding relay or session
 
-use std::{fmt::Write as _, net::SocketAddr, sync::Arc};
+use std::{fmt::Write as _, sync::Arc};
 
-use o_sfu_rfc::{tcp_framing::TcpFrame, webrtc::sdp};
+use o_sfu_rfc::webrtc::sdp;
 use o_sfu_router::rtp::MediaStream as RouterRtpParameters;
 use o_sfu_telemetry::metrics::{
     RtcRemoteControlDropKind, RtcRemotePacketGateConvergence, RtcWorkerObservationKind,
@@ -26,6 +26,7 @@ use super::test_support::DebugProbeRequest;
 use super::{
     negotiator::{self, ParsedAnswerRids, RepairSummary},
     state::{
+        demux::RemoteTransportAddr,
         relay_registry::{RelayPacketMailbox, RelayTargetId},
         route_control::PacketLayerGate,
     },
@@ -427,10 +428,10 @@ pub enum RtcWorkerCommand {
         response: RtcWorkerResponse<Vec<ConsumerRouteControlOutcome>>,
     },
     RouteControl(RouteControlRequest),
-    RegisterTcpOutbox {
-        peer_addr: SocketAddr,
+    RegisterOutbox {
+        remote_addr: RemoteTransportAddr,
         ufrag: String,
-        outbox_tx: mpsc::Sender<TcpFrame>,
+        outbox_tx: mpsc::Sender<Vec<u8>>,
         response: RtcWorkerResponse<()>,
     },
     /// run one test probe against worker state in mailbox order
@@ -458,7 +459,7 @@ impl RtcWorkerCommand {
             | Self::ApplyMediaControlBatch { .. }
             | Self::ApplyConsumerFollowUps { .. }
             | Self::RouteControl(_)
-            | Self::RegisterTcpOutbox { .. } => None,
+            | Self::RegisterOutbox { .. } => None,
             #[cfg(any(test, feature = "test-support"))]
             Self::DebugProbe(_) => None,
         }
@@ -478,7 +479,7 @@ impl RtcWorkerCommand {
             | Self::ApplyMediaControlBatch { .. }
             | Self::ApplyConsumerFollowUps { .. }
             | Self::RouteControl(_)
-            | Self::RegisterTcpOutbox { .. } => false,
+            | Self::RegisterOutbox { .. } => false,
             // A probe may seed session or remote-address indexes.
             #[cfg(any(test, feature = "test-support"))]
             Self::DebugProbe(_) => true,

@@ -13,11 +13,11 @@ use o_sfu_telemetry::metrics::WorkerMetrics;
 use str0m::net::{Protocol, Transmit};
 use tracing::warn;
 
-pub(crate) use self::tcp::TcpEgress;
+pub(crate) use self::stream::StreamEgress;
 use self::udp::UdpEgress;
 use super::packet_loop::RtcUdpSocket;
 
-mod tcp;
+mod stream;
 mod udp;
 
 #[cfg(test)]
@@ -26,11 +26,12 @@ mod tests;
 
 /// Network output for one RTC worker.
 ///
-/// UDP and TCP adapters share this dispatch boundary without moving session
-/// state or protocol-specific send mechanics into the worker.
+/// The UDP socket and the outboxes of connections share this dispatch boundary
+/// without moving session state or protocol-specific send mechanics into the
+/// worker.
 pub(super) struct RtcEgress {
     udp: UdpEgress,
-    pub(super) tcp: TcpEgress,
+    pub(super) stream: StreamEgress,
 }
 
 impl RtcEgress {
@@ -41,14 +42,15 @@ impl RtcEgress {
     ) -> Self {
         Self {
             udp: UdpEgress::new(socket, candidate_addr, metrics),
-            tcp: TcpEgress::default(),
+            stream: StreamEgress::default(),
         }
     }
 
     /// Dispatches staged instructions and retains the vector capacity.
     ///
-    /// TCP instructions are handed to their connection's outbox and other non-UDP
-    /// instructions are rejected, both before any UDP socket wait. The
+    /// Instructions for a remote address with an outbox are handed to it, whatever
+    /// their protocol. TCP instructions without one are dropped and other non-UDP
+    /// instructions are rejected, all before any UDP socket wait. The
     /// remaining UDP instructions retain their relative order across windows.
     /// UDP sources must match the announced candidate, including its port.
     /// Rejected instructions and socket failures do not suppress later output.
@@ -67,9 +69,12 @@ impl RtcEgress {
     /// The worker awaits the entire flush before applying its next input.
     /// Once draining begins, cancellation discards unsubmitted UDP output.
     pub async fn flush(&mut self, transmits: &mut Vec<Transmit>) {
-        for transmit in transmits.extract_if(.., |transmit| transmit.proto != Protocol::Udp) {
+        let stream = &self.stream;
+        for transmit in transmits.extract_if(.., |transmit| {
+            transmit.proto != Protocol::Udp || stream.serves(transmit)
+        }) {
             match transmit.proto {
-                Protocol::Tcp => self.tcp.enqueue(transmit),
+                Protocol::Udp | Protocol::Tcp => stream.enqueue(transmit),
                 _ => report_rejection(&transmit, TransmitRejection::UnsupportedProtocol),
             }
         }

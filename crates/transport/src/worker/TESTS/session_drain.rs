@@ -6,7 +6,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use o_sfu_rfc::tcp_framing::TcpFrame;
 use str0m::{
     Rtc,
     format::{Codec, PayloadParams},
@@ -20,7 +19,7 @@ use tokio::sync::{
 };
 
 use crate::{
-    TransportSessionHealth, egress::TcpEgress, state::demux::RemoteTransportAddr,
+    TransportSessionHealth, egress::StreamEgress, state::demux::RemoteTransportAddr,
     transport_health_state,
 };
 
@@ -825,7 +824,7 @@ impl NackDrainFixture {
         let (response, _outcome) = oneshot::channel();
         handle_worker_command(
             &mut self.state,
-            &mut TcpEgress::default(),
+            &mut StreamEgress::default(),
             &WorkerCommandContext {
                 bitrate_registry: &self.bitrate_registry,
                 snapshot_state: &self.snapshot_state,
@@ -845,16 +844,16 @@ impl NackDrainFixture {
         );
     }
 
-    fn register_tcp_outbox(
+    fn register_outbox(
         &mut self,
         ufrag: &str,
-        peer_addr: SocketAddr,
-        outbox_tx: mpsc::Sender<TcpFrame>,
+        remote_addr: RemoteTransportAddr,
+        outbox_tx: mpsc::Sender<Vec<u8>>,
     ) -> Result<TransportResult<()>, &'static str> {
         let (response, mut outcome) = oneshot::channel();
         handle_worker_command(
             &mut self.state,
-            &mut TcpEgress::default(),
+            &mut StreamEgress::default(),
             &WorkerCommandContext {
                 bitrate_registry: &self.bitrate_registry,
                 snapshot_state: &self.snapshot_state,
@@ -864,8 +863,8 @@ impl NackDrainFixture {
                 runtime_metrics: &self.metrics,
                 worker_metrics: &self.worker_metrics,
             },
-            RtcWorkerCommand::RegisterTcpOutbox {
-                peer_addr,
+            RtcWorkerCommand::RegisterOutbox {
+                remote_addr,
                 ufrag: ufrag.to_owned(),
                 outbox_tx,
                 response,
@@ -1227,8 +1226,11 @@ fn assert_terminal_drain_failure(stage: RtcDrainFailureStage) -> Result<(), &'st
             .state
             .users
             .get_mut(session_key)
-            .ok_or("session should exist before its TCP stream attaches")?
-            .attach_tcp_outbox(SocketAddr::from(([127, 0, 0, 1], port)), outbox_tx);
+            .ok_or("session should exist before its connection attaches")?
+            .attach_outbox(
+                RemoteTransportAddr::new(SocketAddr::from(([127, 0, 0, 1], port)), Protocol::Tcp),
+                outbox_tx,
+            );
     }
     let fail_drain = FailDrain::new(fixture.offender.clone(), stage);
     let context = SessionDrainContext::new(
@@ -1243,7 +1245,7 @@ fn assert_terminal_drain_failure(stage: RtcDrainFailureStage) -> Result<(), &'st
     assert!(changed);
     assert!(!fixture.state.users.contains_key(&fixture.offender));
     assert!(fixture.state.users.contains_key(&fixture.sibling));
-    // The dropped session owned its TCP outbox: its stream ends, the sibling's stays open.
+    // The dropped session owned its outbox: its connection ends, the sibling's stays open.
     assert_eq!(
         offender_outbox_rx.try_recv(),
         Err(TryRecvError::Disconnected)
@@ -1293,12 +1295,12 @@ fn assert_terminal_drain_failure(stage: RtcDrainFailureStage) -> Result<(), &'st
 }
 
 #[test]
-fn tcp_outbox_of_an_unknown_ufrag_is_rejected() -> Result<(), &'static str> {
+fn outbox_of_an_unknown_ufrag_is_rejected() -> Result<(), &'static str> {
     let mut fixture = NackDrainFixture::new(1, 1)?;
     let (outbox_tx, mut outbox_rx) = mpsc::channel(1);
-    let registered = fixture.register_tcp_outbox(
+    let registered = fixture.register_outbox(
         "unknown-ufrag",
-        SocketAddr::from(([127, 0, 0, 1], 46_201)),
+        RemoteTransportAddr::new(SocketAddr::from(([127, 0, 0, 1], 46_201)), Protocol::Tcp),
         outbox_tx,
     )?;
     assert!(matches!(

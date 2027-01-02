@@ -39,19 +39,21 @@ operator.
 
 ### Authentication Secrets
 
-`o-sfu` uses secret containers for server and room keys, key seeds, JWTs
-and operator tokens. These containers redact their contents from debug output
+`o-sfu` uses secret containers for server and room keys, key seeds, JWTs,
+operator tokens and the TURN password. These containers redact their contents from debug output
 and zeroize them when dropped, reducing accidental disclosure and secret
 data left in memory.
 
-`AUTH_KEY_FILE` and `DIAGNOSTICS_AUTH_TOKEN_FILE` load credentials from mounted
-secrets. Leave `AUTH_KEY` and `DIAGNOSTICS_AUTH_TOKEN` unset when using their
-file alternatives. See [Deployment](doc/deployment.md) for configuration.
+`AUTH_KEY_FILE`, `DIAGNOSTICS_AUTH_TOKEN_FILE` and `TURN_PASSWORD_FILE` load
+credentials from mounted secrets. Leave `AUTH_KEY`, `DIAGNOSTICS_AUTH_TOKEN` and
+`TURN_PASSWORD` unset when using their file alternatives. Every client receives the TURN
+password, which gives no access to rooms. See [Deployment](doc/deployment.md) for configuration.
 
 ### Admission & Resource Limits
 
 - **Connections**: Cap accepted sockets through WebSocket upgrades and enforce HTTP header deadlines.
 - **Authentication**: Bound pending WebSockets globally and per IPv4 address or IPv6 /64, with a deadline for the initial authentication frame.
+- **RTC over TCP and TURN**: Cap the connections of each listener and close those that do not reach a session or stop reading before a deadline. TURN only relays to the SFU itself.
 - **Room State**: Bound SSRC bindings by negotiated encodings and cap absent subscription targets per receiver.
 - **Rejection Logs**: Rate-limit WebSocket admission and authentication rejection events.
 
@@ -98,7 +100,7 @@ have their own storage and retention policies.
 ### 2. Media Confidentiality & Storage
 
 - **In-Memory Forwarding**: The forwarding path does not transcode or persist media. It parses RTP and codec metadata.
-- **Transport Encryption**: All WebRTC media streams are encrypted in transit over UDP using DTLS-SRTP (the crypto backend is [AWS libcrypto](https://github.com/aws/aws-lc-rs)).
+- **Transport Encryption**: All WebRTC media streams are encrypted in transit using DTLS-SRTP, over UDP, TCP or TURN (the crypto backend is [AWS libcrypto](https://github.com/aws/aws-lc-rs)).
 - **State Retention**: Session and routing state are released through lifecycle cleanup. Empty-room grace periods can retain room state. Dropping ordinary allocations is not a guarantee that their memory is immediately overwritten.
 
 ### 3. Logging & Observability

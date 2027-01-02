@@ -438,14 +438,114 @@ server {
 }
 ```
 
+### Networks that block UDP
+
+Browsers try every route that is enabled and prefer the first one that works:
+
+| route | public port | reaches |
+| --- | --- | --- |
+| UDP | RTC UDP range | most networks |
+| RTC over TCP | a TCP port of its own | networks that block UDP only |
+| TURN over TLS | `443`, shared with HTTPS | networks that only let TLS out |
+
+UDP is always enabled. Add TURN over TLS to reach restricted networks.
+
+### TURN over TLS
+
+The SFU acts as its own TURN server. It is not a general relay: it only accepts packets
+for itself.
+
+HTTPS and TURN share `443`. NGINX reads the server name of each TLS connection to tell
+them apart:
+
+```text
+                      turn.<sfu-domain>     NGINX 127.0.0.1:5349     SFU TURN
+                    +--------------------> (terminates TLS) ------> 127.0.0.1:3478
+client --> NGINX ---|
+           :443     | any other name        NGINX 127.0.0.1:8443     SFU HTTP
+                    +--------------------> (terminates TLS) ------> 127.0.0.1:8070
+```
+
+NGINX needs the `stream`, `stream_ssl_preread`, `stream_ssl` and `http_realip` modules. The
+addresses below assume it runs on the host, not in a container.
+
+Create a DNS record for `turn.<sfu-domain>` pointing to the same server and a certificate
+for it, then change the NGINX configuration to:
+
+```nginx
+stream {
+    map $ssl_preread_server_name $tls_upstream {
+        turn.<sfu-domain> 127.0.0.1:5349;
+        default           127.0.0.1:8443;
+    }
+
+    # Public port: forwards connections still encrypted, with the client address in a PROXY header.
+    server {
+        listen 443;
+        ssl_preread on;
+        preread_timeout 10s;
+        proxy_pass $tls_upstream;
+        proxy_protocol on;
+    }
+
+    # TURN: removes TLS.
+    server {
+        listen 127.0.0.1:5349 ssl proxy_protocol;
+        ssl_certificate <turn-certificate-path>;
+        ssl_certificate_key <turn-certificate-key-path>;
+        proxy_pass 127.0.0.1:3478;
+    }
+}
+
+http {
+    # HTTPS: the server of the previous section, where these lines replace `listen 443 ssl http2`.
+    server {
+        listen 127.0.0.1:8443 ssl http2 proxy_protocol;
+        # Restores the client address, or all clients would share the same rate limits.
+        set_real_ip_from 127.0.0.1;
+        real_ip_header proxy_protocol;
+
+        # ... the rest does not change
+    }
+}
+```
+
+Any other site of this NGINX that listens on `443` needs the same three lines. The
+loopback ports can be changed.
+
+Enable the TURN listener of the SFU:
+
+```bash
+TURN_BIND_ADDRESS=127.0.0.1:3478
+TURN_USERNAME=<username>
+TURN_PASSWORD_FILE=/run/secrets/o_sfu_turn_password
+```
+
+Pass its URL and credential to `connect()` on the client. The SFU does not announce them:
+
+```js
+iceServers: [
+    {
+        urls: "turns:turn.<sfu-domain>:443?transport=tcp",
+        username: "<username>",
+        credential: "<password>",
+    },
+]
+```
+
+Every client gets this credential, so treat it as public. It gives no access to rooms,
+which still require a token, but lets its holder occupy TURN connections, limited by
+`TCP_MAX_CONNECTIONS`. Size this limit in connections, not users: Firefox opens one per
+network interface and those it does not use close after 30 seconds.
+
 ### RTC over TCP
 
-RTC over TCP lets clients connect when UDP is blocked. Some networks allow only
-outbound `443/tcp`, so announcing the TCP candidate on `443` maximizes reach.
+A simpler fallback that needs no certificate, credential or client change. It does not
+reach networks that only let TLS out.
 
-Since `443` usually serves HTTPS and RTC over TCP is not TLS, connections must
-be split before TLS termination, for example with an NGINX `stream` server using
-`ssl_preread` to route non-TLS connections to `TCP_BIND_ADDRESS`
+Set `TCP_BIND_ADDRESS` to a public port and allow it in the firewall, like the RTC UDP
+range. It does not go through NGINX. The SFU has no limit per client IP on this port, so
+consider one in the firewall.
 
 ## private observability
 
@@ -514,6 +614,7 @@ network:
 - Google Cloud firewall rule targets match the VM network tags when tags are used
 - the VM has the `sfu-server` network tag when the SFU firewall rule targets it
 - host firewall such as UFW allows the configured RTC UDP range
+- both firewalls allow the `TCP_BIND_ADDRESS` port when RTC over TCP is enabled
 - Docker or systemd exposes the same UDP range as `RTC_MIN_PORT` and `RTC_MAX_PORT`
 - host NGINX deployments publish `o-sfu` HTTP only on `127.0.0.1:8070`
 
@@ -521,6 +622,7 @@ proxy:
 
 - NGINX terminates TLS for `<sfu-domain>`
 - NGINX proxies to the actual `HTTP_INTERFACE`
+- with TURN, NGINX terminates TLS for `turn.<sfu-domain>` and only NGINX can reach `TURN_BIND_ADDRESS`
 - NGINX uses HTTP/1.1 upstream for WebSocket upgrade support
 - NGINX forwards `Upgrade` and `Connection`
 - NGINX overwrites `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP` and `Host`
@@ -547,6 +649,7 @@ validation:
 - public `/v1/stats`, `/metrics` and `/internal/diagnostics/summary` return `404`
 - private operator requests send `DIAGNOSTICS_AUTH_TOKEN` over a confidential transport
 - browser join through Odoo succeeds
+- with TURN, a browser join succeeds from a network that only allows `443/tcp` out
 - if HTTP succeeds but media fails, check UDP firewalls and the `sfu-server` tag first
 
 ## environment variables
@@ -571,9 +674,9 @@ runtime, HTTP and operator access:
 | `SHUTDOWN_TIMEOUT_MS` | `10000` | total deadline in milliseconds for listener, WebSocket session, background task and RTC worker drainage, from `1` to `86400000` |
 
 Set `RLIMIT_NOFILE` above `MAX_HTTP_CONNECTIONS`, or above the sum of
-`MAX_HTTP_CONNECTIONS` and `TCP_MAX_CONNECTIONS` when RTC over TCP is enabled, with
-headroom for UDP sockets, logs and other process descriptors. The HTTP cap also limits
-concurrent WebSocket users.
+`MAX_HTTP_CONNECTIONS` and `TCP_MAX_CONNECTIONS` for each of RTC over TCP and TURN
+that is enabled, with headroom for UDP sockets, logs and other process descriptors. The
+HTTP cap also limits concurrent WebSocket users.
 
 authentication and websocket admission:
 
@@ -604,7 +707,11 @@ RTC transport:
 | `RTC_UDP_IO_BACKEND` | `tokio` | RTC worker UDP backend, either `tokio`, Linux-only `tokio_batch` for `sendmmsg` egress or Linux-only `io_uring` |
 | `TCP_BIND_ADDRESS` | unset | `ip:port` the RTC TCP listener binds to. Setting it enables TCP and adds one passive TCP host candidate to every offer. Unset binds no listener and offers carry no TCP candidate. Not supported with `RTC_UDP_IO_BACKEND=io_uring` |
 | `TCP_ANNOUNCED_ADDRESS` | `ANNOUNCED_IP` with the `TCP_BIND_ADDRESS` port | concrete `ip:port` advertised as the TCP candidate, for deployments where the public TCP port differs from the bound one. Requires `TCP_BIND_ADDRESS` |
-| `TCP_MAX_CONNECTIONS` | `1024` | concurrent RTC TCP connections per process. Connections over the limit are closed on accept. Requires `TCP_BIND_ADDRESS` |
+| `TCP_MAX_CONNECTIONS` | `1024` | concurrent connections of the RTC TCP listener, and separately of the TURN listener. Connections over the limit are closed on accept. Requires `TCP_BIND_ADDRESS` or `TURN_BIND_ADDRESS` |
+| `TURN_BIND_ADDRESS` | unset | `ip:port` the TURN listener binds to, in plain TCP. Setting it enables TURN and requires `TURN_USERNAME` and a password. Not supported with `RTC_UDP_IO_BACKEND=io_uring` |
+| `TURN_USERNAME` | unset | username clients must use. Requires `TURN_BIND_ADDRESS` |
+| `TURN_PASSWORD` | unset | password clients must use. Surrounding whitespace is trimmed. Requires `TURN_BIND_ADDRESS` |
+| `TURN_PASSWORD_FILE` | unset | file holding the password, instead of `TURN_PASSWORD` |
 | `RTC_MEDIA_WORKER_COUNT` | available parallelism | number of RTC media workers, falling back to `1` when the host cannot report available parallelism |
 | `MAX_BITRATE_IN` | `8000000` | maximum incoming bitrate in bps per user |
 | `MAX_BITRATE_OUT` | `10000000` | receiver-side BWE ceiling in bps per user |
