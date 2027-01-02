@@ -6,8 +6,8 @@ use super::{Env, MediaCodecFlags, load_media_codec_flags};
 fn load_media_codec_flags_applies_per_codec_overrides() {
     let flags = load_media_codec_flags(&Env::new(
         |key| match key {
-            "CODEC_OPUS" => Some("false".to_owned()),
-            "CODEC_H264" | "CODEC_AV1" => Some("true".to_owned()),
+            "OSFU_CODEC_OPUS" => Some("false".to_owned()),
+            "OSFU_CODEC_H264" | "OSFU_CODEC_AV1" => Some("true".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -27,7 +27,7 @@ fn load_media_codec_flags_applies_per_codec_overrides() {
 fn load_media_codec_flags_rejects_invalid_bool() {
     let error = load_media_codec_flags(&Env::new(
         |key| match key {
-            "CODEC_VP8" => Some("enabled".to_owned()),
+            "OSFU_CODEC_VP8" => Some("enabled".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -37,6 +37,6 @@ fn load_media_codec_flags_rejects_invalid_bool() {
 
     assert_eq!(
         error.as_deref(),
-        Some("CODEC_VP8 must be either `true` or `false`")
+        Some("OSFU_CODEC_VP8 must be either `true` or `false`")
     );
 }

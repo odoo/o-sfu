@@ -27,7 +27,7 @@ fn load_transport_config_with_defaults(overrides: &[(&str, &str)]) -> Result<Tra
             .find(|(name, _value)| *name == key)
             .map(|(_name, value)| (*value).to_owned())
             .or_else(|| match key {
-                "ANNOUNCED_IP" => Some("127.0.0.1".to_owned()),
+                "OSFU_ANNOUNCED_IP" => Some("127.0.0.1".to_owned()),
                 _ => None,
             })
     })
@@ -50,7 +50,7 @@ fn assert_invalid_transport_cases(cases: &[InvalidTransportCase<'_>]) {
 #[test]
 fn load_transport_config_accepts_public_ip_and_defaults() {
     let config = load_transport_config(|key| match key {
-        "ANNOUNCED_IP" => Some("203.0.113.10".to_owned()),
+        "OSFU_ANNOUNCED_IP" => Some("203.0.113.10".to_owned()),
         _ => None,
     });
     let worker_count = default_rtc_media_worker_count();
@@ -75,9 +75,9 @@ fn load_transport_config_accepts_public_ip_and_defaults() {
 #[test]
 fn load_transport_config_accepts_explicit_bitrate_limits() -> Result<()> {
     let config = load_transport_config_with_defaults(&[
-        ("MAX_BITRATE_IN", "1234567"),
-        ("MAX_BITRATE_OUT", "7654321"),
-        ("MAX_VIDEO_BITRATE", "2345678"),
+        ("OSFU_MAX_BITRATE_IN", "1234567"),
+        ("OSFU_MAX_BITRATE_OUT", "7654321"),
+        ("OSFU_MAX_VIDEO_BITRATE", "2345678"),
     ])?;
     assert_eq!(config.max_bitrate_in, Bitrate::from_bps(1_234_567));
     assert_eq!(config.max_bitrate_out, Bitrate::from_bps(7_654_321));
@@ -90,14 +90,14 @@ fn load_transport_config_accepts_explicit_bitrate_limits() -> Result<()> {
 
 #[test]
 fn load_transport_config_accepts_explicit_rtc_udp_io_backend() -> Result<()> {
-    let config = load_transport_config_with_defaults(&[("RTC_UDP_IO_BACKEND", "tokio")])?;
+    let config = load_transport_config_with_defaults(&[("OSFU_RTC_UDP_IO_BACKEND", "tokio")])?;
     assert_eq!(config.rtc_udp_io_backend, RtcUdpIoBackend::Tokio);
     #[cfg(target_os = "linux")]
     for (name, backend) in [
         ("tokio_batch", RtcUdpIoBackend::TokioBatch),
         ("io_uring", RtcUdpIoBackend::IoUring),
     ] {
-        let config = load_transport_config_with_defaults(&[("RTC_UDP_IO_BACKEND", name)])?;
+        let config = load_transport_config_with_defaults(&[("OSFU_RTC_UDP_IO_BACKEND", name)])?;
         assert_eq!(config.rtc_udp_io_backend, backend);
     }
     Ok(())
@@ -108,12 +108,12 @@ fn load_transport_config_accepts_explicit_rtc_udp_io_backend() -> Result<()> {
 fn load_transport_config_rejects_linux_backends_on_non_linux() {
     assert_invalid_transport_cases(&[
         InvalidTransportCase {
-            overrides: &[("RTC_UDP_IO_BACKEND", "tokio_batch")],
-            message: "RTC_UDP_IO_BACKEND=tokio_batch is only supported on Linux",
+            overrides: &[("OSFU_RTC_UDP_IO_BACKEND", "tokio_batch")],
+            message: "OSFU_RTC_UDP_IO_BACKEND=tokio_batch is only supported on Linux",
         },
         InvalidTransportCase {
-            overrides: &[("RTC_UDP_IO_BACKEND", "io_uring")],
-            message: "RTC_UDP_IO_BACKEND=io_uring is only supported on Linux",
+            overrides: &[("OSFU_RTC_UDP_IO_BACKEND", "io_uring")],
+            message: "OSFU_RTC_UDP_IO_BACKEND=io_uring is only supported on Linux",
         },
     ]);
 }
@@ -127,28 +127,32 @@ fn load_transport_config_requires_public_ip() {
 #[test]
 fn load_transport_config_validates_public_ip_alias() -> Result<()> {
     let config =
-        load_transport_config(|key| (key == "PUBLIC_IP").then(|| "203.0.113.10".to_owned()))?;
+        load_transport_config(|key| (key == "OSFU_PUBLIC_IP").then(|| "203.0.113.10".to_owned()))?;
     assert_eq!(config.announced_ip, IpAddr::from([203, 0, 113, 10]));
     for (address, message) in [
-        ("0.0.0.0", "PUBLIC_IP must be a concrete advertised address"),
-        ("::", "PUBLIC_IP must be a concrete advertised address"),
-        ("239.1.1.1", "PUBLIC_IP cannot be a multicast address"),
-        ("ff02::1", "PUBLIC_IP cannot be a multicast address"),
+        (
+            "0.0.0.0",
+            "OSFU_PUBLIC_IP must be a concrete advertised address",
+        ),
+        ("::", "OSFU_PUBLIC_IP must be a concrete advertised address"),
+        ("239.1.1.1", "OSFU_PUBLIC_IP cannot be a multicast address"),
+        ("ff02::1", "OSFU_PUBLIC_IP cannot be a multicast address"),
     ] {
-        let error = load_transport_config(|key| (key == "PUBLIC_IP").then(|| address.to_owned()))
-            .err()
-            .map(|error| error.to_string());
+        let error =
+            load_transport_config(|key| (key == "OSFU_PUBLIC_IP").then(|| address.to_owned()))
+                .err()
+                .map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some(message), "{address}");
     }
     let error = load_transport_config_with_defaults(&[
-        ("ANNOUNCED_IP", "0.0.0.0"),
-        ("PUBLIC_IP", "203.0.113.10"),
+        ("OSFU_ANNOUNCED_IP", "0.0.0.0"),
+        ("OSFU_PUBLIC_IP", "203.0.113.10"),
     ])
     .err()
     .map(|error| error.to_string());
     assert_eq!(
         error.as_deref(),
-        Some("ANNOUNCED_IP must be a concrete advertised address")
+        Some("OSFU_ANNOUNCED_IP must be a concrete advertised address")
     );
     Ok(())
 }
@@ -157,10 +161,10 @@ fn load_transport_config_validates_public_ip_alias() -> Result<()> {
 fn load_transport_config_accepts_capacity_boundaries() -> Result<()> {
     for (max_port, worker_count) in [("4000", "1"), ("4001", "2")] {
         let config = load_transport_config_with_defaults(&[
-            ("RTC_MIN_PORT", "4000"),
-            ("RTC_MAX_PORT", max_port),
-            ("RTC_MEDIA_WORKER_COUNT", worker_count),
-            ("ROOM_MAX_LOCAL_ROUTERS", worker_count),
+            ("OSFU_RTC_MIN_PORT", "4000"),
+            ("OSFU_RTC_MAX_PORT", max_port),
+            ("OSFU_RTC_MEDIA_WORKER_COUNT", worker_count),
+            ("OSFU_ROOM_MAX_LOCAL_ROUTERS", worker_count),
         ])?;
         assert_eq!(
             config.rtc_media_worker_count,
@@ -177,9 +181,9 @@ fn load_transport_config_accepts_capacity_boundaries() -> Result<()> {
 #[test]
 fn load_transport_config_accepts_room_spillover_policy() -> Result<()> {
     let config = load_transport_config_with_defaults(&[
-        ("RTC_MEDIA_WORKER_COUNT", "3"),
-        ("ROOM_MAX_LOCAL_ROUTERS", "2"),
-        ("ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS", "7"),
+        ("OSFU_RTC_MEDIA_WORKER_COUNT", "3"),
+        ("OSFU_ROOM_MAX_LOCAL_ROUTERS", "2"),
+        ("OSFU_ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS", "7"),
     ])?;
 
     assert_eq!(config.room_worker_policy.max_local_routers(), 2);
@@ -193,8 +197,8 @@ fn load_transport_config_accepts_room_spillover_policy() -> Result<()> {
 #[test]
 fn load_transport_config_accepts_room_media_limits() -> Result<()> {
     let config = load_transport_config_with_defaults(&[
-        ("ROOM_MAX_ACTIVE_AUDIO_SPEAKERS", "3"),
-        ("ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER", "8"),
+        ("OSFU_ROOM_MAX_ACTIVE_AUDIO_SPEAKERS", "3"),
+        ("OSFU_ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER", "8"),
     ])?;
 
     assert_eq!(config.room_media_limits.max_active_audio_speakers(), 3);
@@ -208,13 +212,13 @@ fn load_transport_config_accepts_room_media_limits() -> Result<()> {
 #[test]
 fn load_transport_config_accepts_video_adaptation_tuning() -> Result<()> {
     let config = load_transport_config_with_defaults(&[
-        ("ROOM_MULTIPARTY_SCALABLE_VIDEO_THRESHOLD", "5"),
-        ("ROOM_THUMBNAIL_BUDGET_DIVISOR", "3"),
-        ("ROOM_SOFT_PAUSE_DWELL_MS", "250"),
-        ("ROOM_UPGRADE_DWELL_MS", "1250"),
-        ("ROOM_UPLOAD_STOP_DWELL_MS", "2500"),
-        ("ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT", "15"),
-        ("ROOM_AUDIO_RESERVE_PER_SPEAKER_BPS", "40000"),
+        ("OSFU_ROOM_MULTIPARTY_SCALABLE_VIDEO_THRESHOLD", "5"),
+        ("OSFU_ROOM_THUMBNAIL_BUDGET_DIVISOR", "3"),
+        ("OSFU_ROOM_SOFT_PAUSE_DWELL_MS", "250"),
+        ("OSFU_ROOM_UPGRADE_DWELL_MS", "1250"),
+        ("OSFU_ROOM_UPLOAD_STOP_DWELL_MS", "2500"),
+        ("OSFU_ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT", "15"),
+        ("OSFU_ROOM_AUDIO_RESERVE_PER_SPEAKER_BPS", "40000"),
     ])?;
 
     assert_eq!(
@@ -235,7 +239,7 @@ fn load_transport_config_accepts_video_adaptation_tuning() -> Result<()> {
 #[test]
 fn load_transport_config_accepts_zero_audio_reserve() -> Result<()> {
     let config =
-        load_transport_config_with_defaults(&[("ROOM_AUDIO_RESERVE_PER_SPEAKER_BPS", "0")])?;
+        load_transport_config_with_defaults(&[("OSFU_ROOM_AUDIO_RESERVE_PER_SPEAKER_BPS", "0")])?;
     assert_eq!(
         config.video_adaptation_tuning,
         VideoAdaptationTuning::default()
@@ -247,20 +251,20 @@ fn load_transport_config_accepts_zero_audio_reserve() -> Result<()> {
 fn load_transport_config_rejects_invalid_video_adaptation_tuning() {
     assert_invalid_transport_cases(&[
         InvalidTransportCase {
-            overrides: &[("ROOM_SOFT_PAUSE_DWELL_MS", "0")],
-            message: "ROOM_SOFT_PAUSE_DWELL_MS must be greater than zero",
+            overrides: &[("OSFU_ROOM_SOFT_PAUSE_DWELL_MS", "0")],
+            message: "OSFU_ROOM_SOFT_PAUSE_DWELL_MS must be greater than zero",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_UPGRADE_DWELL_MS", "0")],
-            message: "ROOM_UPGRADE_DWELL_MS must be greater than zero",
+            overrides: &[("OSFU_ROOM_UPGRADE_DWELL_MS", "0")],
+            message: "OSFU_ROOM_UPGRADE_DWELL_MS must be greater than zero",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_UPLOAD_STOP_DWELL_MS", "0")],
-            message: "ROOM_UPLOAD_STOP_DWELL_MS must be greater than zero",
+            overrides: &[("OSFU_ROOM_UPLOAD_STOP_DWELL_MS", "0")],
+            message: "OSFU_ROOM_UPLOAD_STOP_DWELL_MS must be greater than zero",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT", "150")],
-            message: "ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT must not exceed 100",
+            overrides: &[("OSFU_ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT", "150")],
+            message: "OSFU_ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT must not exceed 100",
         },
     ]);
 }
@@ -268,8 +272,8 @@ fn load_transport_config_rejects_invalid_video_adaptation_tuning() {
 #[test]
 fn load_transport_config_uses_default_spillover_delay() -> Result<()> {
     let config = load_transport_config_with_defaults(&[
-        ("RTC_MEDIA_WORKER_COUNT", "2"),
-        ("ROOM_MAX_LOCAL_ROUTERS", "2"),
+        ("OSFU_RTC_MEDIA_WORKER_COUNT", "2"),
+        ("OSFU_ROOM_MAX_LOCAL_ROUTERS", "2"),
     ])?;
 
     assert_eq!(
@@ -282,8 +286,8 @@ fn load_transport_config_uses_default_spillover_delay() -> Result<()> {
 #[test]
 fn load_transport_config_keeps_explicit_single_router_strict() -> Result<()> {
     let config = load_transport_config_with_defaults(&[
-        ("RTC_MEDIA_WORKER_COUNT", "2"),
-        ("ROOM_MAX_LOCAL_ROUTERS", "1"),
+        ("OSFU_RTC_MEDIA_WORKER_COUNT", "2"),
+        ("OSFU_ROOM_MAX_LOCAL_ROUTERS", "1"),
     ])?;
 
     assert_eq!(
@@ -297,36 +301,36 @@ fn load_transport_config_keeps_explicit_single_router_strict() -> Result<()> {
 fn load_transport_config_rejects_invalid_transport_values() {
     assert_invalid_transport_cases(&[
         InvalidTransportCase {
-            overrides: &[("RTC_UDP_IO_BACKEND", "epoll")],
-            message: "RTC_UDP_IO_BACKEND must be one of tokio, tokio_batch or io_uring, got epoll",
+            overrides: &[("OSFU_RTC_UDP_IO_BACKEND", "epoll")],
+            message: "OSFU_RTC_UDP_IO_BACKEND must be one of tokio, tokio_batch or io_uring, got epoll",
         },
         InvalidTransportCase {
-            overrides: &[("ANNOUNCED_IP", "0.0.0.0")],
-            message: "ANNOUNCED_IP must be a concrete advertised address",
+            overrides: &[("OSFU_ANNOUNCED_IP", "0.0.0.0")],
+            message: "OSFU_ANNOUNCED_IP must be a concrete advertised address",
         },
         InvalidTransportCase {
-            overrides: &[("ANNOUNCED_IP", "239.1.1.1")],
-            message: "ANNOUNCED_IP cannot be a multicast address",
+            overrides: &[("OSFU_ANNOUNCED_IP", "239.1.1.1")],
+            message: "OSFU_ANNOUNCED_IP cannot be a multicast address",
         },
         InvalidTransportCase {
-            overrides: &[("RTC_MIN_PORT", "5000"), ("RTC_MAX_PORT", "4000")],
-            message: "RTC_MAX_PORT must be greater than or equal to RTC_MIN_PORT",
+            overrides: &[("OSFU_RTC_MIN_PORT", "5000"), ("OSFU_RTC_MAX_PORT", "4000")],
+            message: "OSFU_RTC_MAX_PORT must be greater than or equal to OSFU_RTC_MIN_PORT",
         },
         InvalidTransportCase {
-            overrides: &[("RTC_MIN_PORT", "50000")],
-            message: "RTC_MAX_PORT must be greater than or equal to RTC_MIN_PORT",
+            overrides: &[("OSFU_RTC_MIN_PORT", "50000")],
+            message: "OSFU_RTC_MAX_PORT must be greater than or equal to OSFU_RTC_MIN_PORT",
         },
         InvalidTransportCase {
-            overrides: &[("RTC_MEDIA_WORKER_COUNT", "0")],
-            message: "RTC_MEDIA_WORKER_COUNT must be greater than zero",
+            overrides: &[("OSFU_RTC_MEDIA_WORKER_COUNT", "0")],
+            message: "OSFU_RTC_MEDIA_WORKER_COUNT must be greater than zero",
         },
         InvalidTransportCase {
             overrides: &[
-                ("RTC_MIN_PORT", "4000"),
-                ("RTC_MAX_PORT", "4001"),
-                ("RTC_MEDIA_WORKER_COUNT", "3"),
+                ("OSFU_RTC_MIN_PORT", "4000"),
+                ("OSFU_RTC_MAX_PORT", "4001"),
+                ("OSFU_RTC_MEDIA_WORKER_COUNT", "3"),
             ],
-            message: "RTC_MEDIA_WORKER_COUNT must be less than or equal to the available RTC port count",
+            message: "OSFU_RTC_MEDIA_WORKER_COUNT must be less than or equal to the available RTC port count",
         },
     ]);
 }
@@ -335,22 +339,22 @@ fn load_transport_config_rejects_invalid_transport_values() {
 fn load_transport_config_rejects_invalid_room_policy_values() {
     assert_invalid_transport_cases(&[
         InvalidTransportCase {
-            overrides: &[("ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS", "0")],
-            message: "ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS must be greater than zero",
+            overrides: &[("OSFU_ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS", "0")],
+            message: "OSFU_ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS must be greater than zero",
         },
         InvalidTransportCase {
             overrides: &[
-                ("RTC_MEDIA_WORKER_COUNT", "2"),
-                ("ROOM_MAX_LOCAL_ROUTERS", "0"),
+                ("OSFU_RTC_MEDIA_WORKER_COUNT", "2"),
+                ("OSFU_ROOM_MAX_LOCAL_ROUTERS", "0"),
             ],
-            message: "ROOM_MAX_LOCAL_ROUTERS must be greater than zero",
+            message: "OSFU_ROOM_MAX_LOCAL_ROUTERS must be greater than zero",
         },
         InvalidTransportCase {
             overrides: &[
-                ("RTC_MEDIA_WORKER_COUNT", "2"),
-                ("ROOM_MAX_LOCAL_ROUTERS", "3"),
+                ("OSFU_RTC_MEDIA_WORKER_COUNT", "2"),
+                ("OSFU_ROOM_MAX_LOCAL_ROUTERS", "3"),
             ],
-            message: "ROOM_MAX_LOCAL_ROUTERS must be less than or equal to RTC_MEDIA_WORKER_COUNT",
+            message: "OSFU_ROOM_MAX_LOCAL_ROUTERS must be less than or equal to OSFU_RTC_MEDIA_WORKER_COUNT",
         },
     ]);
 }
@@ -359,51 +363,53 @@ fn load_transport_config_rejects_invalid_room_policy_values() {
 fn load_transport_config_rejects_invalid_bitrate_and_media_limit_values() {
     assert_invalid_transport_cases(&[
         InvalidTransportCase {
-            overrides: &[("MAX_BITRATE_IN", "0")],
-            message: "MAX_BITRATE_IN must be greater than zero",
+            overrides: &[("OSFU_MAX_BITRATE_IN", "0")],
+            message: "OSFU_MAX_BITRATE_IN must be greater than zero",
         },
         InvalidTransportCase {
-            overrides: &[("MAX_BITRATE_OUT", "0")],
-            message: "MAX_BITRATE_OUT must be greater than zero",
+            overrides: &[("OSFU_MAX_BITRATE_OUT", "0")],
+            message: "OSFU_MAX_BITRATE_OUT must be greater than zero",
         },
         InvalidTransportCase {
-            overrides: &[("MAX_VIDEO_BITRATE", "0")],
-            message: "MAX_VIDEO_BITRATE must be greater than zero",
+            overrides: &[("OSFU_MAX_VIDEO_BITRATE", "0")],
+            message: "OSFU_MAX_VIDEO_BITRATE must be greater than zero",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_MAX_ACTIVE_AUDIO_SPEAKERS", "0")],
-            message: "ROOM_MAX_ACTIVE_AUDIO_SPEAKERS must be greater than zero",
+            overrides: &[("OSFU_ROOM_MAX_ACTIVE_AUDIO_SPEAKERS", "0")],
+            message: "OSFU_ROOM_MAX_ACTIVE_AUDIO_SPEAKERS must be greater than zero",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER", "0")],
-            message: "ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER must be greater than zero",
+            overrides: &[("OSFU_ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER", "0")],
+            message: "OSFU_ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER must be greater than zero",
         },
     ]);
 }
 
 #[test]
 fn load_transport_config_validates_values_in_read_order() {
-    let error =
-        load_transport_config_with_defaults(&[("MAX_BITRATE_IN", "0"), ("RTC_MAX_PORT", "abc")])
-            .err()
-            .map(|error| error.to_string());
-
-    assert_eq!(
-        error.as_deref(),
-        Some("MAX_BITRATE_IN must be greater than zero")
-    );
-
     let error = load_transport_config_with_defaults(&[
-        ("RTC_MIN_PORT", "5000"),
-        ("RTC_MAX_PORT", "4000"),
-        ("ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS", "0"),
+        ("OSFU_MAX_BITRATE_IN", "0"),
+        ("OSFU_RTC_MAX_PORT", "abc"),
     ])
     .err()
     .map(|error| error.to_string());
 
     assert_eq!(
         error.as_deref(),
-        Some("RTC_MAX_PORT must be greater than or equal to RTC_MIN_PORT")
+        Some("OSFU_MAX_BITRATE_IN must be greater than zero")
+    );
+
+    let error = load_transport_config_with_defaults(&[
+        ("OSFU_RTC_MIN_PORT", "5000"),
+        ("OSFU_RTC_MAX_PORT", "4000"),
+        ("OSFU_ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS", "0"),
+    ])
+    .err()
+    .map(|error| error.to_string());
+
+    assert_eq!(
+        error.as_deref(),
+        Some("OSFU_RTC_MAX_PORT must be greater than or equal to OSFU_RTC_MIN_PORT")
     );
 }
 
@@ -411,28 +417,28 @@ fn load_transport_config_validates_values_in_read_order() {
 fn load_transport_config_preserves_numeric_parse_errors() {
     assert_invalid_transport_cases(&[
         InvalidTransportCase {
-            overrides: &[("RTC_MIN_PORT", "abc")],
-            message: "RTC_MIN_PORT must be a valid u16",
+            overrides: &[("OSFU_RTC_MIN_PORT", "abc")],
+            message: "OSFU_RTC_MIN_PORT must be a valid u16",
         },
         InvalidTransportCase {
-            overrides: &[("MAX_BITRATE_IN", "abc")],
-            message: "MAX_BITRATE_IN must be a valid u64",
+            overrides: &[("OSFU_MAX_BITRATE_IN", "abc")],
+            message: "OSFU_MAX_BITRATE_IN must be a valid u64",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_MAX_LOCAL_ROUTERS", "abc")],
-            message: "ROOM_MAX_LOCAL_ROUTERS must be a valid usize",
+            overrides: &[("OSFU_ROOM_MAX_LOCAL_ROUTERS", "abc")],
+            message: "OSFU_ROOM_MAX_LOCAL_ROUTERS must be a valid usize",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS", "abc")],
-            message: "ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS must be a valid u64",
+            overrides: &[("OSFU_ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS", "abc")],
+            message: "OSFU_ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS must be a valid u64",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_MAX_ACTIVE_AUDIO_SPEAKERS", "abc")],
-            message: "ROOM_MAX_ACTIVE_AUDIO_SPEAKERS must be a valid usize",
+            overrides: &[("OSFU_ROOM_MAX_ACTIVE_AUDIO_SPEAKERS", "abc")],
+            message: "OSFU_ROOM_MAX_ACTIVE_AUDIO_SPEAKERS must be a valid usize",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER", "abc")],
-            message: "ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER must be a valid usize",
+            overrides: &[("OSFU_ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER", "abc")],
+            message: "OSFU_ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER must be a valid usize",
         },
     ]);
 }
@@ -441,16 +447,16 @@ fn load_transport_config_preserves_numeric_parse_errors() {
 fn load_transport_config_rejects_unrepresentable_policy_deadlines() {
     assert_invalid_transport_cases(&[
         InvalidTransportCase {
-            overrides: &[("ROOM_SOFT_PAUSE_DWELL_MS", "18446744073709551615")],
-            message: "ROOM_SOFT_PAUSE_DWELL_MS must not exceed 3153600000000",
+            overrides: &[("OSFU_ROOM_SOFT_PAUSE_DWELL_MS", "18446744073709551615")],
+            message: "OSFU_ROOM_SOFT_PAUSE_DWELL_MS must not exceed 3153600000000",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_UPGRADE_DWELL_MS", "18446744073709551615")],
-            message: "ROOM_UPGRADE_DWELL_MS must not exceed 3153600000000",
+            overrides: &[("OSFU_ROOM_UPGRADE_DWELL_MS", "18446744073709551615")],
+            message: "OSFU_ROOM_UPGRADE_DWELL_MS must not exceed 3153600000000",
         },
         InvalidTransportCase {
-            overrides: &[("ROOM_UPLOAD_STOP_DWELL_MS", "18446744073709551615")],
-            message: "ROOM_UPLOAD_STOP_DWELL_MS must not exceed 3153600000000",
+            overrides: &[("OSFU_ROOM_UPLOAD_STOP_DWELL_MS", "18446744073709551615")],
+            message: "OSFU_ROOM_UPLOAD_STOP_DWELL_MS must not exceed 3153600000000",
         },
     ]);
 }
@@ -461,9 +467,9 @@ fn load_transport_config_resolves_tcp_settings() -> Result<()> {
         (vec![], None),
         (
             vec![
-                ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
-                ("TCP_ANNOUNCED_ADDRESS", "192.168.172.1:443"),
-                ("TCP_MAX_CONNECTIONS", "1111"),
+                ("OSFU_TCP_BIND_ADDRESS", "0.0.0.0:4242"),
+                ("OSFU_TCP_ANNOUNCED_ADDRESS", "192.168.172.1:443"),
+                ("OSFU_TCP_MAX_CONNECTIONS", "1111"),
             ],
             Some(RtcTcpConfig {
                 bind_addr: "0.0.0.0:4242".parse()?,
@@ -474,8 +480,8 @@ fn load_transport_config_resolves_tcp_settings() -> Result<()> {
         ),
         (
             vec![
-                ("ANNOUNCED_IP", "203.0.113.10"),
-                ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
+                ("OSFU_ANNOUNCED_IP", "203.0.113.10"),
+                ("OSFU_TCP_BIND_ADDRESS", "0.0.0.0:4242"),
             ],
             Some(RtcTcpConfig {
                 bind_addr: "0.0.0.0:4242".parse()?,
@@ -496,62 +502,62 @@ fn load_transport_config_resolves_tcp_settings() -> Result<()> {
 fn load_transport_config_rejects_invalid_tcp_settings() {
     assert_invalid_transport_cases(&[
         InvalidTransportCase {
-            overrides: &[("TCP_ANNOUNCED_ADDRESS", "192.168.172.1:443")],
-            message: "TCP_ANNOUNCED_ADDRESS requires TCP_BIND_ADDRESS",
+            overrides: &[("OSFU_TCP_ANNOUNCED_ADDRESS", "192.168.172.1:443")],
+            message: "OSFU_TCP_ANNOUNCED_ADDRESS requires OSFU_TCP_BIND_ADDRESS",
         },
         InvalidTransportCase {
-            overrides: &[("TCP_BIND_ADDRESS", "nonsense")],
-            message: "TCP_BIND_ADDRESS must be a valid socket address",
+            overrides: &[("OSFU_TCP_BIND_ADDRESS", "nonsense")],
+            message: "OSFU_TCP_BIND_ADDRESS must be a valid socket address",
         },
         InvalidTransportCase {
             overrides: &[
-                ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
-                ("TCP_ANNOUNCED_ADDRESS", "nonsense"),
+                ("OSFU_TCP_BIND_ADDRESS", "0.0.0.0:4242"),
+                ("OSFU_TCP_ANNOUNCED_ADDRESS", "nonsense"),
             ],
-            message: "TCP_ANNOUNCED_ADDRESS must be a valid socket address",
+            message: "OSFU_TCP_ANNOUNCED_ADDRESS must be a valid socket address",
         },
         InvalidTransportCase {
             overrides: &[
-                ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
-                ("TCP_ANNOUNCED_ADDRESS", "0.0.0.0:443"),
+                ("OSFU_TCP_BIND_ADDRESS", "0.0.0.0:4242"),
+                ("OSFU_TCP_ANNOUNCED_ADDRESS", "0.0.0.0:443"),
             ],
-            message: "TCP_ANNOUNCED_ADDRESS must be a concrete advertised address",
+            message: "OSFU_TCP_ANNOUNCED_ADDRESS must be a concrete advertised address",
         },
         InvalidTransportCase {
             overrides: &[
-                ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
-                ("TCP_ANNOUNCED_ADDRESS", "239.1.1.1:443"),
+                ("OSFU_TCP_BIND_ADDRESS", "0.0.0.0:4242"),
+                ("OSFU_TCP_ANNOUNCED_ADDRESS", "239.1.1.1:443"),
             ],
-            message: "TCP_ANNOUNCED_ADDRESS cannot be a multicast address",
+            message: "OSFU_TCP_ANNOUNCED_ADDRESS cannot be a multicast address",
         },
         InvalidTransportCase {
-            overrides: &[("TCP_BIND_ADDRESS", "0.0.0.0:0")],
-            message: "TCP_BIND_ADDRESS must use a non-zero port",
+            overrides: &[("OSFU_TCP_BIND_ADDRESS", "0.0.0.0:0")],
+            message: "OSFU_TCP_BIND_ADDRESS must use a non-zero port",
         },
         InvalidTransportCase {
-            overrides: &[("TCP_MAX_CONNECTIONS", "0")],
-            message: "TCP_MAX_CONNECTIONS requires TCP_BIND_ADDRESS",
+            overrides: &[("OSFU_TCP_MAX_CONNECTIONS", "0")],
+            message: "OSFU_TCP_MAX_CONNECTIONS requires OSFU_TCP_BIND_ADDRESS",
         },
         InvalidTransportCase {
             overrides: &[
-                ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
-                ("TCP_MAX_CONNECTIONS", "0"),
+                ("OSFU_TCP_BIND_ADDRESS", "0.0.0.0:4242"),
+                ("OSFU_TCP_MAX_CONNECTIONS", "0"),
             ],
             message: &format!(
-                "TCP_MAX_CONNECTIONS must be between 1 and {}",
+                "OSFU_TCP_MAX_CONNECTIONS must be between 1 and {}",
                 Semaphore::MAX_PERMITS
             ),
         },
         InvalidTransportCase {
             overrides: &[
-                ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
+                ("OSFU_TCP_BIND_ADDRESS", "0.0.0.0:4242"),
                 (
-                    "TCP_MAX_CONNECTIONS",
+                    "OSFU_TCP_MAX_CONNECTIONS",
                     &format!("{}", Semaphore::MAX_PERMITS + 1),
                 ),
             ],
             message: &format!(
-                "TCP_MAX_CONNECTIONS must be between 1 and {}",
+                "OSFU_TCP_MAX_CONNECTIONS must be between 1 and {}",
                 Semaphore::MAX_PERMITS
             ),
         },
@@ -563,9 +569,9 @@ fn load_transport_config_rejects_invalid_tcp_settings() {
 fn load_transport_config_rejects_tcp_with_io_uring() {
     assert_invalid_transport_cases(&[InvalidTransportCase {
         overrides: &[
-            ("TCP_BIND_ADDRESS", "0.0.0.0:4242"),
-            ("RTC_UDP_IO_BACKEND", "io_uring"),
+            ("OSFU_TCP_BIND_ADDRESS", "0.0.0.0:4242"),
+            ("OSFU_RTC_UDP_IO_BACKEND", "io_uring"),
         ],
-        message: "TCP_BIND_ADDRESS is not supported with RTC_UDP_IO_BACKEND=io_uring",
+        message: "OSFU_TCP_BIND_ADDRESS is not supported with OSFU_RTC_UDP_IO_BACKEND=io_uring",
     }]);
 }

@@ -11,7 +11,7 @@ pub use o_sfu_telemetry::{
 use super::env::{Env, EnvParse, EnvValue, non_empty};
 
 const OTEL_TRACING_FEATURE_NAME: &str = "otel-tracing";
-const MEDIA_QUALITY_INTERVAL_ENV: &str = "TELEMETRY_MEDIA_QUALITY_INTERVAL_MS";
+const MEDIA_QUALITY_INTERVAL_ENV: &str = "OSFU_TELEMETRY_MEDIA_QUALITY_INTERVAL_MS";
 
 impl EnvParse for TelemetryLogFormat {
     fn parse(value: EnvValue) -> Result<Self> {
@@ -26,15 +26,15 @@ impl EnvParse for TelemetryLogFormat {
 
 pub(super) fn load_telemetry_config(env: &Env<'_>) -> Result<TelemetryConfig> {
     let log_format = env
-        .var("TELEMETRY_LOG_FORMAT")
+        .var("OSFU_TELEMETRY_LOG_FORMAT")
         .default(TelemetryLogFormat::default())?;
     let otlp_endpoint = env
-        .var("TELEMETRY_OTLP_ENDPOINT")
+        .var("OSFU_TELEMETRY_OTLP_ENDPOINT")
         .check(non_empty)
         .optional()?;
     if !cfg!(feature = "otel-tracing") && otlp_endpoint.is_some() {
         return Err(anyhow!(
-            "TELEMETRY_OTLP_ENDPOINT requires the `{OTEL_TRACING_FEATURE_NAME}` cargo feature"
+            "OSFU_TELEMETRY_OTLP_ENDPOINT requires the `{OTEL_TRACING_FEATURE_NAME}` cargo feature"
         ));
     }
     let media_quality_interval_ms = env
@@ -48,15 +48,15 @@ pub(super) fn load_telemetry_config(env: &Env<'_>) -> Result<TelemetryConfig> {
         })
         .default(u64::try_from(DEFAULT_MEDIA_QUALITY_INTERVAL.as_millis()).unwrap_or(5_000))?;
     let service_name = env
-        .var("TELEMETRY_SERVICE_NAME")
+        .var("OSFU_TELEMETRY_SERVICE_NAME")
         .check(non_empty)
         .optional()?;
     let deployment_environment = env
-        .var("TELEMETRY_DEPLOYMENT_ENVIRONMENT")
+        .var("OSFU_TELEMETRY_DEPLOYMENT_ENVIRONMENT")
         .check(non_empty)
         .optional()?;
     let service_instance_id = env
-        .var("TELEMETRY_SERVICE_INSTANCE_ID")
+        .var("OSFU_TELEMETRY_SERVICE_INSTANCE_ID")
         .check(non_empty)
         .optional()?;
     Ok(TelemetryConfig {

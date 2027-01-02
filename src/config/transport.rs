@@ -37,40 +37,40 @@ impl EnvParse for RtcUdpIoBackend {
 impl TransportConfig {
     pub(super) fn from_env(env: &Env<'_>) -> Result<Self> {
         let announced_ip = env
-            .var::<IpAddr>("ANNOUNCED_IP")
-            .alias("PUBLIC_IP")
+            .var::<IpAddr>("OSFU_ANNOUNCED_IP")
+            .alias("OSFU_PUBLIC_IP")
             .check(advertised_ip)
             .required()?;
-        let rtc_min_port = env.var("RTC_MIN_PORT").default(40_000)?;
+        let rtc_min_port = env.var("OSFU_RTC_MIN_PORT").default(40_000)?;
         let max_bitrate_in = env
-            .var("MAX_BITRATE_IN")
+            .var("OSFU_MAX_BITRATE_IN")
             .check(positive)
             .default(Bitrate::from_mbps(8))?;
         let max_bitrate_out = env
-            .var("MAX_BITRATE_OUT")
+            .var("OSFU_MAX_BITRATE_OUT")
             .check(positive)
             .default(Bitrate::from_mbps(10))?;
         let max_video_bitrate = env
-            .var("MAX_VIDEO_BITRATE")
+            .var("OSFU_MAX_VIDEO_BITRATE")
             .check(positive)
             .default(VideoBitrateLimits::DEFAULT_MAX_VIDEO_BITRATE)?;
         let rtc_max_port = env
-            .var("RTC_MAX_PORT")
+            .var("OSFU_RTC_MAX_PORT")
             .check(|key, value| {
                 ensure!(
                     value >= rtc_min_port,
-                    "{key} must be greater than or equal to RTC_MIN_PORT"
+                    "{key} must be greater than or equal to OSFU_RTC_MIN_PORT"
                 );
                 Ok(value)
             })
             .default(49_999)?;
         let rtc_port_range = RtcPortRange::try_new(rtc_min_port, rtc_max_port)?;
         let rtc_udp_io_backend = env
-            .var("RTC_UDP_IO_BACKEND")
+            .var("OSFU_RTC_UDP_IO_BACKEND")
             .check(supported_udp_io_backend)
             .default(RtcUdpIoBackend::Tokio)?;
         let rtc_media_worker_count = env
-            .var("RTC_MEDIA_WORKER_COUNT")
+            .var("OSFU_RTC_MEDIA_WORKER_COUNT")
             .check(positive)
             .check(|key, value| {
                 ensure!(
@@ -81,11 +81,11 @@ impl TransportConfig {
             })
             .default(default_rtc_media_worker_count())?;
         let room_max_local_routers = env
-            .var::<NonZeroUsize>("ROOM_MAX_LOCAL_ROUTERS")
+            .var::<NonZeroUsize>("OSFU_ROOM_MAX_LOCAL_ROUTERS")
             .check(|key, value| {
                 ensure!(
                     value.get() <= rtc_media_worker_count,
-                    "{key} must be less than or equal to RTC_MEDIA_WORKER_COUNT"
+                    "{key} must be less than or equal to OSFU_RTC_MEDIA_WORKER_COUNT"
                 );
                 Ok(value)
             })
@@ -93,7 +93,7 @@ impl TransportConfig {
         let default_packet_loop_delay_threshold =
             NonZeroU64::try_from(RoomWorkerPolicy::DEFAULT_PACKET_LOOP_DELAY_THRESHOLD_MS)?;
         let packet_loop_delay_threshold = env
-            .var("ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS")
+            .var("OSFU_ROOM_SPILLOVER_PACKET_LOOP_DELAY_MS")
             .default(default_packet_loop_delay_threshold)?;
         let room_media_limits = room_media_limits_from_env(env)?;
         let video_adaptation_tuning = video_adaptation_tuning_from_env(env)?;
@@ -134,11 +134,11 @@ fn supported_udp_io_backend(key: &'static str, value: RtcUdpIoBackend) -> Result
 
 fn room_media_limits_from_env(env: &Env<'_>) -> Result<RoomMediaLimits> {
     let active_audio_speakers = env
-        .var("ROOM_MAX_ACTIVE_AUDIO_SPEAKERS")
+        .var("OSFU_ROOM_MAX_ACTIVE_AUDIO_SPEAKERS")
         .check(positive)
         .default(RoomMediaLimits::DEFAULT_MAX_ACTIVE_AUDIO_SPEAKERS)?;
     let video_downloads_per_receiver = env
-        .var("ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER")
+        .var("OSFU_ROOM_MAX_VIDEO_DOWNLOADS_PER_RECEIVER")
         .check(positive)
         .default(RoomMediaLimits::DEFAULT_MAX_VIDEO_DOWNLOADS_PER_RECEIVER)?;
     Ok(RoomMediaLimits::try_new(
@@ -151,7 +151,7 @@ fn requires_tcp_bind_addr<T>(
     bind_addr: Option<SocketAddr>,
 ) -> impl Fn(&'static str, T) -> Result<T> {
     move |key, value| {
-        ensure!(bind_addr.is_some(), "{key} requires TCP_BIND_ADDRESS");
+        ensure!(bind_addr.is_some(), "{key} requires OSFU_TCP_BIND_ADDRESS");
         Ok(value)
     }
 }
@@ -162,18 +162,18 @@ fn rtc_tcp_config_from_env(
     io_backend: RtcUdpIoBackend,
 ) -> Result<Option<RtcTcpConfig>> {
     let rtc_tcp_bind_addr = env
-        .var::<SocketAddr>("TCP_BIND_ADDRESS")
+        .var::<SocketAddr>("OSFU_TCP_BIND_ADDRESS")
         .check(|key, value| {
             ensure!(
                 io_backend != RtcUdpIoBackend::IoUring,
-                "{key} is not supported with RTC_UDP_IO_BACKEND=io_uring"
+                "{key} is not supported with OSFU_RTC_UDP_IO_BACKEND=io_uring"
             );
             ensure!(value.port() > 0, "{key} must use a non-zero port");
             Ok(value)
         })
         .optional()?;
     let rtc_tcp_announced_addr = env
-        .var::<SocketAddr>("TCP_ANNOUNCED_ADDRESS")
+        .var::<SocketAddr>("OSFU_TCP_ANNOUNCED_ADDRESS")
         .check(requires_tcp_bind_addr(rtc_tcp_bind_addr))
         .check(|key, value| {
             advertised_ip(key, value.ip())?;
@@ -181,7 +181,7 @@ fn rtc_tcp_config_from_env(
         })
         .optional()?;
     let max_conn = env
-        .var::<usize>("TCP_MAX_CONNECTIONS")
+        .var::<usize>("OSFU_TCP_MAX_CONNECTIONS")
         .check(requires_tcp_bind_addr(rtc_tcp_bind_addr))
         .check(|key, value| {
             ensure!(
@@ -207,15 +207,15 @@ fn rtc_tcp_config_from_env(
 
 fn video_adaptation_tuning_from_env(env: &Env<'_>) -> Result<VideoAdaptationTuning> {
     let multiparty_scalable_video_threshold = env
-        .var("ROOM_MULTIPARTY_SCALABLE_VIDEO_THRESHOLD")
+        .var("OSFU_ROOM_MULTIPARTY_SCALABLE_VIDEO_THRESHOLD")
         .check(positive)
         .default(VideoAdaptationTuning::DEFAULT_MULTIPARTY_SCALABLE_VIDEO_THRESHOLD)?;
     let thumbnail_budget_divisor = env
-        .var("ROOM_THUMBNAIL_BUDGET_DIVISOR")
+        .var("OSFU_ROOM_THUMBNAIL_BUDGET_DIVISOR")
         .check(positive)
         .default(VideoAdaptationTuning::DEFAULT_THUMBNAIL_BUDGET_DIVISOR)?;
     let soft_pause_dwell = env
-        .var("ROOM_SOFT_PAUSE_DWELL_MS")
+        .var("OSFU_ROOM_SOFT_PAUSE_DWELL_MS")
         .check(positive)
         .optional()?
         .map_or(
@@ -223,7 +223,7 @@ fn video_adaptation_tuning_from_env(env: &Env<'_>) -> Result<VideoAdaptationTuni
             Duration::from_millis,
         );
     let upgrade_dwell = env
-        .var("ROOM_UPGRADE_DWELL_MS")
+        .var("OSFU_ROOM_UPGRADE_DWELL_MS")
         .check(positive)
         .optional()?
         .map_or(
@@ -231,7 +231,7 @@ fn video_adaptation_tuning_from_env(env: &Env<'_>) -> Result<VideoAdaptationTuni
             Duration::from_millis,
         );
     let upload_stop_dwell = env
-        .var("ROOM_UPLOAD_STOP_DWELL_MS")
+        .var("OSFU_ROOM_UPLOAD_STOP_DWELL_MS")
         .check(positive)
         .optional()?
         .map_or(
@@ -239,10 +239,10 @@ fn video_adaptation_tuning_from_env(env: &Env<'_>) -> Result<VideoAdaptationTuni
             Duration::from_millis,
         );
     let receiver_budget_headroom_percent = env
-        .var("ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT")
+        .var("OSFU_ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT")
         .default(VideoAdaptationTuning::DEFAULT_RECEIVER_BUDGET_HEADROOM_PERCENT)?;
     let audio_reserve_per_speaker = env
-        .var("ROOM_AUDIO_RESERVE_PER_SPEAKER_BPS")
+        .var("OSFU_ROOM_AUDIO_RESERVE_PER_SPEAKER_BPS")
         .default(VideoAdaptationTuning::DEFAULT_AUDIO_RESERVE_PER_SPEAKER)?;
     VideoAdaptationTuning::try_new(
         multiparty_scalable_video_threshold,
@@ -263,40 +263,40 @@ pub fn default_rtc_media_worker_count() -> usize {
 fn video_adaptation_tuning_error(error: VideoAdaptationTuningError) -> anyhow::Error {
     match error {
         VideoAdaptationTuningError::MultipartyScalableVideoThresholdZero => {
-            anyhow!("ROOM_MULTIPARTY_SCALABLE_VIDEO_THRESHOLD must be greater than zero")
+            anyhow!("OSFU_ROOM_MULTIPARTY_SCALABLE_VIDEO_THRESHOLD must be greater than zero")
         }
         VideoAdaptationTuningError::ThumbnailBudgetDivisorZero => {
-            anyhow!("ROOM_THUMBNAIL_BUDGET_DIVISOR must be greater than zero")
+            anyhow!("OSFU_ROOM_THUMBNAIL_BUDGET_DIVISOR must be greater than zero")
         }
         VideoAdaptationTuningError::SoftPauseDwellZero => {
-            anyhow!("ROOM_SOFT_PAUSE_DWELL_MS must be greater than zero")
+            anyhow!("OSFU_ROOM_SOFT_PAUSE_DWELL_MS must be greater than zero")
         }
         VideoAdaptationTuningError::UpgradeDwellZero => {
-            anyhow!("ROOM_UPGRADE_DWELL_MS must be greater than zero")
+            anyhow!("OSFU_ROOM_UPGRADE_DWELL_MS must be greater than zero")
         }
         VideoAdaptationTuningError::SoftPauseDwellTooLong => {
             anyhow!(
-                "ROOM_SOFT_PAUSE_DWELL_MS must not exceed {}",
+                "OSFU_ROOM_SOFT_PAUSE_DWELL_MS must not exceed {}",
                 VideoAdaptationTuning::MAX_DWELL.as_millis()
             )
         }
         VideoAdaptationTuningError::UpgradeDwellTooLong => {
             anyhow!(
-                "ROOM_UPGRADE_DWELL_MS must not exceed {}",
+                "OSFU_ROOM_UPGRADE_DWELL_MS must not exceed {}",
                 VideoAdaptationTuning::MAX_DWELL.as_millis()
             )
         }
         VideoAdaptationTuningError::UploadStopDwellZero => {
-            anyhow!("ROOM_UPLOAD_STOP_DWELL_MS must be greater than zero")
+            anyhow!("OSFU_ROOM_UPLOAD_STOP_DWELL_MS must be greater than zero")
         }
         VideoAdaptationTuningError::UploadStopDwellTooLong => {
             anyhow!(
-                "ROOM_UPLOAD_STOP_DWELL_MS must not exceed {}",
+                "OSFU_ROOM_UPLOAD_STOP_DWELL_MS must not exceed {}",
                 VideoAdaptationTuning::MAX_DWELL.as_millis()
             )
         }
         VideoAdaptationTuningError::ReceiverBudgetHeadroomPercentTooHigh => {
-            anyhow!("ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT must not exceed 100")
+            anyhow!("OSFU_ROOM_RECEIVER_BUDGET_HEADROOM_PERCENT must not exceed 100")
         }
     }
 }

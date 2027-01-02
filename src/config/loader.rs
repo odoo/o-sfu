@@ -36,11 +36,14 @@ impl Config {
         let diagnostics = DiagnosticsConfig::from_env(&env)?;
         let telemetry = load_telemetry_config(&env)?;
         let transport = TransportConfig::from_env(&env)?;
-        let runtime_thread_count = env.var("RUNTIME_THREAD_COUNT").check(positive).default(
-            thread::available_parallelism()
-                .map_or(1, NonZeroUsize::get)
-                .min(4),
-        )?;
+        let runtime_thread_count = env
+            .var("OSFU_RUNTIME_THREAD_COUNT")
+            .check(positive)
+            .default(
+                thread::available_parallelism()
+                    .map_or(1, NonZeroUsize::get)
+                    .min(4),
+            )?;
         Ok(Self {
             auth,
             http,

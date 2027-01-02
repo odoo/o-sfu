@@ -8,8 +8,8 @@ use super::{Env, load_codec_preferences};
 fn load_codec_preferences_accepts_partial_orders() {
     let preferences = load_codec_preferences(&Env::new(
         |key| match key {
-            "CODEC_AUDIO_PREFERENCE" => Some("PCMU,opus".to_owned()),
-            "CODEC_VIDEO_PREFERENCE" => Some("H264,VP9".to_owned()),
+            "OSFU_CODEC_AUDIO_PREFERENCE" => Some("PCMU,opus".to_owned()),
+            "OSFU_CODEC_VIDEO_PREFERENCE" => Some("H264,VP9".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -28,7 +28,7 @@ fn load_codec_preferences_accepts_partial_orders() {
 fn load_codec_preferences_rejects_unknown_codecs() {
     let error = load_codec_preferences(&Env::new(
         |key| match key {
-            "CODEC_VIDEO_PREFERENCE" => Some("VP8,THEORA".to_owned()),
+            "OSFU_CODEC_VIDEO_PREFERENCE" => Some("VP8,THEORA".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -38,7 +38,7 @@ fn load_codec_preferences_rejects_unknown_codecs() {
 
     assert_eq!(
         error.as_deref(),
-        Some("CODEC_VIDEO_PREFERENCE contains unsupported codec `THEORA`")
+        Some("OSFU_CODEC_VIDEO_PREFERENCE contains unsupported codec `THEORA`")
     );
 }
 
@@ -46,7 +46,7 @@ fn load_codec_preferences_rejects_unknown_codecs() {
 fn load_codec_preferences_rejects_duplicates() {
     let error = load_codec_preferences(&Env::new(
         |key| match key {
-            "CODEC_AUDIO_PREFERENCE" => Some("opus,OPUS".to_owned()),
+            "OSFU_CODEC_AUDIO_PREFERENCE" => Some("opus,OPUS".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -56,6 +56,6 @@ fn load_codec_preferences_rejects_duplicates() {
 
     assert_eq!(
         error.as_deref(),
-        Some("CODEC_AUDIO_PREFERENCE cannot contain duplicate codec `OPUS`")
+        Some("OSFU_CODEC_AUDIO_PREFERENCE cannot contain duplicate codec `OPUS`")
     );
 }

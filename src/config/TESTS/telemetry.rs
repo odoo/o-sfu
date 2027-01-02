@@ -17,11 +17,11 @@ fn telemetry_resource_resolves_process_fallback_instance_id() {
 fn load_telemetry_config_accepts_explicit_settings() {
     let config = load_telemetry_config(&Env::new(
         |key| match key {
-            "TELEMETRY_LOG_FORMAT" => Some("json".to_owned()),
-            "TELEMETRY_SERVICE_NAME" => Some("custom-o-sfu".to_owned()),
-            "TELEMETRY_DEPLOYMENT_ENVIRONMENT" => Some("staging".to_owned()),
-            "TELEMETRY_SERVICE_INSTANCE_ID" => Some("node-a-1".to_owned()),
-            "TELEMETRY_OTLP_ENDPOINT" => Some("  http://collector:4317  ".to_owned()),
+            "OSFU_TELEMETRY_LOG_FORMAT" => Some("json".to_owned()),
+            "OSFU_TELEMETRY_SERVICE_NAME" => Some("custom-o-sfu".to_owned()),
+            "OSFU_TELEMETRY_DEPLOYMENT_ENVIRONMENT" => Some("staging".to_owned()),
+            "OSFU_TELEMETRY_SERVICE_INSTANCE_ID" => Some("node-a-1".to_owned()),
+            "OSFU_TELEMETRY_OTLP_ENDPOINT" => Some("  http://collector:4317  ".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -48,9 +48,9 @@ fn load_telemetry_config_accepts_explicit_settings() {
 fn load_telemetry_config_reports_otlp_feature_error_before_later_errors() {
     let error = load_telemetry_config(&Env::new(
         |key| match key {
-            "TELEMETRY_OTLP_ENDPOINT" => Some("http://collector:4318".to_owned()),
-            "TELEMETRY_MEDIA_QUALITY_INTERVAL_MS" => Some("abc".to_owned()),
-            "TELEMETRY_SERVICE_NAME" => Some("   ".to_owned()),
+            "OSFU_TELEMETRY_OTLP_ENDPOINT" => Some("http://collector:4318".to_owned()),
+            "OSFU_TELEMETRY_MEDIA_QUALITY_INTERVAL_MS" => Some("abc".to_owned()),
+            "OSFU_TELEMETRY_SERVICE_NAME" => Some("   ".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -60,7 +60,7 @@ fn load_telemetry_config_reports_otlp_feature_error_before_later_errors() {
 
     assert_eq!(
         error.as_deref(),
-        Some("TELEMETRY_OTLP_ENDPOINT requires the `otel-tracing` cargo feature")
+        Some("OSFU_TELEMETRY_OTLP_ENDPOINT requires the `otel-tracing` cargo feature")
     );
 }
 
@@ -68,7 +68,7 @@ fn load_telemetry_config_reports_otlp_feature_error_before_later_errors() {
 fn load_telemetry_config_rejects_invalid_log_format() {
     let error = load_telemetry_config(&Env::new(
         |key| match key {
-            "TELEMETRY_LOG_FORMAT" => Some("pretty".to_owned()),
+            "OSFU_TELEMETRY_LOG_FORMAT" => Some("pretty".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -78,7 +78,7 @@ fn load_telemetry_config_rejects_invalid_log_format() {
 
     assert_eq!(
         error.as_deref(),
-        Some("TELEMETRY_LOG_FORMAT must be either `compact` or `json`")
+        Some("OSFU_TELEMETRY_LOG_FORMAT must be either `compact` or `json`")
     );
 }
 
@@ -86,7 +86,7 @@ fn load_telemetry_config_rejects_invalid_log_format() {
 fn load_telemetry_config_rejects_empty_service_name() {
     let error = load_telemetry_config(&Env::new(
         |key| match key {
-            "TELEMETRY_SERVICE_NAME" => Some("   ".to_owned()),
+            "OSFU_TELEMETRY_SERVICE_NAME" => Some("   ".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -96,7 +96,7 @@ fn load_telemetry_config_rejects_empty_service_name() {
 
     assert_eq!(
         error.as_deref(),
-        Some("TELEMETRY_SERVICE_NAME must not be empty")
+        Some("OSFU_TELEMETRY_SERVICE_NAME must not be empty")
     );
 }
 
@@ -104,9 +104,9 @@ fn load_telemetry_config_rejects_empty_service_name() {
 fn load_telemetry_config_trims_resource_fields() -> anyhow::Result<()> {
     let config = load_telemetry_config(&Env::new(
         |key| match key {
-            "TELEMETRY_SERVICE_NAME" => Some("  o-sfu-custom  ".to_owned()),
-            "TELEMETRY_DEPLOYMENT_ENVIRONMENT" => Some("  staging  ".to_owned()),
-            "TELEMETRY_SERVICE_INSTANCE_ID" => Some("  node-a  ".to_owned()),
+            "OSFU_TELEMETRY_SERVICE_NAME" => Some("  o-sfu-custom  ".to_owned()),
+            "OSFU_TELEMETRY_DEPLOYMENT_ENVIRONMENT" => Some("  staging  ".to_owned()),
+            "OSFU_TELEMETRY_SERVICE_INSTANCE_ID" => Some("  node-a  ".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -124,7 +124,7 @@ fn load_telemetry_config_trims_resource_fields() -> anyhow::Result<()> {
 fn load_telemetry_config_reports_interval_parse_error() {
     let error = load_telemetry_config(&Env::new(
         |key| match key {
-            "TELEMETRY_MEDIA_QUALITY_INTERVAL_MS" => Some("abc".to_owned()),
+            "OSFU_TELEMETRY_MEDIA_QUALITY_INTERVAL_MS" => Some("abc".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -134,7 +134,7 @@ fn load_telemetry_config_reports_interval_parse_error() {
 
     assert_eq!(
         error.as_deref(),
-        Some("TELEMETRY_MEDIA_QUALITY_INTERVAL_MS must be a valid u64")
+        Some("OSFU_TELEMETRY_MEDIA_QUALITY_INTERVAL_MS must be a valid u64")
     );
 }
 
@@ -142,7 +142,7 @@ fn load_telemetry_config_reports_interval_parse_error() {
 fn load_telemetry_config_allows_disabling_media_quality_sampling() -> anyhow::Result<()> {
     let config = load_telemetry_config(&Env::new(
         |key| match key {
-            "TELEMETRY_MEDIA_QUALITY_INTERVAL_MS" => Some("0".to_owned()),
+            "OSFU_TELEMETRY_MEDIA_QUALITY_INTERVAL_MS" => Some("0".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),

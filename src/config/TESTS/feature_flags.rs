@@ -6,9 +6,9 @@ use super::{Env, RuntimeFeatureFlags, load_runtime_feature_flags};
 fn load_runtime_feature_flags_accepts_explicit_flags() {
     let config = load_runtime_feature_flags(&Env::new(
         |key| match key {
-            "FEATURE_TRANSCRIPTION" | "FEATURE_AUDIO_RECORDING" | "FEATURE_VIDEO_RECORDING" => {
-                Some("true".to_owned())
-            }
+            "OSFU_FEATURE_TRANSCRIPTION"
+            | "OSFU_FEATURE_AUDIO_RECORDING"
+            | "OSFU_FEATURE_VIDEO_RECORDING" => Some("true".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -27,7 +27,7 @@ fn load_runtime_feature_flags_accepts_explicit_flags() {
 fn load_runtime_feature_flags_rejects_invalid_bool() {
     let error = load_runtime_feature_flags(&Env::new(
         |key| match key {
-            "FEATURE_TRANSCRIPTION" => Some("enabled".to_owned()),
+            "OSFU_FEATURE_TRANSCRIPTION" => Some("enabled".to_owned()),
             _ => None,
         },
         |_| Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
@@ -37,6 +37,6 @@ fn load_runtime_feature_flags_rejects_invalid_bool() {
 
     assert_eq!(
         error.as_deref(),
-        Some("FEATURE_TRANSCRIPTION must be either `true` or `false`")
+        Some("OSFU_FEATURE_TRANSCRIPTION must be either `true` or `false`")
     );
 }

@@ -51,7 +51,7 @@ pub struct HttpConfig {
     /// Must be between one second and one day.
     pub header_read_timeout: Duration,
     /// Deadline for listener, session, background and RTC worker drainage.
-    /// Loaded from `SHUTDOWN_TIMEOUT_MS` with a `10_000` default.
+    /// Loaded from `OSFU_SHUTDOWN_TIMEOUT_MS` with a `10_000` default.
     pub shutdown_timeout: DeadlineDuration,
 }
 

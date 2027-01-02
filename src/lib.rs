@@ -85,7 +85,7 @@
 //! # Access and encryption
 //!
 //! The backend signs tokens for room creation and disconnect requests with
-//! the server's `AUTH_KEY`. Participant tokens are verified with their room's
+//! the server's `OSFU_AUTH_KEY`. Participant tokens are verified with their room's
 //! signing key. This lets a tenant authorize its participants without giving
 //! them the server key. See [`auth`] for token types and verification.
 //!
@@ -99,7 +99,7 @@
 //!   client-supplied forwarded host and protocol headers. See [`config`] and
 //!   [`http::resolve_request_origin`].
 //! - `str0m` encrypts media between each browser and the SFU with DTLS-SRTP.
-//!   Media UDP must reach the server's configured `ANNOUNCED_IP`.
+//!   Media UDP must reach the server's configured `OSFU_ANNOUNCED_IP`.
 //!
 //! # Browser client
 //!
